@@ -1,0 +1,180 @@
+import * as THREE from 'three';
+export class FixedTimestep { accumulator=0; constructor(public step=1/60,public maxSteps=4){}
+ advance(frame:number,fn:(dt:number)=>void){this.accumulator+=Math.min(Math.max(frame,0),.1);let n=0;while(this.accumulator>=this.step&&n<this.maxSteps){fn(this.step);this.accumulator-=this.step;n++;}if(n===this.maxSteps)this.accumulator=0;return n;}
+ /** Interpolation alpha in [0,1) toward the next fixed step. */
+ get alpha(){return Math.min(1,this.accumulator/this.step);}
+ reset(){this.accumulator=0;} }
+export class LODManager { constructor(public distances=[55,130,260]){}
+ level(distance:number,qualityScale=1,prevLevel?:number){const d=distance/Math.max(.35,qualityScale);
+  let lvl=d<this.distances[0]?0:d<this.distances[1]?1:d<this.distances[2]?2:3;
+  // Hysteresis: hold the previous level inside an 8% band around a boundary
+  // so an object hovering at the threshold does not flicker every frame.
+  if(prevLevel!==undefined&&lvl!==prevLevel){
+    const boundary=this.distances[Math.min(prevLevel,lvl)];
+    if(boundary&&Math.abs(d-boundary)<boundary*.08)lvl=prevLevel;}
+  return lvl;}
+ shouldAnimate(distance:number,qualityScale=1){return this.level(distance,qualityScale)<3;}
+ updateRate(distance:number,qualityScale=1){return [1,.5,.22,0][this.level(distance,qualityScale)];} }
+export type AABB={x:number;z:number;hw:number;hd:number;y0:number;y1:number};
+export class PhysicsWorld { // deterministic capsule/AABB equivalent for browser open-world
+ resolveCircle(pos:THREE.Vector3,radius:number,colliders:AABB[]){let hit=false;for(const c of colliders){if(pos.y>c.y1)continue;
+   const dx=pos.x-c.x,dz=pos.z-c.z,px=c.hw+radius-Math.abs(dx),pz=c.hd+radius-Math.abs(dz);
+   if(px>0&&pz>0){hit=true;if(px<pz)pos.x=c.x+Math.sign(dx||1)*(c.hw+radius);else pos.z=c.z+Math.sign(dz||1)*(c.hd+radius);}}return hit;}
+ raycastDown(x:number,z:number,ground:(x:number,z:number)=>number){return ground(x,z);} }
+export class ChunkStreamer { loaded=new Set<string>(); private lastCell=''; private lastRadius=-1;
+ constructor(public chunkSize=90,public radius=2){}
+ key(x:number,z:number){return `${Math.floor(x/this.chunkSize)},${Math.floor(z/this.chunkSize)}`;}
+ desired(x:number,z:number){const cx=Math.floor(x/this.chunkSize),cz=Math.floor(z/this.chunkSize),out=new Set<string>();
+  for(let i=-this.radius;i<=this.radius;i++)for(let j=-this.radius;j<=this.radius;j++)out.add(`${cx+i},${cz+j}`);return out;}
+ /** Called every frame by the game loop: when the player is still inside
+  *  the same chunk (the overwhelmingly common case) this returns without
+  *  allocating a Set or any key strings. */
+ update(x:number,z:number){const cell=this.key(x,z);
+  if(cell===this.lastCell&&this.radius===this.lastRadius)
+    return {load:[] as string[],unload:[] as string[],loaded:this.loaded.size,cached:true};
+  this.lastCell=cell;this.lastRadius=this.radius;
+  const want=this.desired(x,z);const load=[...want].filter(k=>!this.loaded.has(k));const unload=[...this.loaded].filter(k=>!want.has(k));
+  load.forEach(k=>this.loaded.add(k));unload.forEach(k=>this.loaded.delete(k));
+  return {load,unload,loaded:this.loaded.size,cached:false};}
+ reset(){this.loaded.clear();this.lastCell='';this.lastRadius=-1;} }
+/**
+ * FPS-cap pacer driven by requestAnimationFrame timestamps.
+ * The naive check `if(frame < 1/cap) return` after updating `last=now`
+ * starves rendering forever whenever the display refresh is faster than
+ * the cap (e.g. cap 30 on a 60Hz screen: every 16.7ms frame is "too
+ * early", so nothing ever renders). This pacer instead keeps an absolute
+ * deadline: frames before the deadline are skipped without moving it,
+ * and the deadline advances by exactly one interval per rendered frame
+ * (clamped so a long stall cannot cause a catch-up burst).
+ */
+export class FramePacer {
+  private deadline=0; private cap=0;
+  reset(){this.deadline=0;}
+  /** True when this rAF tick should render. cap<=0 means unlimited. */
+  shouldRender(nowMs:number,cap:number){
+    if(!cap||cap<=0){this.cap=0;this.deadline=0;return true;}
+    if(cap!==this.cap){this.cap=cap;this.deadline=0;}
+    if(nowMs<this.deadline)return false;
+    const interval=1000/cap;
+    this.deadline=this.deadline?this.deadline+interval:nowMs+interval;
+    // Fell more than one interval behind (tab switch, hitch): re-anchor
+    // instead of rendering back-to-back frames to "catch up".
+    if(this.deadline<nowMs)this.deadline=nowMs+interval;
+    return true;
+  }
+}
+export interface BenchmarkSample{
+  frameSec:number;drawCalls?:number;triangles?:number;
+  simMs?:number;renderMs?:number;memoryMB?:number|null;networkBytes?:number;}
+export interface BenchmarkReport{
+  seconds:number;frames:number;avgFps:number;avgFrameMs:number;
+  low1Fps:number;low01Fps:number;p95FrameMs:number;p99FrameMs:number;worstFrameMs:number;
+  avgDrawCalls:number;maxDrawCalls:number;avgTriangles:number;maxTriangles:number;
+  avgSimMs:number;avgRenderMs:number;
+  memoryStartMB:number|null;memoryEndMB:number|null;memoryDeltaMB:number|null;
+  networkKB:number;networkKBps:number;truncated:boolean;}
+/**
+ * Raw-frame benchmark. Every rendered frame contributes its real duration
+ * (not a rolling FPS average re-averaged, which double-smooths and hides
+ * hitches), so avg / 1% low / 0.1% low / p95 / p99 are honest. Storage is
+ * preallocated typed arrays: sampling itself allocates nothing and cannot
+ * perturb the measurement with GC. Capacity covers 30s at 240fps.
+ */
+export class Benchmark {
+  private static CAP=7200;
+  private frames=new Float64Array(Benchmark.CAP);
+  private draws=new Float64Array(Benchmark.CAP);
+  private tris=new Float64Array(Benchmark.CAP);
+  private sims=new Float64Array(Benchmark.CAP);
+  private renders=new Float64Array(Benchmark.CAP);
+  private n=0; private started=0; private truncated=false;
+  private memStart:number|null=null; private memEnd:number|null=null;
+  private netStart:number|null=null; private netEnd:number|null=null;
+  running=false;
+  start(now=performance.now()){this.n=0;this.truncated=false;this.started=now;this.running=true;
+    this.memStart=this.memEnd=null;this.netStart=this.netEnd=null;}
+  sampleRaw(s:BenchmarkSample){
+    if(s.memoryMB!==undefined&&s.memoryMB!==null){if(this.memStart===null)this.memStart=s.memoryMB;this.memEnd=s.memoryMB;}
+    if(s.networkBytes!==undefined){if(this.netStart===null)this.netStart=s.networkBytes;this.netEnd=s.networkBytes;}
+    if(!Number.isFinite(s.frameSec)||s.frameSec<=0)return;
+    if(this.n>=Benchmark.CAP){this.truncated=true;return;}
+    const i=this.n++;
+    this.frames[i]=s.frameSec;this.draws[i]=s.drawCalls??0;this.tris[i]=s.triangles??0;
+    this.sims[i]=s.simMs??0;this.renders[i]=s.renderMs??0;
+  }
+  /** Legacy shape kept for older callers: converts to a raw frame sample. */
+  sample(s:{fps:number;frameMs:number;drawCalls:number;triangles:number}){
+    this.sampleRaw({frameSec:s.frameMs>0?s.frameMs/1000:(s.fps>0?1/s.fps:0),
+      drawCalls:s.drawCalls,triangles:s.triangles});}
+  get sampleCount(){return this.n;}
+  report(now=performance.now()):BenchmarkReport|null{
+    this.running=false;
+    if(!this.n)return null;
+    let total=0,drawSum=0,triSum=0,simSum=0,renderSum=0,maxDraw=0,maxTri=0;
+    for(let i=0;i<this.n;i++){total+=this.frames[i];drawSum+=this.draws[i];triSum+=this.tris[i];
+      simSum+=this.sims[i];renderSum+=this.renders[i];
+      if(this.draws[i]>maxDraw)maxDraw=this.draws[i];
+      if(this.tris[i]>maxTri)maxTri=this.tris[i];}
+    const sorted=Array.from(this.frames.subarray(0,this.n)).sort((a,b)=>b-a); // slowest first
+    const lowFps=(frac:number)=>{const k=Math.max(1,Math.floor(this.n*frac));
+      let t=0;for(let i=0;i<k;i++)t+=sorted[i];return t>0?k/t:0;};
+    const pctMs=(p:number)=>sorted[Math.min(this.n-1,Math.floor(this.n*(1-p)))]*1000;
+    const seconds=total>0?total:Math.max(0,(now-this.started)/1000);
+    const netKB=this.netStart!==null&&this.netEnd!==null?Math.max(0,(this.netEnd-this.netStart)/1024):0;
+    const r2=(v:number)=>+v.toFixed(2);
+    return {seconds:r2(seconds),frames:this.n,
+      avgFps:total>0?r2(this.n/total):0,avgFrameMs:r2(total/this.n*1000),
+      low1Fps:r2(lowFps(.01)),low01Fps:r2(lowFps(.001)),
+      p95FrameMs:r2(pctMs(.95)),p99FrameMs:r2(pctMs(.99)),worstFrameMs:r2(sorted[0]*1000),
+      avgDrawCalls:Math.round(drawSum/this.n),maxDrawCalls:Math.round(maxDraw),
+      avgTriangles:Math.round(triSum/this.n),maxTriangles:Math.round(maxTri),
+      avgSimMs:r2(simSum/this.n),avgRenderMs:r2(renderSum/this.n),
+      memoryStartMB:this.memStart,memoryEndMB:this.memEnd,
+      memoryDeltaMB:this.memStart!==null&&this.memEnd!==null?this.memEnd-this.memStart:null,
+      networkKB:r2(netKB),networkKBps:seconds>0?r2(netKB/seconds):0,
+      truncated:this.truncated};
+  }
+}
+const TEXTURE_SLOTS=['map','alphaMap','aoMap','bumpMap','displacementMap','emissiveMap',
+  'envMap','lightMap','metalnessMap','normalMap','roughnessMap','specularMap',
+  'gradientMap','clearcoatMap','clearcoatNormalMap','clearcoatRoughnessMap',
+  'iridescenceMap','sheenColorMap','sheenRoughnessMap','specularColorMap',
+  'specularIntensityMap','thicknessMap','transmissionMap'];
+export interface DisposeOptions{geometries?:boolean;materials?:boolean;textures?:boolean;removeFromParent?:boolean;}
+/**
+ * Dispose a subtree's GPU resources exactly once each. Shared geometries /
+ * materials / textures referenced by many meshes are deduplicated (the old
+ * version disposed them once per mesh and missed shader-uniform textures,
+ * InstancedMesh buffers, skeletons and shadow maps). Pass
+ * {textures:false} or {materials:false} when resources are shared with
+ * objects that stay alive. Returns what was actually released.
+ */
+export function disposeObject(root:THREE.Object3D,opts:DisposeOptions={}){
+  const geos=new Set<any>(),mats=new Set<any>(),texs=new Set<any>();
+  root.traverse((o:any)=>{
+    if(o.geometry)geos.add(o.geometry);
+    const mat=o.material;
+    if(Array.isArray(mat))mat.forEach((m:any)=>m&&mats.add(m));
+    else if(mat)mats.add(mat);
+    if(o.isInstancedMesh&&typeof o.dispose==='function')o.dispose();
+    if(o.isSkinnedMesh&&o.skeleton&&typeof o.skeleton.dispose==='function')o.skeleton.dispose();
+    if(o.isLight&&o.shadow?.map){o.shadow.map.dispose();o.shadow.map=null;}
+  });
+  if(opts.textures!==false){
+    for(const m of mats){
+      for(const slot of TEXTURE_SLOTS)if(m[slot]?.isTexture)texs.add(m[slot]);
+      const uniforms=m.uniforms;
+      if(uniforms)for(const u of Object.values<any>(uniforms)){
+        if(u?.value?.isTexture)texs.add(u.value);
+        else if(Array.isArray(u?.value))for(const v of u.value)if(v?.isTexture)texs.add(v);
+      }
+    }
+    texs.forEach(t=>t.dispose());
+  }
+  if(opts.materials!==false)mats.forEach(m=>m.dispose());
+  if(opts.geometries!==false)geos.forEach(g=>g.dispose());
+  if(opts.removeFromParent)root.removeFromParent();
+  return {geometries:opts.geometries===false?0:geos.size,
+    materials:opts.materials===false?0:mats.size,
+    textures:opts.textures===false?0:texs.size};
+}
