@@ -488,9 +488,9 @@ function sprayTexture(kind:'leaf'|'pine'){
      const ex=w/2+Math.sin(a)*236,ey=h-16-Math.cos(a)*392;
      c.strokeStyle='rgba(88,76,58,.92)';c.lineWidth=3.4;c.beginPath();
      c.moveTo(w/2,h-8);c.quadraticCurveTo(w/2+Math.sin(a)*104,h-192,ex,ey);c.stroke();
-     for(let i=0;i<104;i++){const t=Math.pow(rnd(),.72);
+     for(let i=0;i<150;i++){const t=Math.pow(rnd(),.72);
        const x=w/2+(ex-w/2)*t+(rnd()-.5)*13,y=(h-8)+(ey-h+8)*t+(rnd()-.5)*13;
-       const na=a+(rnd()>.5?.88:-.88)+(rnd()-.5)*.42,nl=17+rnd()*20;
+       const na=a+(rnd()>.5?.88:-.88)+(rnd()-.5)*.42,nl=12+rnd()*14;
        c.strokeStyle=(rnd()>.72?darkTones:tones)[(rnd()*3)|0]||tones[0];
        c.lineWidth=2.2;c.globalAlpha=.96;c.beginPath();c.moveTo(x,y);
        c.quadraticCurveTo(x+Math.sin(na)*nl*.55,y-Math.cos(na)*nl*.55+3,
@@ -503,14 +503,14 @@ function sprayTexture(kind:'leaf'|'pine'){
     c.strokeStyle=layer?'rgba(88,74,56,.92)':'rgba(64,54,42,.85)';
     c.lineWidth=layer?3:3.8;c.beginPath();
     c.moveTo(w/2,h-36);c.quadraticCurveTo(w/2+Math.sin(a)*108,h-184,ex,ey);c.stroke();
-    for(let i=0;i<92;i++){const t=.05+.95*Math.pow(rnd(),.8);
+    for(let i=0;i<138;i++){const t=.05+.95*Math.pow(rnd(),.8);
       const bx=w/2+(ex-w/2)*t,by=(h-36)+(ey-h+36)*t;
       // ragged card silhouette: leaves thin out toward the card rim so the
       // quad edge never reads as a cut-out plate against the sky
       const rim=Math.hypot((bx-w/2)/248,(by-h*.52)/252);
       if(rim>.86&&rnd()<(rim-.86)*2.4)continue;
       for(const sd of[-1,1]){if(rnd()>.84)continue;
-        const la=a+sd*(.5+rnd()*.85),ll=(14+rnd()*10)*(layer?1:.9),lw=ll*.33;
+        const la=a+sd*(.5+rnd()*.85),ll=(10+rnd()*7.5)*(layer?1:.9),lw=ll*.3;
         const tx=bx+Math.sin(la)*ll,ty=by-Math.cos(la)*ll;
         const px=Math.cos(la)*lw,py=Math.sin(la)*lw;
         c.fillStyle=rnd()>.965?'#c2b28c':(layer?tones:darkTones)[(rnd()*(layer?7:3))|0];
@@ -860,9 +860,10 @@ export class CityBuilder {
    // Same quad count, more coverage per quad: bigger/wider cards over a
    // denser spray texture. Centre crowns read as bare twigs + sparse plates.
    const quadScale=near?1.29:d2<16900?2.6:d2<42025?4.1:d2<108900?5.3:6.5;
-   const n=Math.max(flat?(near?11:4):(near?16:5),
-     Math.min(near?72:18,Math.round(28*Math.pow(r,1.2)*(flat?.36:1)*(kind==='pine'?.9:1)*lod)
-       +(near?(flat?4:8):0)));
+   const small=r<.78; // planter/bush/pot clusters: big cards overflowed the rim
+   const n=Math.max(flat?(near?15:5):(near?16:5),
+     Math.min(near?78:18,Math.round(28*Math.pow(r,1.2)*(flat?.46:small?1.25:near?.86:1)*(kind==='pine'?.9:1)*lod)
+       +(near?(flat?5:8):0)));
    this.stats.leafQuads+=n;
    // Palette as sRGB bytes (the stored vertex-colour encoding): lerp + shade in
    // byte space, no THREE.Color churn, pushGeo takes the uint8 fast path.
@@ -887,9 +888,10 @@ export class CityBuilder {
      const layerR=this.rnd();
      // Fewer hidden core cards, more mid/rim where the eye actually lands.
      const layer=flat?1:layerR<.1?0:layerR<.66?1:2;
+     if(flat)py*=.34;
      if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.28:layer===1?.58+this.rnd()*.28:.8+this.rnd()*.18;
        const k=shell/en;px*=k;py*=k;pz*=k;en=Math.min(1,shell);}
-     const layerCard=layer===0?.78:layer===2?1.06:1;
+     const layerCard=(layer===0?.72:layer===2?.84:.94)*(small?.66:flat?.58:1);
      const layerTone=layer===0?-.3:layer===2?.16:0;
      let ox=px/(sx*sx),oy=py/Math.max(sy,.3),oz=pz/(sz*sz);
      let ol=Math.hypot(ox,oy,oz);
@@ -940,7 +942,7 @@ export class CityBuilder {
      else if(sunT<.5){const t=sunT*2;cr=dark[0]+(mid[0]-dark[0])*t;cg=dark[1]+(mid[1]-dark[1])*t;cb=dark[2]+(mid[2]-dark[2])*t;}
      else{const t=(sunT-.5)*2;cr=mid[0]+(lite[0]-mid[0])*t;cg=mid[1]+(lite[1]-mid[1])*t;cb=mid[2]+(lite[2]-mid[2])*t;
        if(en>.82&&py>0){const w2=(en-.82)*1.6;cr+=(warm[0]-cr)*w2;cg+=(warm[1]-cg)*w2;cb+=(warm[2]-cb)*w2;}}
-     cr=Math.min(255,cr*(1+hueJ)*valJ);cg=Math.min(255,cg*valJ);cb=Math.min(255,cb*(1-hueJ*.8)*valJ);
+     const flatDim=flat?.68:1;cr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim);
      col[o]=cr*.8;col[o+1]=cg*.8;col[o+2]=cb*.8; // shaded twig base -> lit tip gradient
      col[o+3]=cr*.92;col[o+4]=cg*.92;col[o+5]=cb*.92;
      col[o+6]=Math.min(255,cr*1.1);col[o+7]=Math.min(255,cg*1.1);col[o+8]=Math.min(255,cb*1.1);
@@ -960,7 +962,7 @@ export class CityBuilder {
  frond(x:number,y:number,z:number,len:number,wid:number,a:number,droop:number,roll=0){
    this.stats.fronds++;
    let d2=1e18;for(const d of DISTRICTS){const dx=x-d.x,dz=z-d.z,dd=dx*dx+dz*dz;if(dd<d2)d2=dd;}
-   const pairs=d2<25600?24:9,n=pairs*2+3; // near palms: dense feather (wider leaflets pay for fewer pairs); far: silhouette only
+   const pairs=d2<25600?34:9,n=pairs*2+3; // near palms: dense feather (wider leaflets pay for fewer pairs); far: silhouette only
    this.stats.leafQuads+=n;
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6);
@@ -977,12 +979,12 @@ export class CityBuilder {
      const b4=qi*4;idx.set([b4,b4+1,b4+2,b4,b4+2,b4+3],qi*6);qi++;};
    const arcY=(t:number)=>-t*t*len*.24;
    for(let i=0;i<pairs;i++){const t=i/(pairs-1),px=t*len,py=arcY(t);
-     const ll=wid*.78*(0.42+0.58*Math.sin(Math.PI*Math.min(1,t*1.12+.08)))*(1-t*.38)*(.9+this.rnd()*.24);
+     const ll=wid*.56*(0.42+0.58*Math.sin(Math.PI*Math.min(1,t*1.12+.08)))*(1-t*.38)*(.9+this.rnd()*.24);
      for(const sd of[-1,1]){
        const sweep=.62-t*.18; // leaflets angle toward the tip
        let dx=Math.sin(sweep),dy=-.1-t*.42,dz=sd*Math.cos(sweep);
        const dl=Math.hypot(dx,dy,dz);dx/=dl;dy/=dl;dz/=dl;
-       const wdt=.09+wid*.055,sx2=-dz*wdt,sz2=dx*wdt; // wider leaflets cover the fewer pairs, sky gaps remain
+       const wdt=.035+wid*.02,sx2=-dz*wdt,sz2=dx*wdt; // wider leaflets cover the fewer pairs, sky gaps remain
        const mix=Math.min(1,.25+t*.55+this.rnd()*.25),tc=t>.82?tipC:lite;
        quad([px,py,0, px+sx2,py+.02,sz2, px+dx*ll,py+dy*ll,dz*ll, px-sx2,py+.02,-sz2],
          0,.88,sd*.48,
@@ -1162,14 +1164,14 @@ export class CityBuilder {
    this.texBox(x,gy+.57*s,z,1.86*s,.1*s,.94*s,'stone',ry,.58); // stone rim cap, real lip overhang
    this.box(x,gy+.52*s,z,1.66*s,.05*s,.74*s,this.mat('#33302a',.97),ry); // inner shadow reveal
    this.texBox(x,gy+.53*s,z,1.56*s,.07*s,.64*s,'dirt',ry,.85); // recessed soil/mulch below rim
-   for(let i=0;i<6;i++){const lx=(-.62+i*.25+(this.rnd()-.5)*.07)*s,lz=(this.rnd()-.5)*.16*s;
-     const [px2,pz2]=L(lx,lz); // base mass: centres +-0.62, bottom below soil line
-     this.leafCluster(px2,gy+(.74+this.rnd()*.12)*s,pz2,(.4+this.rnd()*.1)*s,
-       this.mat(LEAF[i%LEAF.length],.97),1.32,.7,1.0);}
-   for(let i=0;i<4;i++){const lx=(-.5+i*.33+(this.rnd()-.5)*.1)*s,lz=(this.rnd()-.5)*.24*s;
+   for(let i=0;i<6;i++){const lx=(-.54+i*.216+(this.rnd()-.5)*.06)*s,lz=(this.rnd()-.5)*.13*s;
+     const [px2,pz2]=L(lx,lz); // base mass inside rim: extent .54+.38*1.08<.95 half-length
+     this.leafCluster(px2,gy+(.72+this.rnd()*.1)*s,pz2,(.33+this.rnd()*.08)*s,
+       this.mat(LEAF[i%LEAF.length],.97),1.08,.68,.88);}
+   for(let i=0;i<4;i++){const lx=(-.42+i*.28+(this.rnd()-.5)*.08)*s,lz=(this.rnd()-.5)*.18*s;
      const [px2,pz2]=L(lx,lz); // lighter top sprays break the single-row ball read
-     this.leafCluster(px2,gy+(.94+this.rnd()*.14)*s,pz2,(.25+this.rnd()*.07)*s,
-       undefined,1.25,.66,.95);}
+     this.leafCluster(px2,gy+(.9+this.rnd()*.12)*s,pz2,(.21+this.rnd()*.06)*s,
+       undefined,1.1,.62,.85);}
    for(let i=0;i<5;i++){const lx=(this.rnd()-.5)*1.15*s,lz=(this.rnd()-.5)*.34*s;
      const [px2,pz2]=L(lx,lz);
      this.sphere(px2,gy+(.92+this.rnd()*.16)*s,pz2,.035*s,this.mat(['#b98a92','#c9b18a','#a8b09a'][i%3],.85));}
@@ -1414,11 +1416,11 @@ export class CityBuilder {
          if(!simple&&front&&wy<14&&wh2>.58&&wh2<.68)putPlane(.045,-wh/2-.42,ww2*.8,.5,this.mat('#3a362e',.95)); // damp stain under sill
          if(front&&!simple){
            if(wy<16&&wh2>.74&&wh2<.9){ // AC unit under the sill + fan disc + grime streak
-             put(.34,-wh/2-.52,.98,.68,.46,this.mat('#b2b4ac',.62,.22),spacing*.18);
-             putPlane(.58,-wh/2-.52,.5,.5,this.mat('#5d6468',.55,.4),spacing*.18);
-             put(.22,-wh/2-.9,1.1,.08,.4,this.mat('#6f7578',.5,.5),spacing*.18);
-             for(let vk=0;vk<3;vk++)putPlane(.585,-wh/2-.66+vk*.14,.44,.035,this.mat('#454c50',.6,.4),spacing*.18);
-             put(.3,-wh/2-1.55,.05,1.25,.05,this.mat('#8a8d84',.7,.3),spacing*.18+.42); // condensate drain
+             put(.23,-wh/2-.52,.98,.68,.46,this.mat('#b2b4ac',.62,.22),spacing*.18);
+             putPlane(.47,-wh/2-.52,.5,.5,this.mat('#5d6468',.55,.4),spacing*.18);
+             put(.16,-wh/2-.9,1.1,.08,.4,this.mat('#6f7578',.5,.5),spacing*.18);
+             for(let vk=0;vk<3;vk++)putPlane(.475,-wh/2-.66+vk*.14,.44,.035,this.mat('#454c50',.6,.4),spacing*.18);
+             put(.2,-wh/2-1.55,.05,1.25,.05,this.mat('#8a8d84',.7,.3),spacing*.18+.42); // condensate drain
              const sp=L(lx+spacing*.18,wy-wh/2-1.35,lz+.04);
              this.aoPlane(sp[0],sp[1],sp[2],1.05,1.15,ry);}
            if(wy<19&&wh2>.34&&wh2<.48&&row>0){ // small balcony: slab, rail, planter
@@ -1921,7 +1923,8 @@ export class CityBuilder {
    for(const side of[-1,1]){const ox=px*side*(width/2+1.8),oz=pz*side*(width/2+1.8),n=Math.floor(len/26);
      for(let i=0;i<n;i++){const t=(i+.5)/n;
        if((i+(side>0?1:0))%2===0)this.lamp(x1+dx*t+ox,z1+dz*t+oz);
-       if(i%3===1)this.tree(x1+dx*t-ox*.94,z1+dz*t-oz*.94,Math.abs(z1)>140&&z1>0,.82);}} }
+       if(i%3===1){const tx=x1+dx*t-ox*.94,tz=z1+dz*t-oz*.94;
+         if(Math.hypot(tx+58,tz+238)>32)this.tree(tx,tz,Math.abs(z1)>140&&z1>0,.82);}}} } // no road tree in the tunnel mouth
  groundPlane(x:number,z:number,w:number,d:number,kind:string,ry=0,y=.06){
    const tile=GROUND_TILE[kind]||8;
    const g=this.uvScale(new THREE.PlaneGeometry(w,d),w/tile,d/tile);
@@ -2391,7 +2394,7 @@ export function buildCity(){
  b.tree(-191,61,false,1.05);b.bush(-178,60,1.1,true);
  for(const [x,z,c] of [[-188,55,'#4a6274'],[-186.8,56.2,'#9a5a48'],[-182,55,'#4d6b62']] as [number,number,string][]){
    b.box(x,.24,z,.46,.09,.46,b.mat(c,.7));for(const dx of[-.17,.17])for(const dz of[-.17,.17])b.box(x+dx,.11,z+dz,.07,.22,.07,b.mat(c,.7));}
- b.cyl(-183.5,.42,54,.34,.26,.84,b.mat('#9a5a44',.9),10);b.bush(-183.5,54,.75,true);
+ b.cyl(-183.5,.42,54,.34,.26,.84,b.mat('#9a5a44',.9),10);b.bush(-183.5,54,.75,true,.52);
  // tangled power poles + sagging wire web over both old streets, lanterns on cross spans
  for(const z of[20.5,45.5])for(let i=0;i<8;i++){const x=-232+i*13.5;
    b.cyl(x,3.6,z,.11,.15,7.2,b.mat('#4c4238',.9),7);b.box(x,6.9,z,2.6,.14,.14,b.mat('#4c4238',.9));
@@ -2411,7 +2414,7 @@ export function buildCity(){
    b.sign(oldSigns[i%oldSigns.length],x,3.85,z+(i%2?1.7:-1.7),2.5,Math.PI/2,['#7a3326','#245b43','#173f4f','#5a3d73'][i%4]);}
  // alley-edge props: crates, baskets, pots, parked bikes/scooters, stools
  for(let i=0;i<14;i++){const x=-234+i*7.4,z=i%2?42.6:17.8;if(Math.abs(x+185)<7||Math.abs(x+176)<5)continue;
-   if(i%4===0)b.crateStack(x,z,3,i*.4);else if(i%4===1){b.cyl(x,.4,z,.42,.3,.8,b.mat('#a07a52',.92),10);b.bush(x,z,.7,i%8===1);}
+   if(i%4===0)b.crateStack(x,z,3,i*.4);else if(i%4===1){b.cyl(x,.4,z,.42,.3,.8,b.mat('#a07a52',.92),10);b.bush(x,z,.7,i%8===1,.5);}
    else if(i%4===2)b.barrel(x,z,['#4a6274','#4d6b62','#7a4a6b'][i%3]);
    else{b.cyl(x,.3,z,.52,.36,.6,b.mat('#a8895a',.95),9);
      b.leafCluster(x,.68,z,.4,b.mat(LEAF[2],.95),1.15,.55,1.05);
@@ -2482,7 +2485,7 @@ export function buildCity(){
    for(let i=0;i<5;i++){b.cyl(x-2.2+i*1.1,1.62,z+2.1,.17,.2,.36,b.mat(['#c98a4a','#7d9a5e','#b06a52','#d3b26a','#5d7d8a'][i],.82),8);
      b.cyl(x-2.2+i*1.1,1.86,z+2.1,.025,.025,.16,b.mat('#d8cdb4',.8),5);} // drinks with straws
    b.contact(x,z,4.4,.78);
-   b.sign(label,x,3.75,z+2.85,5.6,0,color);b.collider(x,z,3.4,2.6,5.4);};
+   b.sign(label,x,3.28,z+3.02,4.6,0,color);b.collider(x,z,3.4,2.6,5.4);};
  hut(162,140,'NƯỚC DỪA BÃI LAM','#245b43');hut(196,138,'HẢI SẢN TƯƠI SỐNG','#7a3326');hut(262,140,'CHO THUÊ VÁN LƯỚT','#245b6b');
  // surfboards leaning on a rack + one stuck in the sand
  const surf=(x:number,z:number,ry:number,color:string,lean=.32)=>{
@@ -2657,15 +2660,15 @@ export function buildCity(){
  while(planted<74&&guard++<1100){const x=-160+rnd()*260,z=-318+rnd()*190;
    // generous clearances: no pine ever fills the camera at road/viewpoint/camp/rest stop
    if(distToPass(x,z)<19||Math.hypot(x-28,z+248)<17||Math.hypot(x-8,z+205)<18||
-      Math.hypot(x+8,z+262)<24||Math.hypot(x+58,z+238)<22||Math.abs(x-36)<11&&z<-212)continue;
+      Math.hypot(x+8,z+262)<24||Math.hypot(x+58,z+252)<27||x>-78&&x<-38&&z>-262&&z<-212||Math.abs(x-36)<11&&z<-212)continue;
    if(z>-168)b.tree(x,z,false,.8+rnd()*.5);else b.pine(x,z,.72+rnd()*.55);planted++;}
  for(let i=0;i<44;i++){const x=-150+rnd()*240,z=-310+rnd()*175;
    if(distToPass(x,z)<11)continue;b.rock(x,z,.7+rnd()*2.4);}
  for(let i=0;i<120;i++){const x=-120+rnd()*210,z=-305+rnd()*165;
    if(distToPass(x,z)<8.5||Math.hypot(x-28,z+248)<10||Math.hypot(x+8,z+262)<13)continue;
    b.grassTuft(x,z,.8+rnd()*.9,rnd()>.55);
-   if(i%4===0)b.bush(x+2,z+1,.85+rnd()*.5,i%12===0);
-   if(i%3===0)b.leafCluster(x-2,groundHeight(x-2,z-1)+.3,z-1,1.2+rnd()*1.4,undefined,1.3,.32,1.1,rnd()>.5?'pine':'leaf');}
+   if(i%4===0&&distToPass(x+2,z+1)>9)b.bush(x+2,z+1,.85+rnd()*.5,i%12===0);
+   if(i%3===0&&distToPass(x-2,z-1)>9.5)b.leafCluster(x-2,groundHeight(x-2,z-1)+.3,z-1,1.2+rnd()*1.4,undefined,1.3,.32,1.1,rnd()>.5?'pine':'leaf');}
  // guardrail on the drop side, stone retaining wall on the cut side (chosen by terrain)
  for(let sgm=0;sgm<passRoad.length-1;sgm++){const [ax,az]=passRoad[sgm],[bx,bz]=passRoad[sgm+1];
    const len=Math.hypot(bx-ax,bz-az),steps=Math.floor(len/6),ang=Math.atan2(bx-ax,bz-az);
@@ -2752,9 +2755,9 @@ export function buildCity(){
  for(let i=0;i<80;i++){const x=-78+rnd()*118,z=-286+rnd()*104;
    if(distToPass(x,z)<8.5||Math.hypot(x-28,z+248)<9||Math.hypot(x+8,z+262)<13||Math.hypot(x-8,z+205)<11)continue;
    b.grassTuft(x,z,.9+rnd()*.8,rnd()>.55);
-   if(i%3===0)b.leafCluster(x+1.4,groundHeight(x+1.4,z+1)+.32,z+1,1.15+rnd()*1.3,undefined,1.35,.3,1.12,rnd()>.45?'pine':'leaf');
+   if(i%3===0&&distToPass(x+1.4,z+1)>9.5)b.leafCluster(x+1.4,groundHeight(x+1.4,z+1)+.32,z+1,1.15+rnd()*1.3,undefined,1.35,.3,1.12,rnd()>.45?'pine':'leaf');
    if(i%7===0)b.rock(x-2,z+1.5,.5+rnd()*1.1);
-   if(i%11===0)b.bush(x+2.4,z-1.6,.85+rnd()*.5,i%22===0);}
+   if(i%11===0&&distToPass(x+2.4,z-1.6)>9)b.bush(x+2.4,z-1.6,.85+rnd()*.5,i%22===0);}
  for(const [x,z,sc] of [[-46,-206,1.05],[-14,-224,.95],[14,-252,1.1],[-66,-258,1],[22,-228,.9],[-30,-186,.92]] as [number,number,number][])
    if(distToPass(x,z)>11)b.pine(x,z,sc);
  // delineator posts with reflectors on the cut side, opposite the guardrail
@@ -2850,6 +2853,7 @@ export function buildCity(){
    b.collider(x,z,6.2,2.8,1+levels*2.75);};
  for(let i=0;i<42;i++){const x=168+(i%7)*15,z=-128+Math.floor(i/7)*13;
    if(Math.abs(x-225)<9&&Math.abs(z+61)<8)continue; // arrival lane stays clear (audit 05)
+   if(x===258&&z===-115)continue; // overlapped the open secret container at 262,-118
    container(x,z,1+(i%3),i);}
  // stencil codes on a few stacks + one open container with cargo visible
  for(const [x,z,code] of [[183,-115,'VLU 204817'],[213,-102,'VLU 771204'],[243,-89,'VLU 550913'],[198,-76,'VLU 318660']] as [number,number,string][])
