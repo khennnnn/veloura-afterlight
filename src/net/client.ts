@@ -1,0 +1,1341 @@
+import { isRoomCode, parseTurnUrls, sanitizeRoomRestore, sanitizeRoomWorldSnapshot, ROOM_BACKUP_VERSION, type ClientMessage, type ServerMessage, type RoomSnapshot, type Appearance, type HousingSyncData, type RoomRestoreData, type RoomWorldSnapshotV1, type PersistenceMode } from '../../shared/protocol';
+
+// ---------------------------------------------------------------------------
+// NetClient — WebSocket room client.
+//
+// Hardening notes (Vòng B):
+// - Every socket gets a generation number; events from a stale socket (the one
+//   we closed to reconnect / create a new room / leave) are ignored, so an old
+//   onclose can never schedule a reconnect that hijacks the new session.
+// - Reconnect uses exponential backoff with jitter and stops after the
+//   server's 2-minute seat grace (+margin) instead of retrying forever into a
+//   room that no longer exists. A join rejection (full / locked / not found)
+//   is terminal for that attempt and surfaces as status 'error'.
+// - The reconnect token is stored with a timestamp and dropped once it is
+//   older than the seat grace, so a stale token cannot bypass a locked room
+//   as a brand-new player.
+// - Non-input messages sent while the socket is down are queued (latest value
+//   wins per type) and flushed after the join payload; inputs are dropped
+//   because a fresher one follows 15×/s.
+// - Artificial latency / packet-loss simulation applies to outbound inputs
+//   and inbound snapshots/pongs, with monotonic scheduling so simulated
+//   delay can never reorder packets.
+// ---------------------------------------------------------------------------
+
+export type NetStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+type JoinMessage = Extract<ClientMessage, { type: 'create' } | { type: 'join' }>;
+
+const SEAT_GRACE_MS = 120_000; // server keeps a disconnected seat this long
+const TOKEN_TTL_MS = 115_000; // stop presenting the token just before grace ends
+const RECONNECT_WINDOW_MS = 150_000; // give up auto-reconnect after this
+const WATCHDOG_MS = 20_000; // snapshots ~15×/s; 20s tolerates a weak-GPU main thread starving timers without masking a dead socket past the seat grace
+const WELCOME_TIMEOUT_MS = 35_000; // generous: a busy main thread on weak GPUs delays socket events (observed >20s under software rendering)
+
+function storageGet(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function storageSet(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* private mode: reconnect just won't survive refresh */ }
+}
+function storageRemove(key: string) {
+  try { localStorage.removeItem(key); } catch { /* private mode */ }
+}
+
+export class NetClient {
+  ws: WebSocket | null = null;
+  playerId = '';
+  code = '';
+  reconnectToken = '';
+  snapshot: RoomSnapshot | null = null;
+  ping = 0;
+  jitter = 0;
+  connected = false;
+  status: NetStatus = 'idle';
+  lastError = '';
+  reconnectAttempt = 0;
+  lastMessageAt = 0;
+  bytesIn = 0;
+  bytesOut = 0;
+  messages = 0;
+  droppedSim = 0;
+  artificialLatency = 0; // ms, one-way, applied in both directions
+  packetLoss = 0; // 0..1, outbound inputs + inbound snapshots
+  onSnapshot: (s: RoomSnapshot) => void = () => {};
+  onNotice: (m: string) => void = () => {};
+  onError: (m: string) => void = () => {};
+  onSignal: (from: string, data: any) => void = () => {};
+  onHousing: (from: string, data: HousingSyncData) => void = () => {};
+  /** Shared RoomSnapshotV1 from the server (on join + peer updates). */
+  onRoomSnapshot: (s: RoomWorldSnapshotV1, conflicts: string[]) => void = () => {};
+  /** Fired after a dropped session resumes the same seat (not first join). */
+  onReconnect: () => void = () => {};
+  onStatus: (status: NetStatus, detail: string) => void = () => {};
+
+  private generation = 0;
+  private welcomed = false;
+  private everWelcomed = false;
+  private lastJoin: JoinMessage | null = null;
+  private outbox: ClientMessage[] = [];
+  private pingTimer = 0;
+  private reconnectTimer = 0;
+  private watchdogTimer = 0;
+  private welcomeTimer = 0;
+  private dropStartedAt = 0;
+  private tokenSavedAt = 0;
+  private backupSavedAt = 0;
+  private lastProgressKeys: string[] = [];
+  private backupVersion = -1;
+  /** Room was recreated from a backup on the last welcome. */
+  restoredRoom = false;
+  /** Current room is persistent (code reusable tomorrow). */
+  persistentRoom = false;
+  /** Server persistence backend for the current room, from welcome:
+   *  'supabase' (durable cloud copy, rejoin from any browser) or 'local'
+   *  (server disk + this browser's backup). 'unknown' before welcome or
+   *  against an older server. UI may surface this; it never contains a
+   *  Supabase URL/key — the browser holds no Supabase credential at all. */
+  persistenceMode: PersistenceMode | 'unknown' = 'unknown';
+  /** Latest shared RoomSnapshotV1 seen/sent for the current room. */
+  lastRoomSnapshot: RoomWorldSnapshotV1 | null = null;
+  private lastOutAt = 0; // monotonic schedule for simulated outbound delay
+  private lastInAt = 0; // monotonic schedule for simulated inbound delay
+  private encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+  private setStatus(status: NetStatus, detail = '') {
+    this.status = status;
+    this.onStatus(status, detail);
+  }
+
+  private url(): string {
+    const configured = String((import.meta as any).env?.VITE_WS_URL || '').trim();
+    if (configured) {
+      if (configured.startsWith('http://')) return 'ws://' + configured.slice(7);
+      if (configured.startsWith('https://')) return 'wss://' + configured.slice(8);
+      return configured;
+    }
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${location.host}/ws`;
+  }
+
+  connect(join: JoinMessage) {
+    this.lastJoin = join;
+    this.code = '';
+    this.playerId = '';
+    this.snapshot = null;
+    this.welcomed = false;
+    this.everWelcomed = false;
+    this.reconnectAttempt = 0;
+    this.dropStartedAt = 0;
+    this.lastError = '';
+    this.restoredRoom = false;
+    this.persistentRoom = false;
+    this.persistenceMode = 'unknown';
+    this.lastRoomSnapshot = null;
+    this.outbox = [];
+    this.setStatus('connecting');
+    this.open(join);
+  }
+
+  /** Manual retry after a terminal error (room full/locked/gone, grace expired). */
+  retry(): boolean {
+    if (!this.lastJoin) return false;
+    const join = this.code
+      ? { type: 'join' as const, code: this.code, name: this.lastJoin.name, avatar: this.lastJoin.avatar, appearance: this.lastJoin.appearance }
+      : this.lastJoin;
+    this.connect(join);
+    return true;
+  }
+
+  private open(join: JoinMessage) {
+    const gen = ++this.generation;
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.welcomeTimer);
+    const old = this.ws;
+    this.ws = null;
+    try { old?.close(); } catch { /* already closed */ }
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.url());
+    } catch {
+      this.failTerminal('Địa chỉ máy chủ multiplayer không hợp lệ (VITE_WS_URL).');
+      return;
+    }
+    this.ws = ws;
+    this.welcomeTimer = setTimeout(() => {
+      if (gen !== this.generation || this.welcomed) return;
+      // Socket opened (or not) but the server never welcomed us: treat as a
+      // dead connection so the normal reconnect / error path takes over.
+      try { ws.close(); } catch { /* noop */ }
+      this.handleClose(gen);
+    }, WELCOME_TIMEOUT_MS) as any;
+
+    ws.onopen = () => {
+      if (gen !== this.generation) return;
+      this.connected = true;
+      this.lastMessageAt = performance.now();
+      // Persistent room: present the long-lived seat token (no TTL — the
+      // code must work tomorrow) and the local shared-state backup, so a
+      // server that lost the room recreates it with the same code/state.
+      const payload = join.type === 'join'
+        ? {
+            ...join,
+            reconnectToken: this.reconnectToken || this.loadPersistentToken(join.code) || undefined,
+            restore: join.restore || this.loadRoomBackup(join.code) || undefined,
+          }
+        : join;
+      this.rawSend(payload);
+      // Flush queued state messages (ready/lock/mic/appearance/interact/signal)
+      // after the join payload so the server knows who we are first.
+      const queued = this.outbox;
+      this.outbox = [];
+      for (const msg of queued) this.rawSend(msg);
+      this.startPing(gen);
+      this.startWatchdog(gen);
+    };
+    ws.onmessage = (ev) => {
+      if (gen !== this.generation) return;
+      this.lastMessageAt = performance.now();
+      const text = String(ev.data);
+      this.bytesIn += this.encoder ? this.encoder.encode(text).length : text.length;
+      this.messages++;
+      let msg: ServerMessage;
+      try { msg = JSON.parse(text) as ServerMessage; } catch { return; }
+      // Simulated inbound network: delay snapshots/pongs, drop snapshots.
+      // Welcome/error/notice/signal stay immediate so session state is sane.
+      if ((msg.type === 'snapshot' || msg.type === 'pong') && (this.artificialLatency > 0 || this.packetLoss > 0)) {
+        if (msg.type === 'snapshot' && this.packetLoss > 0 && Math.random() < this.packetLoss) {
+          this.droppedSim++;
+          return;
+        }
+        if (this.artificialLatency > 0) {
+          const now = performance.now();
+          const at = Math.max(now + this.artificialLatency, this.lastInAt + 1);
+          this.lastInAt = at;
+          setTimeout(() => { if (gen === this.generation) this.deliver(msg); }, at - now);
+          return;
+        }
+      }
+      this.deliver(msg);
+    };
+    ws.onclose = () => this.handleClose(gen);
+    ws.onerror = () => {
+      // onclose follows and drives reconnect; only report here if we have
+      // never connected so the player is not left staring at a spinner.
+      if (gen === this.generation && !this.everWelcomed && !this.code) {
+        this.lastError = 'Không kết nối được máy chủ multiplayer. Kiểm tra mạng rồi thử lại.';
+      }
+    };
+  }
+
+  private deliver(msg: ServerMessage) {
+    if (msg.type === 'welcome') {
+      const wasReconnect = this.everWelcomed && this.code === msg.code;
+      this.playerId = msg.playerId;
+      this.code = msg.code;
+      this.reconnectToken = msg.reconnectToken;
+      this.welcomed = true;
+      this.everWelcomed = true;
+      this.reconnectAttempt = 0;
+      this.dropStartedAt = 0;
+      this.lastError = '';
+      clearTimeout(this.welcomeTimer);
+      this.saveToken();
+      storageSet('veloura-last-room', msg.code);
+      this.restoredRoom = msg.restored === true;
+      this.persistentRoom = msg.persistent === true;
+      this.persistenceMode = msg.persistence === 'supabase' || msg.persistence === 'local' ? msg.persistence : 'unknown';
+      if (this.restoredRoom) {
+        this.onNotice(`Phòng ${msg.code} đã được khôi phục từ bản lưu. Tiến trình chung vẫn còn nguyên.`);
+      }
+      this.setStatus('connected');
+      if (wasReconnect) {
+        // The server says whether the seat was actually resumed. After the
+        // grace expires the same room code rejoins as a NEW player (new id,
+        // fresh money/seat) — claiming "ghế vẫn được giữ" then would be a
+        // lie, and voice must reset either way (old pc died with the drop).
+        if (msg.resumed === false) {
+          this.onNotice(`Đã vào lại phòng ${msg.code}, nhưng ghế cũ đã hết thời gian giữ nên bạn vào như người chơi mới.`);
+        } else {
+          this.onNotice(`Đã nối lại phòng ${msg.code}. Ghế của bạn vẫn được giữ.`);
+        }
+        this.onReconnect();
+      }
+    } else if (msg.type === 'snapshot') {
+      this.snapshot = msg;
+      if (msg.progressKeys) this.lastProgressKeys = msg.progressKeys;
+      // Keep the stored token fresh while connected so a refresh late in a
+      // long session still reconnects inside the seat grace.
+      if (performance.now() - this.tokenSavedAt > 20_000) this.saveToken();
+      this.saveRoomBackup(msg);
+      this.onSnapshot(msg);
+    } else if (msg.type === 'notice') {
+      this.onNotice(msg.message);
+    } else if (msg.type === 'error') {
+      if (!this.welcomed) {
+        // Join/create rejected (full, locked, unknown code): terminal for
+        // this attempt — do not auto-reconnect into the same rejection.
+        this.failTerminal(msg.message);
+      } else {
+        this.onError(msg.message);
+      }
+    } else if (msg.type === 'pong') {
+      const rtt = Math.max(1, Math.round(performance.now() - msg.t));
+      this.jitter = Math.round(this.jitter * 0.8 + Math.abs(rtt - (this.ping || rtt)) * 0.2);
+      this.ping = this.ping ? Math.round(this.ping * 0.65 + rtt * 0.35) : rtt;
+    } else if (msg.type === 'signal') {
+      this.onSignal(msg.from, msg.data);
+    } else if (msg.type === 'housing') {
+      this.onHousing(msg.from, msg.data);
+    } else if (msg.type === 'room-snapshot') {
+      const snap = sanitizeRoomWorldSnapshot(msg.snapshot);
+      if (snap && (!snap.roomCode || snap.roomCode === this.code)) {
+        snap.roomCode = this.code;
+        this.lastRoomSnapshot = snap;
+        storageSet('veloura-room-world-' + this.code, JSON.stringify(snap));
+        this.onRoomSnapshot(snap, Array.isArray(msg.conflicts) ? msg.conflicts : []);
+      }
+    }
+  }
+
+  private saveToken() {
+    if (!this.code || !this.reconnectToken) return;
+    this.tokenSavedAt = performance.now();
+    storageSet('veloura-reconnect-' + this.code, JSON.stringify({ token: this.reconnectToken, at: Date.now() }));
+    // Persistent seat token: no TTL, so the same code resumes the same
+    // seat tomorrow. It is a bearer secret for this room only.
+    storageSet('veloura-room-token-' + this.code, this.reconnectToken);
+  }
+
+  private loadPersistentToken(code: string): string {
+    return storageGet('veloura-room-token-' + code) || '';
+  }
+
+  /** Shared-state backup from a snapshot, kept per room code. Throttled:
+   *  written on version change or every 10s (vehicle/world drift). */
+  private saveRoomBackup(s: RoomSnapshot) {
+    if (!s.persistent || !s.code) return;
+    const now = performance.now();
+    if (s.version === this.backupVersion && now - this.backupSavedAt < 10_000) return;
+    this.backupVersion = s.version ?? -1;
+    this.backupSavedAt = now;
+    const backup: RoomRestoreData = {
+      v: ROOM_BACKUP_VERSION, code: s.code, version: s.version ?? 0,
+      ...(s.roomEpoch ? { epoch: s.roomEpoch } : {}),
+      savedAt: Date.now(), roomName: s.roomName, locked: s.locked,
+      mission: s.mission,
+      vehicles: s.vehicles.map(v => ({ ...v, speed: 0, steer: 0, driver: null, passenger: null })),
+      world: s.world,
+      progress: this.lastProgressKeys.map(key => ({ key, by: '', at: Date.now() })),
+      players: s.players.filter(p => p.tokenHash).map(p => ({
+        id: p.id, name: p.name, avatar: p.avatar, appearance: p.appearance,
+        host: p.host, pos: p.pos, yaw: p.yaw, money: p.money, xp: p.xp,
+        level: p.level, tokenHash: p.tokenHash!,
+      })),
+      // Shared progress rides the same backup so export/import and the
+      // join-restore path carry campaign/story/housing, not just seats.
+      ...(this.loadRoomWorld(s.code) ? { worldSnapshot: this.loadRoomWorld(s.code)! } : {}),
+    };
+    storageSet('veloura-room-backup-' + s.code, JSON.stringify(backup));
+  }
+
+  loadRoomBackup(code: string): RoomRestoreData | null {
+    const raw = storageGet('veloura-room-backup-' + code);
+    if (!raw) return null;
+    try {
+      const data = sanitizeRoomRestore(JSON.parse(raw));
+      return data && data.code === code ? data : null;
+    } catch { return null; }
+  }
+
+  /** Latest locally stored shared RoomSnapshotV1 for a code, if any. */
+  loadRoomWorld(code: string): RoomWorldSnapshotV1 | null {
+    if (this.lastRoomSnapshot && this.lastRoomSnapshot.roomCode === code)
+      return this.lastRoomSnapshot;
+    const raw = storageGet('veloura-room-world-' + code);
+    if (!raw) return null;
+    try {
+      const snap = sanitizeRoomWorldSnapshot(JSON.parse(raw));
+      return snap && (!snap.roomCode || snap.roomCode === code)
+        ? { ...snap, roomCode: code } : null;
+    } catch { return null; }
+  }
+
+  hasRoomBackup(code: string): boolean {
+    return !!code && !!this.loadRoomBackup(code);
+  }
+
+  lastRoomCode(): string {
+    const code = (storageGet('veloura-last-room') || '').toUpperCase();
+    return isRoomCode(code) ? code : '';
+  }
+
+  /** Send the shared RoomSnapshotV1 (Game.roomSnapshot). Stored locally
+   *  first so the next backup export/join-restore carries it even if the
+   *  socket drops before the server merges it. */
+  sendRoomSnapshot(snapshot: RoomWorldSnapshotV1): boolean {
+    const snap = sanitizeRoomWorldSnapshot(snapshot);
+    if (!snap || !this.code) return false;
+    snap.roomCode = this.code;
+    this.lastRoomSnapshot = snap;
+    storageSet('veloura-room-world-' + this.code, JSON.stringify(snap));
+    return this.send({ type: 'room-snapshot', snapshot: snap });
+  }
+
+  /** Export the room backup as JSON text (share with the partner or keep
+   *  as a file). Contains token HASHES only, never raw seat tokens — but
+   *  treat it as private: it carries the full shared room state. */
+  exportRoomBackup(code = this.code): string | null {
+    const backup = code ? this.loadRoomBackup(code) : null;
+    if (!backup) return null;
+    const world = this.loadRoomWorld(backup.code);
+    if (world && (!backup.worldSnapshot || world.savedAt > backup.worldSnapshot.savedAt))
+      backup.worldSnapshot = world;
+    return JSON.stringify(backup, null, 2);
+  }
+
+  /** Import a previously exported backup. Stores it locally; joining the
+   *  returned code then restores the room if the server lost it. A newer
+   *  local backup for the same code is never overwritten by an older one. */
+  importRoomBackup(json: string): { ok: true; code: string; version: number } | { ok: false; error: string } {
+    let data: RoomRestoreData | null = null;
+    try { data = sanitizeRoomRestore(JSON.parse(json)); } catch { /* invalid JSON */ }
+    if (!data) return { ok: false, error: 'File backup phòng không hợp lệ.' };
+    const existing = this.loadRoomBackup(data.code);
+    if (existing?.epoch && data.epoch && existing.epoch !== data.epoch
+      && existing.savedAt > data.savedAt) {
+      return { ok: false, error: 'Backup này thuộc một phòng cũ cùng mã (phòng đã được tạo lại), không ghi đè bản hiện tại.' };
+    }
+    if (existing && existing.version > data.version) {
+      return { ok: false, error: `Backup trong máy đã mới hơn (v${existing.version} > v${data.version}), không ghi đè.` };
+    }
+    storageSet('veloura-room-backup-' + data.code, JSON.stringify(data));
+    if (data.worldSnapshot) {
+      const existingWorld = this.loadRoomWorld(data.code);
+      if (!existingWorld || data.worldSnapshot.savedAt >= existingWorld.savedAt)
+        storageSet('veloura-room-world-' + data.code, JSON.stringify(data.worldSnapshot));
+    }
+    storageSet('veloura-last-room', data.code);
+    return { ok: true, code: data.code, version: data.version };
+  }
+
+  private loadToken(code: string): string {
+    const raw = storageGet('veloura-reconnect-' + code);
+    if (!raw) return '';
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.token === 'string') {
+        // Older than the seat grace: the seat is gone, and presenting the
+        // token would only bypass a locked room as a new player. Drop it.
+        return Date.now() - Number(parsed.at || 0) <= TOKEN_TTL_MS ? parsed.token : '';
+      }
+    } catch { /* legacy plain-string token from an older build: accept once, rewritten on welcome */ }
+    return raw;
+  }
+
+  private failTerminal(message: string) {
+    this.lastError = message;
+    this.connected = false;
+    this.generation++; // invalidate the socket we are about to close
+    clearTimeout(this.welcomeTimer);
+    clearTimeout(this.reconnectTimer);
+    clearInterval(this.pingTimer);
+    clearInterval(this.watchdogTimer);
+    const ws = this.ws;
+    this.ws = null;
+    try { ws?.close(); } catch { /* noop */ }
+    this.setStatus('error', message);
+    this.onError(message);
+  }
+
+  private handleClose(gen: number) {
+    if (gen !== this.generation) return; // stale socket, a newer session owns us
+    this.connected = false;
+    this.welcomed = false;
+    clearInterval(this.pingTimer);
+    clearInterval(this.watchdogTimer);
+    clearTimeout(this.welcomeTimer);
+    if (!this.lastJoin) { this.setStatus('idle'); return; }
+    if (!this.code && !this.everWelcomed) {
+      // Dropped before the first welcome (server down / wrong URL): retry a
+      // few times with backoff, then surface a terminal error with retry UI.
+      if (this.reconnectAttempt >= 4) {
+        this.failTerminal(this.lastError || 'Không kết nối được máy chủ multiplayer. Kiểm tra mạng rồi bấm Thử lại.');
+        return;
+      }
+    }
+    if (!this.dropStartedAt) this.dropStartedAt = Date.now();
+    if (Date.now() - this.dropStartedAt > RECONNECT_WINDOW_MS) {
+      this.failTerminal('Mất kết nối quá lâu, ghế trong phòng đã hết thời gian giữ. Bấm Thử lại để vào lại phòng.');
+      return;
+    }
+    this.reconnectAttempt++;
+    this.setStatus('reconnecting');
+    if (this.reconnectAttempt === 1) {
+      this.onNotice(this.code
+        ? 'Mất kết nối máy chủ. Đang thử nối lại, ghế của bạn được giữ trong 2 phút.'
+        : 'Chưa nối được máy chủ. Đang thử lại…');
+    }
+    const delay = Math.min(8_000, 900 * Math.pow(1.6, this.reconnectAttempt - 1)) + Math.random() * 250;
+    const join: JoinMessage = this.code
+      ? { type: 'join', code: this.code, name: this.lastJoin.name, avatar: this.lastJoin.avatar, appearance: this.lastJoin.appearance }
+      : this.lastJoin;
+    // Drop stale queued signals/inputs from before the drop; state messages
+    // (ready/lock/mic/appearance) are re-applied after the rejoin. Housing
+    // invites/decor and mechanic progress are ephemeral too: replaying an
+    // invite queued minutes ago (or a revoke overtaken by a newer invite)
+    // after reconnect would surprise both players.
+    this.outbox = this.outbox.filter((m) => m.type !== 'signal' && m.type !== 'input'
+      && m.type !== 'housing' && m.type !== 'interact' && m.type !== 'room-snapshot');
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      if (this.lastJoin) this.open(join);
+    }, delay) as any;
+  }
+
+  private startPing(gen: number) {
+    clearInterval(this.pingTimer);
+    const tick = () => {
+      if (gen === this.generation) this.send({ type: 'ping', t: performance.now(), lastPing: this.ping });
+    };
+    tick();
+    this.pingTimer = setInterval(tick, 2000) as any;
+  }
+
+  private startWatchdog(gen: number) {
+    clearInterval(this.watchdogTimer);
+    this.watchdogTimer = setInterval(() => {
+      if (gen !== this.generation || !this.connected) return;
+      if (performance.now() - this.lastMessageAt > WATCHDOG_MS) {
+        // Half-open socket (NAT timeout, sleep/wake): force the reconnect path.
+        try { this.ws?.close(); } catch { /* noop */ }
+        this.handleClose(gen);
+      }
+    }, 2000) as any;
+  }
+
+  private rawSend(msg: ClientMessage) {
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    const s = JSON.stringify(msg);
+    this.bytesOut += this.encoder ? this.encoder.encode(s).length : s.length;
+    this.messages++;
+    try { this.ws.send(s); return true; } catch { return false; }
+  }
+
+  send(msg: ClientMessage): boolean {
+    if (msg.type === 'input' && this.packetLoss > 0 && Math.random() < this.packetLoss) {
+      this.droppedSim++;
+      return false;
+    }
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      if (msg.type === 'input' || msg.type === 'ping') return false; // fresher one follows
+      // Latest value wins for state-like messages.
+      if (msg.type === 'ready' || msg.type === 'lock' || msg.type === 'mic' || msg.type === 'appearance' || msg.type === 'room-snapshot') {
+        this.outbox = this.outbox.filter((m) => m.type !== msg.type);
+      }
+      if (this.outbox.length < 32) this.outbox.push(msg);
+      return false;
+    }
+    if (this.artificialLatency > 0 && msg.type !== 'leave') {
+      const now = performance.now();
+      const at = Math.max(now + this.artificialLatency, this.lastOutAt + 1);
+      this.lastOutAt = at;
+      const gen = this.generation;
+      setTimeout(() => { if (gen === this.generation) this.rawSend(msg); }, at - now);
+      return true;
+    }
+    return this.rawSend(msg);
+  }
+
+  /** Typed housing guest-entry/decor sync; server relays peer-only. */
+  sendHousing(data: HousingSyncData): boolean {
+    return this.send({ type: 'housing', data });
+  }
+
+  create(name: string, avatar: string, appearance: Appearance, roomName: string) {
+    this.reconnectToken = '';
+    this.connect({ type: 'create', name, avatar, appearance, roomName: (roomName || 'Căn cứ Ánh Dương').slice(0, 36) });
+  }
+
+  join(code: string, name: string, avatar: string, appearance: Appearance): boolean {
+    const clean = String(code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!isRoomCode(clean)) {
+      this.lastError = 'Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).';
+      this.setStatus('error', this.lastError);
+      this.onError(this.lastError);
+      return false;
+    }
+    this.reconnectToken = this.loadToken(clean);
+    this.connect({ type: 'join', code: clean, name, avatar, appearance });
+    return true;
+  }
+
+  /** Leave the room. The persistent room + seat record stay saved for
+   *  tomorrow unless forget=true (remove my record; last forget deletes
+   *  the room). forget=true also clears this browser's token/backup/world
+   *  copy for the code, so "rời hẳn" cannot resurrect it on next join. */
+  leave(forget = false) {
+    const leavingCode = this.code;
+    const wasOpen = this.ws?.readyState === WebSocket.OPEN;
+    this.lastJoin = null;
+    this.generation++; // the close below must not schedule a reconnect
+    clearTimeout(this.reconnectTimer);
+    clearTimeout(this.welcomeTimer);
+    clearInterval(this.pingTimer);
+    clearInterval(this.watchdogTimer);
+    if (wasOpen) this.rawSend({ type: 'leave', forget });
+    const ws = this.ws;
+    this.ws = null;
+    try { ws?.close(); } catch { /* noop */ }
+    this.connected = false;
+    this.welcomed = false;
+    this.everWelcomed = false;
+    this.code = '';
+    this.playerId = '';
+    this.snapshot = null;
+    this.outbox = [];
+    this.reconnectAttempt = 0;
+    this.dropStartedAt = 0;
+    this.restoredRoom = false;
+    this.persistentRoom = false;
+    this.persistenceMode = 'unknown';
+    this.lastRoomSnapshot = null;
+    if (forget && leavingCode) {
+      storageRemove('veloura-reconnect-' + leavingCode);
+      storageRemove('veloura-room-token-' + leavingCode);
+      storageRemove('veloura-room-backup-' + leavingCode);
+      storageRemove('veloura-room-world-' + leavingCode);
+      if (this.lastRoomCode() === leavingCode) storageRemove('veloura-last-room');
+      this.reconnectToken = '';
+    }
+    this.setStatus('idle');
+    // Without forget, reconnectToken + last-room stay in storage: "Phòng
+    // gần nhất" can rejoin tomorrow with the same code/seat.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// VoiceChat — 1:1 WebRTC voice over the room signaling channel.
+//
+// - Mic is OFF by default; getUserMedia is only called from enable(), which
+//   the UI only invokes on an explicit mic-button press.
+// - Perfect negotiation (polite peer rolls back on offer collision), ICE
+//   candidates queued until the remote description lands, ICE restart with
+//   bounded retries on disconnected/failed.
+// - Mute / deafen / volume / push-to-talk / proximity volume are independent
+//   states; the server-visible mic flag always reflects the real track state.
+// - TURN via VITE_TURN_URL (or VITE_TURN_URLS, comma-separated) +
+//   VITE_TURN_USERNAME / VITE_TURN_CREDENTIAL. Note: anything in a VITE_ env
+//   var ships to every browser — production TURN should use short-lived
+//   credentials minted by a server, which this client cannot do alone.
+// ---------------------------------------------------------------------------
+
+export type VoiceState = 'off' | 'requesting' | 'ready' | 'connecting' | 'connected' | 'failed' | 'error';
+
+/** Auto-call recall gate: the deterministic initiator calls once per peer,
+ *  but a negotiation that times out (answer/ICE slower than the 15s window
+ *  on a struggling device) drops VoiceChat back to 'ready' while the
+ *  initiator still remembers having called — voice then stayed dead until
+ *  a mic toggle/reconnect even though both mics were on. Recall is due
+ *  when we are back in 'ready' for the same peer well past the negotiation
+ *  window; Game clears its called-for marker so the next snapshot recalls. */
+export function voiceRecallDue(state: VoiceState, calledFor: string, peerId: string,
+  callAtMs: number, nowMs: number): boolean {
+  return state === 'ready' && !!peerId && calledFor === peerId
+    && callAtMs > 0 && nowMs - callAtMs > 20_000;
+}
+
+export class VoiceChat {
+  pc: RTCPeerConnection | null = null;
+  stream: MediaStream | null = null;
+  remoteAudio: HTMLAudioElement | null = null;
+  enabled = false;
+  muted = false;
+  deafened = false;
+  speaking = false;
+  remoteSpeaking = false;
+  mode: 'party' | 'proximity' = 'party';
+  ptt = false; // push-to-talk mode enabled (hold T); off = open mic
+  volume = 0.85;
+  state: VoiceState = 'off';
+  lastError = '';
+  turnConfigured = false;
+  turnInvalid: string[] = []; // VITE_TURN_URL entries dropped as malformed
+  negotiationTimeoutMs = 15_000; // offer/ICE must resolve within this
+  icePairType = ''; // selected candidate pair type once connected (host/srflx/relay)
+  relayCandidateSeen = false; // a TURN relay candidate was actually gathered
+  deviceId = '';
+  onSpeaking: (speaking: boolean, remoteSpeaking: boolean) => void = () => {};
+
+  private pttActive = false;
+  private proximityScale = 1;
+  private enablePromise: Promise<boolean> | null = null;
+  private makingOffer = false;
+  private ignoreOffer = false;
+  private pendingIce: RTCIceCandidateInit[] = [];
+  private pendingOffer: any = null;
+  private restartAttempts = 0;
+  private turnAuthError = false; // 401/403 seen: generic 701 must not overwrite it
+  private restartTimer = 0;
+  private negotiationTimer = 0;
+  private lastRestartAt = 0;
+  private statsTimer = 0;
+  private lastMicSent: boolean | null = null;
+  private audioCtx: AudioContext | null = null;
+  private levelTimer = 0;
+  private localAnalyser: AnalyserNode | null = null;
+  private remoteAnalyser: AnalyserNode | null = null;
+
+  constructor(private net: NetClient, private onState: (m: string) => void) {
+    const parsed = parseTurnUrls(this.turnRaw());
+    this.turnConfigured = parsed.urls.length > 0;
+    this.turnInvalid = parsed.invalid;
+    // A resumed seat means the old peer connection (if any) died with the
+    // socket and the server reset our mic flag on disconnect. Drop the stale
+    // pc so negotiation restarts cleanly and re-publish the real mic state;
+    // otherwise voice stayed 'connected'/'failed' forever after a reconnect
+    // and the teammate saw mic=false while we were talking.
+    this.net.onReconnect = () => {
+      if (!this.enabled) return;
+      this.resetPeer(false);
+      this.applyTrackState(true);
+    };
+  }
+
+  get micLive(): boolean {
+    return this.enabled && !this.muted && (!this.ptt || this.pttActive);
+  }
+
+  stateInfo() {
+    return {
+      state: this.state, enabled: this.enabled, micLive: this.micLive,
+      muted: this.muted, deafened: this.deafened, volume: this.volume,
+      mode: this.mode, ptt: this.ptt, speaking: this.speaking,
+      remoteSpeaking: this.remoteSpeaking, turnConfigured: this.turnConfigured,
+      turnCredentialsConfigured: !!(String(((import.meta as any).env || {}).VITE_TURN_USERNAME || '').trim()
+        && String(((import.meta as any).env || {}).VITE_TURN_CREDENTIAL || '').trim()),
+      turnInvalid: this.turnInvalid, icePairType: this.icePairType,
+      relayCandidateSeen: this.relayCandidateSeen,
+      ice: this.pc?.iceConnectionState || 'closed',
+      signaling: this.pc?.signalingState || 'closed',
+      lastError: this.lastError,
+    };
+  }
+
+  private turnRaw(): string {
+    const env = (import.meta as any).env || {};
+    return String(env.VITE_TURN_URLS || env.VITE_TURN_URL || '');
+  }
+
+  private turnUrls(): string[] {
+    // Malformed entries are dropped, never handed to RTCPeerConnection
+    // (which throws on them) and never counted as TURN being configured.
+    return parseTurnUrls(this.turnRaw()).urls;
+  }
+
+  private iceServers(): RTCIceServer[] {
+    const env = (import.meta as any).env || {};
+    const servers: RTCIceServer[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+    const turn = this.turnUrls();
+    if (turn.length) {
+      // Env values copied from a dashboard often carry stray whitespace; a
+      // padded username/credential fails TURN auth (401) with no hint why.
+      const username = String(env.VITE_TURN_USERNAME || '').trim();
+      const credential = String(env.VITE_TURN_CREDENTIAL || '').trim();
+      // A turn: URL without username+credential makes the RTCPeerConnection
+      // constructor throw (measured in Chromium), killing voice entirely
+      // instead of falling back to STUN. Omit the unusable TURN entry; the
+      // missing-credential warning in enable() tells the operator why.
+      if (username && credential) servers.push({ urls: turn, username, credential });
+    }
+    return servers;
+  }
+
+  async enable(): Promise<boolean> {
+    if (this.enabled && this.state !== 'error') return true;
+    // enabled=true but setupPeer failed (bad ICE config): pressing Mic again
+    // must retry peer setup instead of reporting success with no pc, which
+    // left voice dead until reload.
+    if (this.enabled && this.state === 'error') {
+      if (!this.setupPeer()) return false;
+      this.state = 'ready';
+      this.applyTrackState(true);
+      return true;
+    }
+    if (this.enablePromise) return this.enablePromise;
+    this.enablePromise = this.enableInner().finally(() => { this.enablePromise = null; });
+    return this.enablePromise;
+  }
+
+  private async enableInner(): Promise<boolean> {
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      this.state = 'error';
+      this.lastError = 'Voice chat cần kết nối HTTPS (hoặc localhost) để dùng mic.';
+      this.onState(this.lastError + ' Game vẫn chơi bình thường.');
+      return false;
+    }
+    this.state = 'requesting';
+    try {
+      this.stream = await this.acquireStream();
+    } catch (err: any) {
+      this.state = 'error';
+      this.lastError = this.describeMicError(err);
+      this.onState(this.lastError);
+      return false;
+    }
+    this.enabled = true;
+    this.state = 'ready';
+    this.lastError = '';
+    this.watchTrack();
+    if (!this.setupPeer()) return false;
+    this.applyTrackState(true);
+    this.startLevelMeter();
+    this.onState(this.ptt
+      ? 'Mic đã bật ở chế độ giữ phím T để nói.'
+      : this.muted ? 'Mic đã cấp quyền nhưng đang tắt tiếng. Bấm Mic để nói.' : 'Mic đã bật. Đồng đội có thể nghe bạn.');
+    if (this.turnInvalid.length) {
+      this.lastError = `VITE_TURN_URL không hợp lệ (${this.turnInvalid.join(', ')}) nên đã bị bỏ qua; cần dạng turn:host:3478. Voice chỉ dùng STUN, mạng NAT nghiêm ngặt có thể không nối được.`;
+      this.onState(this.lastError);
+    } else if (!this.turnConfigured) {
+      // Not an error by itself; only matters on strict NAT. Surfaced in debug.
+      this.lastError = 'Chưa cấu hình TURN (VITE_TURN_URL); mạng NAT nghiêm ngặt có thể không nối được voice.';
+    } else {
+      const env = (import.meta as any).env || {};
+      if (!String(env.VITE_TURN_USERNAME || '').trim() || !String(env.VITE_TURN_CREDENTIAL || '').trim()) {
+        this.lastError = 'Đã cấu hình TURN nhưng thiếu VITE_TURN_USERNAME/VITE_TURN_CREDENTIAL; hầu hết TURN server sẽ từ chối cấp relay.';
+        this.onState(this.lastError);
+      }
+    }
+    return true;
+  }
+
+  private async acquireStream(): Promise<MediaStream> {
+    const base: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (this.deviceId) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: { ...base, deviceId: { exact: this.deviceId } } });
+      } catch (err: any) {
+        if (err?.name !== 'OverconstrainedError' && err?.name !== 'NotFoundError') throw err;
+        this.deviceId = ''; // chosen device vanished; fall back to default
+      }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: base });
+  }
+
+  private describeMicError(err: any): string {
+    switch (err?.name) {
+      case 'NotAllowedError':
+      case 'SecurityError':
+        return 'Bạn đã từ chối quyền mic. Hãy cho phép mic trong cài đặt trình duyệt rồi bấm Mic lại. Game vẫn chơi bình thường.';
+      case 'NotFoundError':
+      case 'OverconstrainedError':
+        return 'Không tìm thấy micro trên máy này. Game vẫn chơi bình thường.';
+      case 'NotReadableError':
+      case 'AbortError':
+        return 'Micro đang bận bởi ứng dụng khác. Đóng ứng dụng đó rồi bấm Mic lại.';
+      default:
+        return 'Không truy cập được mic. Game vẫn chơi bình thường, hãy kiểm tra quyền trình duyệt.';
+    }
+  }
+
+  private watchTrack() {
+    const track = this.stream?.getAudioTracks()[0];
+    if (!track) return;
+    track.onended = () => {
+      if (!this.enabled) return;
+      this.enabled = false;
+      this.state = 'error';
+      this.lastError = 'Micro đã bị ngắt (thiết bị rời máy). Bấm Mic để bật lại.';
+      this.speaking = false;
+      this.sendMic(false);
+      this.onState(this.lastError);
+    };
+  }
+
+  private setupPeer(): boolean {
+    if (this.pc) {
+      // Re-attach a fresh stream (device switch / re-enable) if needed.
+      const track = this.stream?.getAudioTracks()[0];
+      const sender = this.pc.getSenders().find((s) => s.track?.kind === 'audio');
+      if (track && sender && sender.track !== track) sender.replaceTrack(track).catch(() => {});
+      else if (track && !sender && this.stream) this.pc.addTrack(track, this.stream);
+      return true;
+    }
+    let pc: RTCPeerConnection;
+    try {
+      pc = new RTCPeerConnection({ iceServers: this.iceServers() });
+    } catch {
+      this.state = 'error';
+      this.lastError = 'Không tạo được kết nối voice (cấu hình ICE/TURN không hợp lệ). Kiểm tra VITE_TURN_URL rồi bấm Mic lại.';
+      this.onState(this.lastError);
+      return false;
+    }
+    this.pc = pc;
+    this.stream?.getTracks().forEach((t) => pc.addTrack(t, this.stream!));
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        if (e.candidate.type === 'relay') this.relayCandidateSeen = true;
+        this.net.send({ type: 'signal', data: { kind: 'ice', candidate: e.candidate.toJSON() } });
+      }
+    };
+    pc.onicecandidateerror = (e: any) => {
+      // TURN auth/quota failures surface here (e.g. 401/403) long before ICE
+      // gives up; record them so 'failed' is diagnosable, not mysterious.
+      // Once media is connected, a stray STUN 701 from a server that was
+      // never needed must not overwrite diagnostics with a fake problem.
+      // A TURN auth failure (401/403) is the actionable diagnosis; a later
+      // generic STUN 701 must not bury it (measured in two-context E2E).
+      if (this.pc === pc && e?.errorCode && this.state !== 'connected') {
+        if (e.errorCode === 401 || e.errorCode === 403) this.turnAuthError = true;
+        if (!this.turnAuthError || e.errorCode === 401 || e.errorCode === 403) {
+          this.lastError = `ICE/TURN lỗi ${e.errorCode}${e.url ? ` (${e.url})` : ''}: ${e.errorText || 'không cấp được candidate'}.`;
+        }
+      }
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      if (pc.iceConnectionState === 'failed') this.restartIce();
+      else if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        clearTimeout(this.negotiationTimer);
+        this.pollIcePair(pc);
+        // ICE restart on a live connection: connectionState may never leave
+        // 'connected', so onconnectionstatechange never fires and state
+        // would stick at 'connecting' (measured in two-context E2E).
+        if (pc.connectionState === 'connected' && this.enabled) this.state = 'connected';
+      }
+    };
+    pc.ontrack = (e) => {
+      const stream = e.streams?.[0] || new MediaStream([e.track]);
+      if (!this.remoteAudio) {
+        this.remoteAudio = document.createElement('audio');
+        this.remoteAudio.autoplay = true;
+        (this.remoteAudio as any).playsInline = true;
+        document.body.appendChild(this.remoteAudio);
+      }
+      this.remoteAudio.srcObject = stream;
+      this.applyVolume();
+      this.attachRemoteAnalyser(stream);
+      this.remoteAudio.play().catch(() => {
+        this.onState('Trình duyệt chặn tự phát tiếng đồng đội. Bấm vào game một lần để nghe voice.');
+      });
+    };
+    pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      const s = pc.connectionState;
+      if (s === 'connected') {
+        this.state = 'connected';
+        this.restartAttempts = 0;
+        clearTimeout(this.restartTimer);
+        clearTimeout(this.negotiationTimer);
+        this.pollIcePair(pc);
+        this.onState('Voice chat đã kết nối.');
+      } else if (s === 'disconnected') {
+        this.state = 'connecting';
+        this.onState('Voice đang chập chờn, đang thử nối lại…');
+        clearTimeout(this.restartTimer);
+        this.restartTimer = setTimeout(() => {
+          if (this.pc === pc && pc.connectionState !== 'connected') this.restartIce();
+        }, 3000) as any;
+      } else if (s === 'failed') {
+        this.restartIce();
+      } else if (s === 'closed') {
+        this.state = this.enabled ? 'ready' : 'off';
+      }
+    };
+    return true;
+  }
+
+  /** Selected candidate-pair type (relay proves TURN actually carried media). */
+  private pollIcePair(pc: RTCPeerConnection) {
+    const read = async () => {
+      try {
+        const stats: any = await pc.getStats();
+        let pair: any = null;
+        stats.forEach((r: any) => { if (r.type === 'candidate-pair' && (r.selected || r.nominated) && r.state === 'succeeded') pair = r; });
+        if (pair) {
+          const local = stats.get(pair.localCandidateId);
+          if (local?.candidateType) this.icePairType = local.candidateType;
+        }
+      } catch { /* stats are diagnostics only */ }
+    };
+    void read();
+    clearInterval(this.statsTimer);
+    this.statsTimer = setInterval(() => {
+      if (this.pc !== pc || pc.connectionState !== 'connected') { clearInterval(this.statsTimer); return; }
+      void read();
+    }, 5000) as any;
+  }
+
+  /** Offer sent / answer sent but ICE never resolves: do not sit in
+   *  'connecting' forever (strict NAT without TURN, or peer never enables
+   *  mic). Awaiting-answer times out back to 'ready' so a later call can
+   *  retry; ICE-checking timeout goes through bounded ICE restart to an
+   *  honest 'failed'. Never reports 'connected' without the real event. */
+  private armNegotiationTimeout(pc: RTCPeerConnection) {
+    clearTimeout(this.negotiationTimer);
+    this.negotiationTimer = setTimeout(() => {
+      if (this.pc !== pc || !this.enabled || this.state === 'connected') return;
+      // Media never dropped (ICE restart on a live connection): the timer
+      // must not trigger a spurious extra restart against a working pair.
+      if (pc.connectionState === 'connected') { this.state = 'connected'; return; }
+      // ICE-restart budget already exhausted: 'failed' is terminal until the
+      // player presses Mic again. The timer armed by the last restart offer
+      // must not flip it back to 'ready' with a misleading "peer hasn't
+      // answered" message (and auto-recall would loop against strict NAT).
+      if (this.state === 'failed') return;
+      if (pc.signalingState === 'have-local-offer') {
+        this.resetPeer(false);
+        this.state = 'ready';
+        this.lastError = 'Đồng đội chưa bật mic hoặc chưa trả lời voice. Bấm Mic để gọi lại khi đồng đội sẵn sàng.';
+        this.onState(this.lastError);
+      } else {
+        this.restartIce();
+      }
+    }, this.negotiationTimeoutMs) as any;
+  }
+
+  private restartIce() {
+    if (!this.pc || !this.enabled) return;
+    // iceConnectionState and connectionState both report failure; one
+    // restart per window so a single failure cannot burn the whole budget.
+    if (Date.now() - this.lastRestartAt < 2000) return;
+    this.lastRestartAt = Date.now();
+    if (this.restartAttempts >= 3) {
+      this.state = 'failed';
+      // Chromium does not reliably surface TURN 401s via
+      // onicecandidateerror (measured): "TURN configured but no relay
+      // candidate ever gathered" is the actionable wrong-credential /
+      // unreachable-TURN diagnosis.
+      this.lastError = !this.turnConfigured
+        ? 'Voice chưa qua được NAT của mạng này. Cần cấu hình TURN (VITE_TURN_URL) cho bản production.'
+        : !this.relayCandidateSeen
+          ? 'Voice không nối được và không nhận được relay candidate từ TURN. Kiểm tra VITE_TURN_USERNAME/VITE_TURN_CREDENTIAL và TURN server.'
+          : 'Voice không nối được dù đã thử lại. Kiểm tra mạng/firewall của hai máy.';
+      this.onState(this.lastError);
+      return;
+    }
+    this.restartAttempts++;
+    this.state = 'connecting';
+    this.call(true).catch(() => {});
+  }
+
+  /** Start (or restart) negotiation. Answers a queued remote offer first. */
+  async call(iceRestart = false): Promise<boolean> {
+    if (!this.enabled) {
+      const ok = await this.enable();
+      if (!ok) return false;
+    }
+    if (this.pendingOffer && !iceRestart) {
+      const offer = this.pendingOffer;
+      this.pendingOffer = null;
+      if (Date.now() - (offer.at || 0) <= 45_000) {
+        await this.handleOffer(offer.data, offer.from);
+        return true;
+      }
+      // Stale offer: fall through and place a fresh call instead.
+    }
+    if (!this.setupPeer()) return false;
+    const pc = this.pc!;
+    // Manual re-call after 'failed'/'error' can find the last ICE-restart
+    // offer still unanswered (have-local-offer). Returning false here left
+    // voice dead: the mic button reported success, auto-call only fires
+    // from 'ready', and every later press hit the same wall. Roll the stale
+    // offer back below and place a fresh call. An offer genuinely in flight
+    // ('connecting') still returns false instead of colliding with itself.
+    const recallAfterFailure = !iceRestart
+      && (this.state === 'failed' || this.state === 'error')
+      && pc.signalingState === 'have-local-offer';
+    if (pc.signalingState !== 'stable' && !iceRestart && !recallAfterFailure) return false;
+    // A manual re-call after 'failed' gets a fresh ICE-restart budget;
+    // otherwise the first new failure would re-fail instantly.
+    if (!iceRestart) { this.restartAttempts = 0; this.lastRestartAt = 0; this.turnAuthError = false; }
+    try {
+      this.makingOffer = true;
+      this.state = 'connecting';
+      if ((iceRestart || recallAfterFailure) && pc.signalingState === 'have-local-offer') {
+        // setLocalDescription(offer) throws in have-local-offer; the old code
+        // landed in terminal 'error' and voice never retried. Roll back first.
+        await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
+      } else if (iceRestart && pc.signalingState !== 'stable') {
+        return false; // have-remote-offer: answering it is the way forward
+      }
+      const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      if (pc.signalingState !== 'stable') return false;
+      await pc.setLocalDescription(offer);
+      this.net.send({ type: 'signal', data: { kind: 'offer', sdp: pc.localDescription, restart: iceRestart } });
+      // ICE restart while media is live: connectionState stays 'connected'
+      // and no state-change event will restore us from 'connecting'.
+      if (pc.connectionState === 'connected') this.state = 'connected';
+      this.armNegotiationTimeout(pc);
+      return true;
+    } catch {
+      this.state = 'error';
+      this.lastError = 'Không tạo được kết nối voice. Bấm Mic để thử lại.';
+      this.onState(this.lastError);
+      return false;
+    } finally {
+      this.makingOffer = false;
+    }
+  }
+
+  async handleSignal(data: any, from = '') {
+    if (!data || typeof data !== 'object') return;
+    try {
+      if (data.kind === 'offer') {
+        if (!this.enabled) {
+          // Never grab the mic uninvited: queue the offer, the player opts in
+          // with the mic button, which answers it via call(). The offer
+          // expires: if the peer dropped without a bye, answering a stale
+          // SDP minutes later only burns ICE restarts into 'failed'.
+          this.pendingOffer = { data, from, at: Date.now() };
+          this.onState('Đồng đội mời voice chat. Bấm nút Mic để tham gia.');
+          return;
+        }
+        await this.handleOffer(data, from);
+      } else if (data.kind === 'answer') {
+        if (this.pc && this.pc.signalingState === 'have-local-offer') {
+          await this.pc.setRemoteDescription(data.sdp);
+          await this.flushIce();
+          this.armNegotiationTimeout(this.pc); // now waiting on ICE, not answer
+        }
+        // Stale/duplicate answers are ignored, not fatal.
+      } else if (data.kind === 'ice' && data.candidate) {
+        if (this.pc?.remoteDescription) {
+          try { await this.pc.addIceCandidate(data.candidate); }
+          catch { if (!this.ignoreOffer) { /* candidate for a dead m-line */ } }
+        } else if (this.pendingIce.length < 64) {
+          this.pendingIce.push(data.candidate);
+        }
+      } else if (data.kind === 'bye') {
+        this.resetPeer(false);
+        this.onState('Đồng đội đã tắt voice chat.');
+      }
+    } catch {
+      // A malformed/stale signal must never break the game loop.
+      this.lastError = 'Nhận tín hiệu voice không hợp lệ, đã bỏ qua.';
+    }
+  }
+
+  private async handleOffer(data: any, from: string) {
+    if (!this.setupPeer()) return;
+    const pc = this.pc!;
+    // Perfect negotiation: deterministic polite peer by player id.
+    const polite = !from || !this.net.playerId || this.net.playerId < from;
+    const collision = this.makingOffer || pc.signalingState !== 'stable';
+    this.ignoreOffer = collision && !polite;
+    if (this.ignoreOffer) return; // our offer wins; peer will answer it
+    if (collision) await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
+    await pc.setRemoteDescription(data.sdp);
+    await this.flushIce();
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    // Answering an ICE-restart offer on a live connection: media never
+    // dropped, so do not regress to 'connecting' waiting for an event
+    // that will never fire.
+    this.state = pc.connectionState === 'connected' ? 'connected' : 'connecting';
+    this.net.send({ type: 'signal', data: { kind: 'answer', sdp: pc.localDescription } });
+    this.armNegotiationTimeout(pc);
+  }
+
+  private async flushIce() {
+    if (!this.pc?.remoteDescription) return;
+    const queued = this.pendingIce;
+    this.pendingIce = [];
+    for (const candidate of queued) {
+      try { await this.pc.addIceCandidate(candidate); } catch { /* stale candidate */ }
+    }
+  }
+
+  /** Tear down the peer connection but keep the mic (peer left / said bye). */
+  resetPeer(sendBye = true) {
+    clearTimeout(this.restartTimer);
+    clearTimeout(this.negotiationTimer);
+    clearInterval(this.statsTimer);
+    this.icePairType = '';
+    this.relayCandidateSeen = false;
+    if (sendBye && this.pc) this.net.send({ type: 'signal', data: { kind: 'bye' } });
+    try { this.pc?.close(); } catch { /* noop */ }
+    this.pc = null;
+    this.pendingIce = [];
+    this.pendingOffer = null;
+    this.makingOffer = false;
+    this.ignoreOffer = false;
+    this.restartAttempts = 0;
+    this.remoteSpeaking = false;
+    if (this.remoteAudio) this.remoteAudio.srcObject = null;
+    this.state = this.enabled ? 'ready' : 'off';
+  }
+
+  private sendMic(live: boolean) {
+    if (this.lastMicSent === live) return;
+    this.lastMicSent = live;
+    this.net.send({ type: 'mic', mic: live });
+  }
+
+  private applyTrackState(force = false) {
+    const live = this.micLive;
+    this.stream?.getAudioTracks().forEach((t) => { t.enabled = live; });
+    if (!live) this.speaking = false;
+    if (force) this.lastMicSent = null;
+    this.sendMic(live);
+  }
+
+  setMuted(m: boolean) {
+    this.muted = m;
+    this.applyTrackState();
+  }
+
+  setDeafened(d: boolean) {
+    this.deafened = d;
+    this.applyVolume();
+    this.onState(d ? 'Đã tắt tiếng đồng đội (deafen).' : 'Đã bật lại tiếng đồng đội.');
+  }
+
+  setVolume(v: number) {
+    this.volume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.85));
+    this.applyVolume();
+  }
+
+  setMode(mode: 'party' | 'proximity') {
+    this.mode = mode;
+    if (mode === 'party') this.proximityScale = 1;
+    this.applyVolume();
+  }
+
+  /** Distance to the teammate in metres; only used in proximity mode. */
+  setProximity(distance: number | null) {
+    if (this.mode !== 'proximity') return;
+    this.proximityScale = distance === null || !Number.isFinite(distance)
+      ? 1
+      : Math.max(0, Math.min(1, 1.15 - distance / 45));
+    this.applyVolume();
+  }
+
+  private applyVolume() {
+    if (!this.remoteAudio) return;
+    const v = this.deafened ? 0 : Math.max(0, Math.min(1, this.volume * this.proximityScale));
+    this.remoteAudio.volume = v;
+    this.remoteAudio.muted = this.deafened;
+  }
+
+  setPttMode(on: boolean) {
+    this.ptt = on;
+    this.pttActive = false;
+    this.applyTrackState();
+    if (this.enabled) this.onState(on ? 'Push-to-talk: giữ phím T để nói.' : 'Mic mở liên tục (khi không tắt tiếng).');
+  }
+
+  setPtt(active: boolean) {
+    if (!this.ptt || this.pttActive === active) return;
+    this.pttActive = active;
+    this.applyTrackState();
+  }
+
+  async listDevices(): Promise<{ deviceId: string; label: string }[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Micro ${i + 1}` }));
+    } catch {
+      return [];
+    }
+  }
+
+  async setDevice(deviceId: string): Promise<boolean> {
+    this.deviceId = deviceId;
+    if (!this.enabled) return true; // applied on next enable()
+    try {
+      const fresh = await this.acquireStream();
+      const old = this.stream;
+      this.stream = fresh;
+      this.watchTrack();
+      const track = fresh.getAudioTracks()[0];
+      const sender = this.pc?.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender && track) await sender.replaceTrack(track);
+      old?.getTracks().forEach((t) => t.stop());
+      this.applyTrackState(true);
+      this.startLevelMeter();
+      this.onState('Đã đổi micro.');
+      return true;
+    } catch (err: any) {
+      this.lastError = this.describeMicError(err);
+      this.onState(this.lastError);
+      return false;
+    }
+  }
+
+  private ensureAudioCtx(): AudioContext | null {
+    try {
+      if (!this.audioCtx) {
+        const Ctor = window.AudioContext || (window as any).webkitAudioContext;
+        if (!Ctor) return null;
+        this.audioCtx = new Ctor();
+      }
+      if (this.audioCtx.state === 'suspended') this.audioCtx.resume().catch(() => {});
+      return this.audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  private analyserFor(stream: MediaStream): AnalyserNode | null {
+    const ctx = this.ensureAudioCtx();
+    if (!ctx) return null;
+    try {
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      return analyser;
+    } catch {
+      return null;
+    }
+  }
+
+  private attachRemoteAnalyser(stream: MediaStream) {
+    this.remoteAnalyser = this.analyserFor(stream);
+    this.startLevelMeter();
+  }
+
+  private startLevelMeter() {
+    if (this.levelTimer) return;
+    if (this.stream && !this.localAnalyser) this.localAnalyser = this.analyserFor(this.stream);
+    const buf = new Uint8Array(256);
+    const level = (analyser: AnalyserNode | null) => {
+      if (!analyser) return 0;
+      analyser.getByteTimeDomainData(buf as any);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+      return Math.sqrt(sum / buf.length);
+    };
+    this.levelTimer = setInterval(() => {
+      const speaking = this.micLive && level(this.localAnalyser) > 0.03;
+      const remoteSpeaking = !this.deafened && level(this.remoteAnalyser) > 0.03;
+      if (speaking !== this.speaking || remoteSpeaking !== this.remoteSpeaking) {
+        this.speaking = speaking;
+        this.remoteSpeaking = remoteSpeaking;
+        this.onSpeaking(speaking, remoteSpeaking);
+      }
+    }, 160) as any;
+  }
+
+  disable() {
+    // Notify while the socket is still up; Game calls this before net.leave().
+    if (this.pc) this.net.send({ type: 'signal', data: { kind: 'bye' } });
+    this.sendMic(false);
+    this.lastMicSent = null;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    this.enabled = false;
+    this.pttActive = false;
+    this.speaking = false;
+    this.localAnalyser = null;
+    this.remoteAnalyser = null;
+    clearInterval(this.levelTimer);
+    this.levelTimer = 0;
+    if (this.audioCtx) { this.audioCtx.close().catch(() => {}); this.audioCtx = null; }
+    this.resetPeer(false);
+    this.state = 'off';
+  }
+}
