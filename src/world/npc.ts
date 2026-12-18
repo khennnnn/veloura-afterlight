@@ -1,0 +1,2301 @@
+import * as THREE from 'three';
+import { groundHeight } from './city';
+import { Character } from '../entities/character';
+import type { Appearance } from '../../shared/protocol';
+export type NPCDef={id:string;name:string;job:string;district:string;home:[number,number];work:[number,number];leisure:[number,number];personality:string;color:string;lines:string[];important?:boolean};
+export const NPCS:NPCDef[]=[
+ {id:'co-ba',name:'Cô Ba',job:'Chủ quán bánh mì',district:'Trung Tâm Ánh Dương',home:[-30,58],work:[-16,40],leisure:[0,30],personality:'ấm áp, hay trêu',color:'#d95d4e',lines:['Ăn sáng chưa con? Bánh mì cô Ba còn nóng nè.','Hai đứa mới tới thành phố hả? Cứ ghé cô, thiếu gì cô chỉ.'],important:true},
+ {id:'anh-hung',name:'Anh Hùng',job:'Thợ sửa xe',district:'Phố Cũ Vĩnh An',home:[-205,62],work:[-196,28],leisure:[-185,48],personality:'thẳng tính, giỏi nghề',color:'#315d7d',lines:['Xe kêu ở đâu, nổ máy lên anh nghe thử.','Đừng tiếc tiền thay nhớt, tiếc là dắt bộ đó.'],important:true},
+ {id:'chi-lan',name:'Chị Lan',job:'Tiểu thương chợ',district:'Phố Cũ Vĩnh An',home:[-218,20],work:[-185,48],leisure:[-170,66],personality:'nhanh nhẹn',color:'#3f7d3a',lines:['Rau mới hái sáng nay, tươi lắm em.','Chợ đêm cuối tuần vui hơn nhiều.']},
+ {id:'chu-tam',name:'Chú Tám',job:'Ngư dân',district:'Vịnh Lam',home:[176,58],work:[238,150],leisure:[218,168],personality:'trầm, kể chuyện biển',color:'#23706b',lines:['Chiều nay biển êm, cá vào gần bờ.','Đi thuyền nhớ xem mây phía đông.'],important:true},
+ {id:'mai',name:'Mai',job:'Nhiếp ảnh gia',district:'Vịnh Lam',home:[160,52],work:[205,120],leisure:[238,176],personality:'mơ mộng',color:'#a44a7a',lines:['Hoàng hôn ở cầu tàu đẹp nhất lúc 17 giờ 40.','Hai bạn đứng gần nhau chút, mình chụp cho.']},
+ {id:'khoa',name:'Khoa',job:'Tài xế giao hàng',district:'Trung Tâm Ánh Dương',home:[42,64],work:[14,28],leisure:[-16,43],personality:'hài hước',color:'#d29a3a',lines:['Đơn này giao trước giờ cao điểm là thắng đời 1-0.','Hẻm Vĩnh An tắt hơn đường lớn đó.']},
+ {id:'ba-sau',name:'Bà Sáu',job:'Chủ nhà vườn',district:'Ngoại Ô An Bình',home:[-248,150],work:[-238,142],leisure:[-205,222],personality:'hiền, nhớ dai',color:'#6b7f59',lines:['Vườn năm nay sai trái, hai đứa phụ bà một tay nhé.','Cây đa đầu làng có từ thời ông cố bà.'],important:true},
+ {id:'thao',name:'Thảo',job:'Điều phối cảng',district:'Cảng Đông Thành',home:[205,-38],work:[205,-52],leisure:[238,82],personality:'kỷ luật',color:'#7a4a6b',lines:['Vào cảng nhớ đi đúng làn, xe nâng không đùa được đâu.','Lô hàng kia cần chuyển trước khi trời mưa.']},
+ {id:'duc',name:'Đức',job:'Hướng dẫn viên đèo',district:'Đèo Hải Vân',home:[8,-205],work:[-8,-262],leisure:[28,-248],personality:'phiêu lưu',color:'#5d7a3a',lines:['Qua cua nhớ giảm tốc, cảnh đẹp không chạy mất đâu.','Trên đèo có trạm cũ ít người biết.'],important:true},
+ {id:'linh',name:'Linh',job:'Sinh viên',district:'Trung Tâm Ánh Dương',home:[58,-18],work:[0,24],leisure:[92,58],personality:'năng động',color:'#e9b44c',lines:['Chiều nay quảng trường có nhạc acoustic đó.','Mình đang săn ảnh 6 khu của Vịnh Dương.']},
+ {id:'ong-phat',name:'Ông Phát',job:'Người giữ bản đồ cũ',district:'Phố Cũ Vĩnh An',home:[-205,30],work:[-205,30],leisure:[-185,48],personality:'bí ẩn',color:'#655044',lines:['Thành phố này có những con đường không nằm trên bản đồ.','Khi đèn tháp tắt ba lần, hãy nhìn về phía đèo.'],important:true},
+ {id:'vy',name:'Vy',job:'Vận động viên biển',district:'Vịnh Lam',home:[196,54],work:[205,132],leisure:[218,168],personality:'cởi mở',color:'#3a8ea5',lines:['Sáng mai mình chạy dọc bờ biển, tham gia không?','Sóng hôm nay vừa đẹp để bơi.']}];
+
+// ---------------------------------------------------------------------------
+// Lightweight NPC / traffic rendering.
+//
+// The previous build instantiated the full player Character (~140-166k tri)
+// 12 times and the full Vehicle (24-47k tri) 8 times: 2.12M tri in the group,
+// ~725k tri rendered at the city centre, 905 draw calls, 410 shadow casters
+// and a multi-second build. NPCs/traffic now use purpose-built low-poly
+// models with three distance LODs on one shared rig:
+//   NPC near  (~2.6k tri) face texture, hair/hat, clothes detail, name tag
+//   NPC mid   (~1.1k tri) same silhouette, plain head, fewer segments
+//   NPC far   (~0.5k tri) merged torso+head, one-piece arms/legs, no shadows
+//   Car near  (~2.1k tri) extruded body profile, glasshouse, interior+driver
+//   Bike near (~2.2k tri) frame/tank/fork + seated rider with helmet
+//   Vehicle far (~0.6k)   one merged body mesh + two axle meshes
+// All parts are merged per animated segment with baked vertex colours, so a
+// handful of shared materials and shared primitive/wheel geometries serve
+// every NPC and vehicle; only the small merged segment geometry is per-NPC.
+// Adult proportions (~1.78 m, ~7 heads) and muted palettes keep the look
+// mature rather than toy-like.
+// ---------------------------------------------------------------------------
+
+type Part = { g: THREE.BufferGeometry; m: THREE.Matrix4; c: string };
+const _e = new THREE.Euler(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _s = new THREE.Vector3();
+function M(x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(_v.set(x, y, z), _q.setFromEuler(_e.set(rx, ry, rz)), _s.set(sx, sy, sz));
+}
+const P = (g: THREE.BufferGeometry, c: string, m: THREE.Matrix4 = M()): Part => ({ g, c, m });
+const shade = (hex: string, f: number): string => '#' + new THREE.Color(hex).multiplyScalar(f).getHexString(THREE.SRGBColorSpace);
+const mix = (a: string, b: string, t: number): string => '#' + new THREE.Color(a).lerp(new THREE.Color(b), t).getHexString(THREE.SRGBColorSpace);
+
+// Shared primitive templates; merging never mutates them.
+const geoCache = new Map<string, THREE.BufferGeometry>();
+function cached(key: string, make: () => THREE.BufferGeometry): THREE.BufferGeometry {
+  let g = geoCache.get(key); if (!g) { g = make(); geoCache.set(key, g); } return g;
+}
+const sph = (w: number, h: number, ps = 0, pl = Math.PI * 2, ts = 0, tl = Math.PI) =>
+  cached(`s${w},${h},${ps.toFixed(2)},${pl.toFixed(2)},${ts.toFixed(2)},${tl.toFixed(2)}`, () => new THREE.SphereGeometry(1, w, h, ps, pl, ts, tl));
+const cap = (r: number, len: number, rad: number, cs = 2) =>
+  cached(`c${r},${len},${rad},${cs}`, () => new THREE.CapsuleGeometry(r, len, cs, rad));
+const cyl = (rt: number, rb: number, h: number, rad: number, open = false, ts = 0, tl = Math.PI * 2) =>
+  cached(`y${rt},${rb},${h},${rad},${open},${ts.toFixed(2)},${tl.toFixed(2)}`, () => new THREE.CylinderGeometry(rt, rb, h, rad, 1, open, ts, tl));
+const box = () => cached('box', () => new THREE.BoxGeometry(1, 1, 1));
+const cone = (r: number, h: number, rad: number, open = false) =>
+  cached(`k${r},${h},${rad},${open}`, () => new THREE.ConeGeometry(r, h, rad, 1, open));
+const tor = (r: number, t: number, rad: number, tub: number, arc = Math.PI * 2) =>
+  cached(`t${r},${t},${rad},${tub},${arc.toFixed(2)}`, () => new THREE.TorusGeometry(r, t, rad, tub, arc));
+const lathe = (pts: [number, number][], seg: number) =>
+  cached(`l${seg}|${pts.flat().join(',')}`, () => new THREE.LatheGeometry(pts.map(p => new THREE.Vector2(p[0], p[1])), seg));
+
+// Merge transformed, vertex-coloured parts into one geometry (one draw call).
+const flatCache = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+function mergeParts(parts: Part[]): THREE.BufferGeometry {
+  let verts = 0;
+  const flat = parts.map(p => {
+    let g = flatCache.get(p.g);
+    if (!g) { g = p.g.index ? p.g.toNonIndexed() : p.g; flatCache.set(p.g, g); }
+    verts += g.attributes.position.count;
+    return g;
+  });
+  const pos = new Float32Array(verts * 3), nor = new Float32Array(verts * 3), col = new Float32Array(verts * 3), uv = new Float32Array(verts * 2);
+  const nm = new THREE.Matrix3(), tv = new THREE.Vector3(), tn = new THREE.Vector3(), tc = new THREE.Color();
+  let o = 0, ou = 0;
+  parts.forEach((p, i) => {
+    const g = flat[i], pa = g.attributes.position, na = g.attributes.normal, ca = g.attributes.color, ua = g.attributes.uv;
+    nm.getNormalMatrix(p.m); if (p.c) tc.set(p.c); // empty colour = keep baked vertex colours
+    for (let j = 0; j < pa.count; j++) {
+      tv.fromBufferAttribute(pa, j).applyMatrix4(p.m);
+      tn.fromBufferAttribute(na, j).applyMatrix3(nm).normalize();
+      pos.set([tv.x, tv.y, tv.z], o); nor.set([tn.x, tn.y, tn.z], o);
+      if (p.c || !ca) col.set([tc.r, tc.g, tc.b], o);
+      else col.set([ca.getX(j), ca.getY(j), ca.getZ(j)], o);
+      if (ua) uv.set([ua.getX(j), ua.getY(j)], ou); ou += 2;
+      o += 3;
+    }
+  });
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  out.computeBoundingSphere();
+  return out;
+}
+function mesh(parts: Part[], mat: THREE.Material, cast = false): THREE.Mesh {
+  const m = new THREE.Mesh(mergeParts(parts), mat);
+  m.castShadow = cast; m.receiveShadow = cast;
+  return m;
+}
+
+// Shared materials (vertex colours carry per-NPC / per-vehicle identity).
+const clothTex = (() => { // original procedural weave: grain + seams, multiplied by vertex colour
+  if (typeof document === 'undefined') return undefined;
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+  const c = cv.getContext('2d')!; c.fillStyle = '#e8e6e0'; c.fillRect(0, 0, 256, 256);
+  let seed = 1234567; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let y = 0; y < 256; y += 3) { c.fillStyle = `rgba(90,84,76,${0.05 + rnd() * 0.07})`; c.fillRect(0, y, 256, 1); }
+  for (let x = 0; x < 256; x += 3) { c.fillStyle = `rgba(255,255,252,${0.04 + rnd() * 0.06})`; c.fillRect(x, 0, 1, 256); }
+  for (let i = 0; i < 2600; i++) { c.fillStyle = `rgba(${70 + rnd() * 60 | 0},${64 + rnd() * 52 | 0},56,${0.05 + rnd() * 0.1})`;
+    c.fillRect(rnd() * 256, rnd() * 256, 2, 1); }
+  for (let i = 0; i < 26; i++) { c.fillStyle = `rgba(96,88,76,${0.04 + rnd() * 0.06})`;
+    c.beginPath(); c.ellipse(rnd() * 256, rnd() * 256, 14 + rnd() * 42, 8 + rnd() * 22, rnd() * 3, 0, 7); c.fill(); }
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
+const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
+const paintMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.22 });
+const wheelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.3 });
+const glassMat = new THREE.MeshStandardMaterial({ color: '#243845', roughness: 0.14, metalness: 0.3 });
+const headlightMat = new THREE.MeshStandardMaterial({ color: '#e8e2c8', roughness: 0.25, emissive: '#ffedb8', emissiveIntensity: 0.12 });
+
+// Face texture per (skin tone, gender), shared by every near-LOD NPC.
+// SphereGeometry puts +Z (character forward) at u=0.25, canvas top at crown.
+const faceMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial {
+  const key = skin + (female ? 'f' : 'm');
+  let mat = faceMatCache.get(key); if (mat) return mat;
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 256;
+  const c = cv.getContext('2d')!;
+  c.fillStyle = skin; c.fillRect(0, 0, 512, 256);
+  const cx = 128; // face centre
+  const grad = c.createLinearGradient(0, 60, 0, 256);
+  grad.addColorStop(0, 'rgba(255,255,255,0.10)'); grad.addColorStop(0.55, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, 'rgba(60,30,15,0.20)'); // jaw/neck shading
+  c.fillStyle = grad; c.fillRect(0, 0, 512, 256);
+  const dark = 'rgba(38,24,18,0.92)', soft = 'rgba(70,42,28,0.55)';
+  for (const s of [-1, 1]) {
+    const ex = cx + s * 26;
+    // brow: straight, slightly angled — adult, not arched-cartoon
+    c.strokeStyle = dark; c.lineWidth = female ? 4.5 : 6; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(ex - s * 15, 106); c.quadraticCurveTo(ex, 100, ex + s * 15, 104); c.stroke();
+    // eye: small almond, dark iris, upper lid line
+    c.fillStyle = 'rgba(245,240,235,0.95)';
+    c.beginPath(); c.ellipse(ex, 121, 11, 4.6, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#2a1a12'; c.beginPath(); c.arc(ex, 121, 4.4, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.85)'; c.beginPath(); c.arc(ex + 1.6, 119.4, 1.3, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = dark; c.lineWidth = 2.6;
+    c.beginPath(); c.ellipse(ex, 121, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
+    if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 119); c.lineTo(ex + s * 15, 116); c.stroke(); }
+    // cheek shading / faint blush
+    c.fillStyle = female ? 'rgba(190,110,90,0.16)' : 'rgba(120,70,45,0.10)';
+    c.beginPath(); c.ellipse(cx + s * 34, 143, 15, 9, 0, 0, Math.PI * 2); c.fill();
+  }
+  // nose: soft bridge shadow + nostrils, no outline cartoon
+  c.strokeStyle = soft; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(cx - 4, 128); c.quadraticCurveTo(cx - 6, 142, cx - 5, 148); c.stroke();
+  c.fillStyle = soft;
+  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * 6, 151, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
+  // mouth: muted lips, closed, slight width
+  c.fillStyle = female ? 'rgba(158,84,78,0.9)' : 'rgba(140,88,76,0.85)';
+  c.beginPath(); c.ellipse(cx, 167, female ? 15 : 14, female ? 4.6 : 3.8, 0, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = 'rgba(90,45,40,0.7)'; c.lineWidth = 1.8;
+  c.beginPath(); c.moveTo(cx - 14, 167); c.quadraticCurveTo(cx, 169, cx + 14, 167); c.stroke();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72, metalness: 0 });
+  faceMatCache.set(key, mat);
+  return mat;
+}
+function nameTag(name: string): THREE.Sprite {
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 56;
+  const c = cv.getContext('2d')!;
+  c.fillStyle = 'rgba(10,18,28,.62)';
+  c.beginPath(); c.roundRect(28, 8, 200, 38, 18); c.fill();
+  c.fillStyle = '#fff'; c.font = '700 24px system-ui'; c.textAlign = 'center'; c.fillText(name, 128, 35);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  sp.scale.set(1.32, 0.29, 1); sp.position.y = 2.02;
+  return sp;
+}
+
+// ---------------------------------------------------------------- NPC model
+type HairStyle = 'short' | 'sidepart' | 'bun' | 'ponytail' | 'long' | 'buzz';
+type Look = { female?: boolean; hair: HairStyle; hairColor: string; pants: string; hat?: 'conical' | 'cap'; hatColor?: string;
+  dress?: boolean; shorts?: boolean; apron?: boolean; vest?: boolean; backpack?: string; longSleeve?: boolean;
+  tote?: string; scarf?: string; glasses?: boolean; stripe?: string;
+  height: number; build: number; shoes?: string };
+const LOOKS: Record<string, Look> = {
+  'co-ba':    { female: true, hair: 'bun', hairColor: '#3a2a22', pants: '#5b4a3f', apron: true, height: 0.97, build: 1.06 },
+  'anh-hung': { hair: 'short', hairColor: '#1f1a17', pants: '#33404d', hat: 'cap', hatColor: '#7a3b2e', height: 1.02, build: 1.05 },
+  'chi-lan':  { female: true, hair: 'ponytail', hairColor: '#241a14', pants: '#3c4653', height: 0.97, build: 0.97 },
+  'chu-tam':  { hair: 'short', hairColor: '#4a423c', pants: '#4d5548', hat: 'conical', height: 0.99, build: 1.0 },
+  'mai':      { female: true, hair: 'long', hairColor: '#2c1e16', pants: '#a44a7a', dress: true, height: 0.98, build: 0.94 },
+  'khoa':     { hair: 'sidepart', hairColor: '#191512', pants: '#2f3a45', hat: 'cap', hatColor: '#2e4a63', backpack: '#b3543f', height: 1.0, build: 0.98 },
+  'ba-sau':   { female: true, hair: 'bun', hairColor: '#8a8378', pants: '#54483a', hat: 'conical', height: 0.94, build: 0.96 },
+  'thao':     { female: true, hair: 'ponytail', hairColor: '#201612', pants: '#2c3138', vest: true, height: 0.99, build: 0.97 },
+  'duc':      { hair: 'short', hairColor: '#241a12', pants: '#4a5138', backpack: '#55663c', height: 1.01, build: 1.0 },
+  'linh':     { female: true, hair: 'long', hairColor: '#332016', pants: '#3a4a63', backpack: '#7a4a6b', height: 0.97, build: 0.94 },
+  'ong-phat': { hair: 'buzz', hairColor: '#9a938a', pants: '#4a4038', longSleeve: true, height: 0.96, build: 0.94 },
+  'vy':       { female: true, hair: 'ponytail', hairColor: '#1e150f', pants: '#26303a', shorts: true, shoes: '#d5d5d0', height: 1.0, build: 0.96 },
+};
+const SKINS = ['#c98d64', '#b87a52', '#d9a077', '#a9714b', '#e0aa80'];
+const HIP_Y = 0.92;
+// Deterministic seed helpers (important NPCs must behave identically for a
+// given world seed on both co-op machines; no Math.random in this module).
+export function hashSeed(...parts: (string | number)[]): number {
+  let h = 2166136261 >>> 0;
+  const s = parts.join(':');
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+export function rngFrom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+class LightNPC {
+  group = new THREE.Group();
+  private hips = new THREE.Group();
+  private headPivot = new THREE.Group();
+  private shoulder: THREE.Group[] = []; private elbow: THREE.Group[] = [];
+  private legHip: THREE.Group[] = []; private knee: THREE.Group[] = [];
+  private lodMeshes: THREE.Object3D[][] = [[], [], []];
+  private torsoMeshes: THREE.Mesh[] = [];
+  private tag: THREE.Sprite;
+  lod = -1;
+  look!: Look; skinTone = '#c98d64'; shirtTone = '#888888';
+  private detail: 'full' | 'ambient';
+  private t: number; private phase: number;
+  private walkAmt = 0; private sitAmt = 0; private exAmt = 0; private sleepAmt = 0; private workAmt = 0;
+  private idleStance = 0; private idleArm = [0, 0]; private idleBend = [0, 0]; private idleShift = 0;
+
+  constructor(def: NPCDef, idx: number, opts: { detail?: 'full' | 'ambient'; seed?: number } = {}) {
+    this.detail = opts.detail ?? 'full';
+    const seedRng = rngFrom(hashSeed(opts.seed ?? 20261217, def.id, idx));
+    this.t = seedRng() * 20; this.phase = seedRng() * 6;
+    this.idleStance = 0.03 + seedRng() * 0.11;
+    this.idleArm = [(seedRng() - 0.5) * 0.52, (seedRng() - 0.5) * 0.52];
+    this.idleBend = [0.08 + seedRng() * 0.72, 0.08 + seedRng() * 0.72];
+    this.idleShift = (seedRng() - 0.5) * 0.11;
+    // Ambient townsfolk get a seeded look (no hand-authored LOOKS entry) and
+    // skip the near face LOD + name tag: mid silhouette is their closest LOD,
+    // which keeps 24 extra pedestrians cheap to build and draw.
+    const ambientLook = (): Look => {
+      const r = seedRng, pick = <T,>(arr: T[]) => arr[(r() * arr.length) | 0];
+      const female = r() < 0.48;
+      const hairs: HairStyle[] = female ? ['bun', 'ponytail', 'long'] : ['short', 'sidepart', 'buzz'];
+      const job = def.job;
+      const port = /cảng|kiểm hàng|bốc xếp|container/.test(job);
+      const vendor = /bán|tiểu thương|chủ sạp|chủ quán|thợ may/.test(job);
+      const beach = /biển|ngư dân|câu cá|tắm biển/.test(job);
+      const farmer = /nông dân|làm vườn|chăn nuôi/.test(job);
+      const retiree = /hưu trí|bà |ông /.test(job);
+      return {
+        female, hair: pick(hairs),
+        hairColor: retiree && r() < 0.6 ? pick(['#8a8378', '#9a938a', '#6e6258'])
+          : r() < 0.07 ? pick(['#6e4a3a', '#7a5a6e', '#5d4a38'])
+          : pick(['#241a14', '#332016', '#4a423c', '#191512', '#2c1e16']),
+        pants: pick(['#3c4653', '#4a4038', '#33404d', '#54483a', '#2f3a45', '#5d5546', '#3a4a44']),
+        hat: farmer || (beach && r() < 0.5) ? 'conical' : r() < 0.22 ? 'cap' : undefined,
+        hatColor: pick(['#7a3b2e', '#2e4a63', '#3f5a4a', '#5d5546']),
+        backpack: r() < 0.3 ? pick(['#9a5a48', '#55663c', '#6e5468', '#4a6274']) : undefined,
+        apron: vendor && r() < 0.55, vest: port,
+        dress: female && !vendor && !port && r() < 0.24,
+        shorts: beach ? r() < 0.6 : r() < 0.1,
+        tote: r() < 0.2 ? pick(['#c9b896', '#8a6a52', '#5d6e62', '#9a5a48']) : undefined,
+        scarf: r() < 0.12 ? pick(['#a85a4c', '#5d7d84', '#c9b18a', '#7a5a6e']) : undefined,
+        glasses: r() < 0.16,
+        stripe: r() < 0.3 ? pick(['#e6dcc8', '#3a4046', '#a85a4c', '#5d7d84']) : undefined,
+        longSleeve: r() < 0.38, height: 0.9 + r() * 0.15, build: 0.88 + r() * 0.24,
+        shoes: r() < 0.3 ? pick(['#d5d5d0', '#8a8578', '#5d4a38']) : undefined,
+      };
+    };
+    const look = LOOKS[def.id] ?? ambientLook();
+    this.look = look;
+    const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = def.color, shirtDark = shade(shirt, 0.74);
+    this.skinTone = skin; this.shirtTone = shirt;
+    const pants = look.pants, hairC = look.hairColor, shoeC = look.shoes ?? (idx % 2 ? '#4a3626' : '#33302c');
+    const f = !!look.female;
+    this.group.scale.set(look.build, look.height, look.build);
+    this.hips.position.y = HIP_Y;
+    this.group.add(this.hips);
+    this.headPivot.position.set(0, 0.585, 0); this.hips.add(this.headPivot);
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Group(); sh.position.set(s * 0.215, 0.505, 0); this.hips.add(sh);
+      const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
+      const lh = new THREE.Group(); lh.position.set(s * 0.095, -0.02, 0); this.hips.add(lh);
+      const kn = new THREE.Group(); kn.position.y = -0.42; lh.add(kn);
+      this.shoulder.push(sh); this.elbow.push(el); this.legHip.push(lh); this.knee.push(kn);
+    }
+    this.tag = this.detail === 'ambient' ? new THREE.Sprite() : nameTag(def.name);
+    this.tag.visible = false; this.group.add(this.tag);
+
+    const torsoParts = (level: number): Part[] => {
+      const seg = [15, 11, 8][level], rad = [8, 6, 6][level];
+      const prof: [number, number][] = f
+        ? [[0.152, -0.02], [0.156, 0.08], [0.130, 0.20], [0.158, 0.34], [0.162, 0.44], [0.138, 0.53], [0.068, 0.585]]
+        : [[0.144, -0.02], [0.150, 0.08], [0.148, 0.20], [0.172, 0.34], [0.178, 0.44], [0.154, 0.53], [0.070, 0.585]];
+      const parts: Part[] = [
+        P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, f ? 1.02 : 1.08, 1, 0.72)),
+        P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, 0.02, 0, 0, 0, 0, f ? 0.174 : 0.170, 0.115, 0.12)),
+        P(cyl(0.048, 0.055, 0.11, rad), skin, M(0, 0.60, 0)), // neck
+      ];
+      for (const s of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt, M(s * 0.188, 0.495, 0, 0, 0, s * -0.18, 0.074, 0.066, 0.074))); // sloped shoulders
+      if (look.dress) {
+        const skirt: [number, number][] = [[0.218, -0.34], [0.202, -0.18], [0.176, -0.02], [0.150, 0.10]];
+        parts.push(P(lathe(skirt, seg), shade(shirt, 0.92), M(0, 0, 0, 0, 0, 0, 1, 1, 0.82)));
+        parts.push(P(cyl(0.148, 0.152, 0.045, seg, true), shirtDark, M(0, 0.10, 0, 0, 0, 0, 1, 1, 0.78)));
+      } else if (level < 2) {
+        parts.push(P(cyl(0.163, 0.166, 0.05, seg, true), '#3a2e24', M(0, 0.045, 0, 0, 0, 0, 1, 1, 0.76))); // belt
+      }
+      if (look.backpack) {
+        parts.push(P(sph(10, 8), look.backpack, M(0, 0.28, -0.165, 0.05, 0, 0, 0.145, 0.20, 0.085))); // rounded pack body
+        parts.push(P(sph(9, 6), shade(look.backpack, 0.82), M(0, 0.45, -0.175, 0.12, 0, 0, 0.135, 0.055, 0.08))); // top flap
+        if (level < 2) {
+          parts.push(P(sph(8, 6), shade(look.backpack, 0.88), M(0, 0.19, -0.235, 0, 0, 0, 0.095, 0.10, 0.028))); // front pocket
+          for (const s of [-1, 1]) parts.push(P(box(), shade(look.backpack, 0.85), M(s * 0.11, 0.38, 0.122, 0.10, 0, s * 0.06, 0.045, 0.30, 0.016)));
+        }
+      }
+      if (look.tote && level < 2) { // shoulder tote at the hip, strap over torso
+        parts.push(P(box(), look.tote, M(0.24, 0.02, 0.02, 0, 0, -0.06, 0.1, 0.3, 0.34)));
+        parts.push(P(box(), shade(look.tote, 0.85), M(0.13, 0.34, 0.1, 0, 0, 0.5, 0.035, 0.52, 0.014)));
+      }
+      if (look.scarf && level < 2)
+        parts.push(P(cyl(0.085, 0.095, 0.09, 10, true), look.scarf, M(0, 0.545, 0, 0.06, 0, 0, 1, 1, 0.86)));
+      if (look.stripe && level < 2 && !look.apron && !look.vest)
+        parts.push(P(cyl(0.172, 0.176, 0.07, seg, true), look.stripe, M(0, 0.3, 0, 0, 0, 0, f ? 1.0 : 1.06, 1, 0.76)));
+      if (look.apron && level < 2) {
+        parts.push(P(box(), '#e6dcc8', M(0, 0.14, 0.126, 0.05, 0, 0, 0.30, 0.52, 0.018)));
+        parts.push(P(box(), '#efe6d4', M(0, 0.42, 0.130, -0.04, 0, 0, 0.22, 0.20, 0.018)));
+        if (level === 0) parts.push(P(box(), '#d8cbb0', M(0, 0.02, 0.140, 0.05, 0, 0, 0.20, 0.12, 0.012)));
+      }
+      if (look.vest) {
+        const vestC = '#c96a2c';
+        if (level === 2) { parts.push(P(lathe(prof.map(p => [p[0] * 1.04, p[1]] as [number, number]), seg), vestC, M(0, 0.01, 0, 0, 0, 0, 1, 1, 0.76))); }
+        else {
+          for (const s of [-1, 1]) parts.push(P(box(), vestC, M(s * 0.088, 0.30, 0.120, 0, -s * 0.20, 0, 0.135, 0.44, 0.02)));
+          parts.push(P(box(), vestC, M(0, 0.30, -0.124, 0, 0, 0, 0.30, 0.44, 0.02)));
+          if (level === 0) for (const y of [0.20, 0.38]) {
+            for (const s of [-1, 1]) parts.push(P(box(), '#c8ccd0', M(s * 0.088, y, 0.132, 0, -s * 0.20, 0, 0.135, 0.035, 0.006)));
+            parts.push(P(box(), '#c8ccd0', M(0, y, -0.136, 0, 0, 0, 0.30, 0.035, 0.006)));
+          }
+        }
+      }
+      if (level === 0 && !look.apron && !look.vest) {
+        parts.push(P(cyl(0.080, 0.096, 0.055, 14, true), shirtDark, M(0, 0.565, 0, 0, 0, 0, 1, 1, 0.85))); // collar
+        parts.push(P(box(), shirtDark, M(0, 0.36, 0.130, -0.05, 0, 0, 0.028, 0.42, 0.010))); // placket
+        for (const y of [0.24, 0.36, 0.48]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.138 - Math.abs(y - 0.36) * 0.05, 0, 0, 0, 0.011, 0.011, 0.006)));
+        parts.push(P(box(), shirtDark, M(-0.092, 0.42, 0.120, -0.06, 0.25, 0, 0.085, 0.095, 0.012))); // chest pocket
+        parts.push(P(box(), '#8a8f94', M(0, 0.045, 0.126, 0, 0, 0, 0.055, 0.038, 0.012))); // buckle
+      }
+      return parts;
+    };
+    const hairParts = (level: number, dy: number): Part[] => {
+      const w = [16, 12, 9][level];
+      const theta = { short: 1.72, sidepart: 1.78, bun: 1.95, ponytail: 1.90, long: 2.42, buzz: 1.48 }[look.hair];
+      const hairM = M(0, dy + 0.144, -0.007, -0.20, 0, 0, 0.0945, look.hair === 'long' ? 0.132 : 0.119, 0.1045);
+      const parts: Part[] = [ // crown cap + back/side fall, leaving the face open
+        P(sph(w, 4, 0, Math.PI * 2, 0, 1.10), hairC, hairM),
+        P(sph(w, 5, Math.PI / 2 + 0.82, Math.PI * 2 - 1.64, 0.95, theta - 0.95), hairC, hairM),
+      ];
+      if (look.hair === 'bun') parts.push(P(sph(9, 7), hairC, M(0, dy + 0.248, -0.072, 0, 0, 0, 0.052, 0.047, 0.052)));
+      if (look.hair === 'ponytail') parts.push(P(cap(0.037, 0.24, 7), hairC, M(0, dy + 0.015, -0.118, 0.16, 0, 0)));
+      if (look.hair === 'long') parts.push(P(cap(0.078, 0.26, 8), hairC, M(0, dy - 0.045, -0.092, 0.06, 0, 0, 1, 1, 0.55)));
+      if (look.hair === 'sidepart' && level === 0) parts.push(P(sph(10, 7), hairC, M(0.022, dy + 0.222, 0.052, -0.25, 0, -0.14, 0.082, 0.042, 0.052)));
+      if (look.hat === 'conical') {
+        parts.push(P(cone(0.215, 0.125, level === 0 ? 18 : 12), '#c9a86a', M(0, dy + 0.252, 0)));
+        if (level === 0) parts.push(P(tor(0.212, 0.008, 5, 18), '#a98a52', M(0, dy + 0.192, 0, Math.PI / 2, 0, 0)));
+      }
+      if (look.hat === 'cap') {
+        parts.push(P(sph(w, 6, 0, Math.PI * 2, 0, 1.28), look.hatColor ?? '#444', M(0, dy + 0.152, -0.004, -0.07, 0, 0, 0.097, 0.104, 0.107)));
+        parts.push(P(cyl(0.112, 0.112, 0.012, 12, false, -Math.PI / 2, Math.PI), shade(look.hatColor ?? '#444', 0.85), M(0, dy + 0.188, 0.040, 0.10, 0, 0, 1, 1, 1.3)));
+      }
+      if (level < 2) for (const s of [-1, 1]) parts.push(P(sph(6, 5), skin, M(s * 0.088, dy + 0.128, 0, 0, 0, 0, 0.017, 0.028, 0.022))); // ears
+      if (look.glasses && level < 2) {
+        for (const s of [-1, 1]) parts.push(P(tor(0.026, 0.0045, 4, 10), '#2c2622', M(s * 0.036, dy + 0.142, 0.092)));
+        parts.push(P(box(), '#2c2622', M(0, dy + 0.146, 0.094, 0, 0, 0, 0.03, 0.006, 0.006)));
+      }
+      return parts;
+    };
+    const armParts = (level: number, whole: boolean): { upper: Part[]; fore: Part[] } => {
+      const rad = [8, 6, 6][level];
+      const sleeveC = shirt, armC = look.longSleeve ? shirt : skin;
+      if (whole) return { upper: [
+        P(cap(0.064, 0.10, rad), sleeveC, M(0, -0.09, 0)),
+        P(cap(0.048, 0.30, rad), armC, M(0, -0.37, 0)),
+        P(sph(7, 6), skin, M(0, -0.605, 0, 0, 0, 0, 0.034, 0.068, 0.020)),
+      ], fore: [] };
+      return {
+        upper: [P(cap(0.066, 0.09, rad), sleeveC, M(0, -0.085, 0)), P(cap(0.052, 0.12, rad), armC, M(0, -0.205, 0))],
+        fore: [P(cap(0.045, 0.15, rad), armC, M(0, -0.125, 0)),
+               P(sph(8, 6), skin, M(0, -0.290, 0.004, 0, 0, 0, 0.038, 0.078, 0.022)),
+               ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.046, 0.046, 0.032, 10, true), '#2c2c30', M(0, -0.228, 0))] : [])],
+      };
+    };
+    const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[] } => {
+      const rad = [8, 6, 6][level];
+      const bare = look.dress || look.shorts;
+      const shoe: Part[] = [
+        P(box(), shoeC, M(0, whole ? -0.855 : -0.438, 0.048, 0, 0, 0, 0.092, 0.058, 0.24)),
+        P(sph(8, 6), shoeC, M(0, whole ? -0.862 : -0.445, 0.162, 0, 0, 0, 0.045, 0.030, 0.048)),
+        ...(level < 2 ? [P(box(), '#242220', M(0, whole ? -0.888 : -0.471, 0.052, 0, 0, 0, 0.096, 0.020, 0.255))] : []),
+      ];
+      if (whole) {
+        const upper: Part[] = look.shorts || look.dress
+          ? [P(cap(0.078, 0.20, rad), look.dress ? skin : pants, M(0, -0.17, 0)), P(cap(0.056, 0.42, rad), skin, M(0, -0.58, 0))]
+          : [P(cap(0.076, 0.66, rad), pants, M(0, -0.43, 0))];
+        return { thigh: [...upper, ...shoe], shin: [] };
+      }
+      return {
+        thigh: look.shorts
+          ? [P(cap(0.084, 0.13, rad), pants, M(0, -0.115, 0)), P(cap(0.070, 0.16, rad), skin, M(0, -0.29, 0))]
+          : [P(cap(0.082, 0.30, rad), bare ? skin : pants, M(0, -0.20, 0))],
+        shin: [P(sph(rad, rad - 2), bare ? skin : pants, M(0, -0.01, 0.005, 0, 0, 0, 0.062, 0.066, 0.062)),
+               P(cap(0.058, 0.30, rad), bare ? skin : pants, M(0, -0.20, 0)), ...shoe],
+      };
+    };
+
+    for (const level of this.detail === 'ambient' ? [1, 2] : [0, 1, 2]) {
+      const cast = level < 2;
+      const add = (m: THREE.Object3D, parent: THREE.Object3D) => { parent.add(m); this.lodMeshes[level].push(m); return m; };
+      if (level === 2) {
+        // Far: torso+head merged into the hips, one-piece limbs.
+        const headParts = [P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(2, 0.585)];
+        add(mesh([...torsoParts(2), ...headParts], clothMat), this.hips);
+      } else {
+        const torso = mesh(torsoParts(level), clothMat, cast);
+        this.torsoMeshes.push(torso); add(torso, this.hips);
+        if (level === 0) {
+          const head = new THREE.Mesh(cached('headGeo', () => new THREE.SphereGeometry(1, 17, 12)), faceMaterial(skin, f));
+          head.scale.set(0.089, 0.114, 0.099); head.position.y = 0.135; head.castShadow = true;
+          add(head, this.headPivot);
+          add(mesh(hairParts(0, 0), clothMat), this.headPivot);
+        } else {
+          const headHair = mesh([P(sph(12, 9), skin, M(0, 0.135, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(1, 0)], clothMat, cast);
+          add(headHair, this.headPivot);
+        }
+      }
+      const arm = armParts(level, level === 2), leg = legParts(level, level === 2);
+      const upperGeo = mergeParts(arm.upper), thighGeo = mergeParts(leg.thigh);
+      const foreGeo = arm.fore.length ? mergeParts(arm.fore) : null;
+      const shinGeo = leg.shin.length ? mergeParts(leg.shin) : null;
+      for (let i = 0; i < 2; i++) {
+        const up = new THREE.Mesh(upperGeo, clothMat); add(up, this.shoulder[i]);
+        const th = new THREE.Mesh(thighGeo, clothMat); th.castShadow = cast; add(th, this.legHip[i]);
+        if (foreGeo) add(new THREE.Mesh(foreGeo, clothMat), this.elbow[i]);
+        if (shinGeo) add(new THREE.Mesh(shinGeo, clothMat), this.knee[i]);
+      }
+    }
+    this.setLOD(2);
+  }
+
+  setLOD(level: number) {
+    const mapped = this.detail === 'ambient' && level === 0 ? 1 : level; // ambient has no near face LOD
+    if (mapped === this.lod) return;
+    this.lod = mapped;
+    this.lodMeshes.forEach((list, i) => list.forEach(m => { m.visible = i === mapped; }));
+  }
+  setTagVisible(v: boolean) { this.tag.visible = v && this.detail === 'full'; }
+
+  setHeroHidden(h: boolean) { this.hips.visible = !h; }
+  update(dt: number, anim: string, speed = 1.4) {
+    this.t += dt;
+    const lerpAmt = (cur: number, on: boolean, rate = 4) => cur + ((on ? 1 : 0) - cur) * Math.min(1, dt * rate);
+    this.walkAmt = lerpAmt(this.walkAmt, anim === 'walk', 6);
+    this.sitAmt = lerpAmt(this.sitAmt, anim === 'sit', 3.2);
+    this.exAmt = lerpAmt(this.exAmt, anim === 'exercise', 3.2);
+    this.sleepAmt = lerpAmt(this.sleepAmt, anim === 'sleep', 2.5);
+    this.workAmt = lerpAmt(this.workAmt, anim === 'work', 3.5);
+    // Cadence from stride geometry (leg swing 0.58 rad, leg ~0.86 m):
+    // stance foot ground speed ~= agent speed, no skating.
+    if (anim === 'walk') this.phase += dt * Math.min(11, Math.max(4.2, speed / 0.44));
+    const w = this.walkAmt, sit = this.sitAmt, ex = this.exAmt, sl = this.sleepAmt, wk = this.workAmt;
+    const sw = Math.sin(this.phase), sw2 = Math.sin(this.phase + Math.PI);
+    const exRaise = 0.5 + 0.5 * Math.sin(this.t * 3.4);
+    this.hips.position.y = HIP_Y - sit * 0.43 + Math.abs(Math.cos(this.phase)) * 0.034 * w + ex * exRaise * 0.045;
+    this.hips.position.x = this.idleShift * (1 - w) * (1 - sit) + Math.sin(this.phase) * 0.022 * w;
+    this.hips.rotation.set(
+      w * 0.07 + sit * 0.06 + sl * 0.10 - ex * 0.04,
+      sw * 0.09 * w,
+      sw * 0.035 * w + (Math.sin(this.t * 0.6) * 0.012 + this.idleShift * 0.55) * (1 - w)); // weight on one hip
+    const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.009 * (1 - w);
+    for (const m of this.torsoMeshes) m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
+    this.headPivot.rotation.set(
+      sl * 0.44 + sit * 0.10 + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.04,
+      (Math.sin(this.t * 0.23) + Math.sin(this.t * 0.117)) * 0.20 * (1 - w) * (1 - sl),
+      Math.sin(this.t * 0.5) * 0.02 * (1 - w));
+    const swings = [sw, sw2];
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -1 : 1, s = swings[i];
+      // Legs (negative rotation.x = swing forward)
+      const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl);
+      this.legHip[i].rotation.set(
+        -s * 0.58 * w * (1 - sit) - sit * 1.42 + ex * 0.06
+          + idleAmt * (i === 0 ? this.idleArm[0] * 0.35 : -this.idleArm[1] * 0.3),
+        sit * side * 0.28,
+        side * (0.025 + this.idleStance * idleAmt + sit * 0.34 + ex * exRaise * 0.20));
+      this.legHip[i].rotation.y = idleAmt * side * (0.06 + this.idleStance * 0.8); // feet turned out, not parade stance
+      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.7)) * 0.95 * w * (1 - sit)
+        + sit * 1.82 + ex * (1 - exRaise) * 0.35 + idleAmt * this.idleBend[i] * 0.22;
+      // Arms counter-swing; sit rests forearms toward knees; work gestures with right arm
+      const workGesture = i === 1 ? wk * (0.55 + 0.30 * Math.sin(this.t * 2.6)) : wk * 0.18;
+      this.shoulder[i].rotation.set(
+        s * (i === 0 ? 0.42 : 0.54) * w * (1 - sit) - sit * 0.34 - workGesture - ex * 0.15
+          + idleAmt * this.idleArm[i] + Math.sin(this.t * 0.7 + i * 2.4) * 0.03 * idleAmt,
+        idleAmt * side * 0.06,
+        side * (0.075 + sit * 0.16 + ex * (0.25 + exRaise * 1.95)) + Math.sin(this.t * 1.3 + i * 2) * 0.015 * (1 - w));
+      this.elbow[i].rotation.x = -(0.14 + idleAmt * this.idleBend[i] + Math.max(0, s) * 0.35 * w + sit * 0.34 + (i === 1 ? wk * (0.45 + 0.30 * Math.sin(this.t * 2.6 + 0.8)) : wk * 0.25) + sl * 0.1);
+    }
+  }
+}
+
+// ------------------------------------------------------------ traffic model
+export type TrafficKind = 'motorbike' | 'scooter' | 'sedan' | 'hatchback' | 'suv' | 'delivery';
+// Capsule limb between two points (rider/driver arms and legs, forks, bars).
+function limb(r: number, a: [number, number, number], b: [number, number, number], c: string, rad = 7): Part {
+  const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b);
+  const dir = vb.clone().sub(va), len = Math.max(0.01, dir.length() - r * 1.2);
+  const m = new THREE.Matrix4().compose(
+    va.add(vb).multiplyScalar(0.5),
+    new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()),
+    new THREE.Vector3(1, 1, 1));
+  return P(cap(r, len, rad), c, m);
+}
+// Side-profile extrusion: shape x = vehicle length (front +x), extruded
+// across the width, then rotated so the front faces +Z.
+function extrudeProfile(pts: [number, number][], width: number, bevel: number): THREE.BufferGeometry {
+  const key = `x${width},${bevel}|${pts.flat().map(n => n.toFixed(2)).join(',')}`;
+  return cached(key, () => {
+    const shape = new THREE.Shape();
+    pts.forEach((p, i) => i === 0 ? shape.moveTo(p[0], p[1]) : shape.lineTo(p[0], p[1]));
+    shape.closePath();
+    const depth = Math.max(0.05, width - bevel * 2);
+    const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.85, bevelSegments: 1, steps: 1 });
+    g.translate(0, 0, -depth / 2); g.rotateY(-Math.PI / 2);
+    return g;
+  });
+}
+// Shared wheel geometry (tire + rim + spokes) per size class.
+const wheelGeoCache = new Map<string, THREE.BufferGeometry>();
+function wheelGeo(r: number, w: number, level: number): THREE.BufferGeometry {
+  const key = `${r},${w},${level}`;
+  let g = wheelGeoCache.get(key); if (g) return g;
+  const seg = level === 0 ? 16 : 12;
+  const tire: [number, number][] = [[r * 0.60, -w / 2], [r * 0.86, -w / 2], [r * 0.985, -w * 0.30], [r, 0], [r * 0.985, w * 0.30], [r * 0.86, w / 2], [r * 0.60, w / 2]];
+  const parts: Part[] = [
+    P(lathe(tire, seg), '#1c1c1e', M(0, 0, 0, 0, 0, Math.PI / 2)),
+    P(cyl(r * 0.60, r * 0.60, w * 0.86, seg), '#2e3236', M(0, 0, 0, 0, 0, Math.PI / 2)),
+    P(cyl(r * 0.17, r * 0.17, w * 0.98, 8), '#9aa0a4', M(0, 0, 0, 0, 0, Math.PI / 2)),
+  ];
+  if (level === 0) for (let i = 0; i < 5; i++) {
+    const a = i / 5 * Math.PI * 2;
+    parts.push(P(box(), '#84898e', M(0, Math.cos(a) * r * 0.33, Math.sin(a) * r * 0.33, a, 0, 0, w * 0.92, r * 0.54, r * 0.13)));
+  }
+  g = mergeParts(parts); wheelGeoCache.set(key, g);
+  return g;
+}
+function axleGeo(r: number, w: number, track: number): THREE.BufferGeometry {
+  const key = `axle${r},${w},${track}`;
+  let g = wheelGeoCache.get(key); if (g) return g;
+  const wheel = wheelGeo(r, w, 1);
+  g = mergeParts([P(wheel, '', M(-track / 2, 0, 0)), P(wheel, '', M(track / 2, 0, 0))]);
+  wheelGeoCache.set(key, g);
+  return g;
+}
+
+const CAR_DIMS: Record<string, { L: number; W: number; H: number; r: number; wb: number; track: number; belt: number; hood: number; trunk: number; cabF: number; cabR: number; roofF: number; roofR: number }> = {
+  sedan:     { L: 4.65, W: 1.85, H: 1.45, r: 0.335, wb: 2.75, track: 1.58, belt: 0.96, hood: 0.88, trunk: 0.98, cabF: 0.92, cabR: -1.15, roofF: 0.30, roofR: -0.72 },
+  hatchback: { L: 4.05, W: 1.78, H: 1.50, r: 0.32, wb: 2.55, track: 1.52, belt: 0.98, hood: 0.90, trunk: 1.02, cabF: 0.80, cabR: -1.55, roofF: 0.20, roofR: -1.18 },
+  suv:       { L: 4.80, W: 1.98, H: 1.78, r: 0.37, wb: 2.85, track: 1.66, belt: 1.12, hood: 1.06, trunk: 1.16, cabF: 0.88, cabR: -1.72, roofF: 0.34, roofR: -1.48 },
+  delivery:  { L: 4.70, W: 1.95, H: 1.90, r: 0.35, wb: 2.90, track: 1.62, belt: 1.08, hood: 1.00, trunk: 1.08, cabF: 1.05, cabR: 0.28, roofF: 0.62, roofR: 0.30 },
+};
+const VEH_COLORS: Record<string, string[]> = {
+  motorbike: ['#7e332a', '#33506b'], scooter: ['#8a4a3a', '#3f5a6b', '#5d6e62'], sedan: ['#2e4a63', '#6b7076'],
+  hatchback: ['#b9832f', '#4a6b5a'], suv: ['#3d5247', '#54423a'], delivery: ['#9aa4ac', '#7d8a94'],
+};
+const RIDER_SHIRTS = ['#5a6b7a', '#7a4a3a', '#3f5a4a', '#6b5a7a', '#8a6d3b', '#44546b', '#7a3b4a', '#4a5d3a'];
+const HELMETS = ['#c8c8c8', '#2e4a63', '#8a3324', '#d8d8d8', '#33503d', '#b9832f', '#3a3a3e', '#7a4a6b'];
+
+class LightVehicle {
+  group = new THREE.Group();
+  speed = 0; steer = 0;
+  private body = new THREE.Group();
+  private lodMeshes: THREE.Object3D[][] = [[], []];
+  private spinPivots: THREE.Object3D[] = [];
+  private steerPivots: THREE.Object3D[] = [];
+  private tailMat = new THREE.MeshStandardMaterial({ color: '#7a1f1f', roughness: 0.3, emissive: '#ff2a1e', emissiveIntensity: 0.25 });
+  private wheelR: number; private prevSpeed = 0; private steerVis = 0; private spin = 0;
+  lod = -1;
+
+  constructor(public kind: TrafficKind, idx: number) {
+    const palette = VEH_COLORS[kind];
+    const color = palette[idx % palette.length];
+    const isBike = kind === 'motorbike' || kind === 'scooter';
+    this.wheelR = isBike ? (kind === 'scooter' ? 0.28 : 0.30) : CAR_DIMS[kind].r;
+    this.group.add(this.body);
+    if (isBike) this.buildBike(color, idx); else this.buildCar(color, idx);
+    this.setLOD(1);
+  }
+  private add(level: number, m: THREE.Object3D, parent: THREE.Object3D = this.body) {
+    parent.add(m); this.lodMeshes[level].push(m); return m;
+  }
+  setLOD(level: number) {
+    if (level === this.lod) return;
+    this.lod = level;
+    this.lodMeshes.forEach((list, i) => list.forEach(m => { m.visible = i === level; }));
+  }
+
+  private buildCar(color: string, idx: number) {
+    const d = CAR_DIMS[this.kind], hl = d.L / 2, arch = d.r + 0.10, fx = d.wb / 2, rx = -d.wb / 2;
+    const archPts = (cx: number): [number, number][] => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i <= 4; i++) { const a = i / 4 * Math.PI; pts.push([cx + Math.cos(a) * arch, 0.24 + Math.sin(a) * arch * 0.94]); }
+      return pts;
+    };
+    const bodyPts: [number, number][] = [
+      [-hl + 0.05, 0.32], [-hl - 0.01, 0.58], [-hl + 0.05, d.trunk - 0.10], [-hl + 0.62, d.trunk],
+      [d.cabR - 0.05, d.belt + 0.015], [d.cabF, d.belt], [hl - 0.78, d.hood], [hl - 0.20, d.hood - 0.13],
+      [hl + 0.01, d.hood - 0.30], [hl - 0.03, 0.36], [fx + arch, 0.26],
+      ...archPts(fx).slice(1), [rx + arch, 0.24], ...archPts(rx).slice(1), [-hl + 0.08, 0.30],
+    ];
+    const cabPts: [number, number][] = [
+      [d.cabR, d.belt - 0.05], [d.roofR, d.H - 0.06], [d.roofF, d.H - 0.02], [d.cabF + 0.04, d.belt - 0.05],
+    ];
+    const bodyGeo = extrudeProfile(bodyPts, d.W, 0.055);
+    const cabGeo = extrudeProfile(cabPts, d.W * 0.84, 0.075);
+    const dark = '#26282b', trim = shade(color, 0.72);
+    const common = (level: number): Part[] => {
+      const parts: Part[] = [
+        P(bodyGeo, color), ...(level === 1 ? [P(cabGeo, '#141e26')] : []), // far: glass baked dark; near: real glass mesh
+        P(box(), color, M(0, d.H - 0.005, (d.roofF + d.roofR) / 2, 0, 0, 0, d.W * 0.80, 0.06, Math.abs(d.roofF - d.roofR) + 0.24)), // roof
+        P(box(), dark, M(0, 0.40, hl - 0.02, 0, 0, 0, d.W * 0.94, 0.24, 0.14)), // front bumper
+        P(box(), dark, M(0, 0.42, -hl + 0.02, 0, 0, 0, d.W * 0.94, 0.26, 0.14)), // rear bumper
+        P(box(), '#17191b', M(0, d.hood - 0.24, hl - 0.015, 0, 0, 0, d.W * 0.52, 0.17, 0.05)), // grille
+        P(box(), '#e8e8e4', M(0, 0.40, hl + 0.055, 0, 0, 0, 0.44, 0.13, 0.02)), // plates
+        P(box(), '#e8e8e4', M(0, 0.52, -hl - 0.055, 0, 0, 0, 0.44, 0.13, 0.02)),
+      ];
+      if (this.kind === 'delivery') {
+        const cargoTop = 2.08, cargoBot = 0.52;
+        parts.push(P(box(), color, M(0, (cargoTop + cargoBot) / 2, -d.L * 0.20, 0, 0, 0, d.W - 0.04, cargoTop - cargoBot, d.L * 0.56))); // cargo box
+        parts.push(P(box(), '#3a6b8a', M(0, 1.02, -d.L * 0.20, 0, 0, 0, d.W - 0.02, 0.20, d.L * 0.565))); // side stripe
+        parts.push(P(box(), shade(color, 0.82), M(0, (cargoTop + cargoBot) / 2, -hl - 0.01, 0, 0, 0, d.W - 0.10, cargoTop - cargoBot - 0.08, 0.03))); // rear doors
+      }
+      if (level === 1) { // far lights baked in, no separate emissive meshes
+        for (const s of [-1, 1]) {
+          parts.push(P(box(), '#ddd6b8', M(s * d.W * 0.33, d.hood - 0.16, hl - 0.03, 0, 0, 0, 0.34, 0.11, 0.06)));
+          parts.push(P(box(), '#8a2420', M(s * d.W * 0.34, d.trunk - 0.14, -hl + 0.01, 0, 0, 0, 0.36, 0.11, 0.05)));
+        }
+        return parts;
+      }
+      for (const s of [-1, 1]) { // mirrors, handles, skirts, pillars
+        parts.push(P(box(), trim, M(s * (d.W / 2 + 0.045), d.belt + 0.14, d.cabF - 0.18, 0, 0, 0, 0.07, 0.03, 0.03)));
+        parts.push(P(box(), color, M(s * (d.W / 2 + 0.10), d.belt + 0.16, d.cabF - 0.18, 0, 0, 0, 0.06, 0.11, 0.16)));
+        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.005), d.belt - 0.15, d.cabF - 0.55, 0, 0, 0, 0.02, 0.035, 0.20)));
+        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.005), d.belt - 0.15, d.cabR + 0.45, 0, 0, 0, 0.02, 0.035, 0.20)));
+        parts.push(P(box(), dark, M(s * (d.W / 2 - 0.03), 0.26, 0, 0, 0, 0, 0.06, 0.14, d.wb - 0.5)));
+        parts.push(P(box(), shade(color, 1.14), M(s * (d.W / 2 + 0.002), d.belt - 0.34, -0.05, 0, 0, 0, 0.015, 0.028, d.wb + 0.55))); // flank crease
+        const aLen = Math.hypot(d.cabF - d.roofF, d.H - d.belt);
+        parts.push(P(box(), color, M(s * d.W * 0.40, (d.belt + d.H) / 2 - 0.02, (d.cabF + d.roofF) / 2, -Math.atan2(d.cabF - d.roofF, d.H - d.belt), 0, 0, 0.055, aLen, 0.07)));
+        parts.push(P(box(), '#1a1c1e', M(s * d.W * 0.415, (d.belt + d.H) / 2 - 0.03, (d.roofF + d.roofR) / 2, 0, 0, 0, 0.04, d.H - d.belt - 0.02, 0.07)));
+      }
+      parts.push(P(box(), trim, M(0, d.H + 0.035, d.roofR + 0.10, -0.35, 0, 0, 0.035, 0.09, 0.20))); // shark fin
+      parts.push(P(cyl(0.035, 0.035, 0.16, 8), '#6a6e72', M(d.W * 0.32, 0.24, -hl - 0.03, Math.PI / 2, 0, 0))); // exhaust
+      return parts;
+    };
+    // Near LOD
+    const nearBody = mesh(common(0), paintMat, true); this.add(0, nearBody);
+    const glass = new THREE.Mesh(cabGeo, glassMat); this.add(0, glass);
+    const seatC = '#33383e', skin = SKINS[idx % 3], shirtC = RIDER_SHIRTS[idx % RIDER_SHIRTS.length];
+    const dz = d.cabF - 0.62, seatY = d.belt - 0.28;
+    const interior: Part[] = [
+      P(box(), '#22262b', M(0, d.belt - 0.06, d.cabF - 0.12, 0, 0, 0, d.W * 0.76, 0.20, 0.34)), // dash
+      P(box(), seatC, M(0, seatY - 0.12, d.cabR + 0.42, 0, 0, 0, d.W * 0.72, 0.16, 0.48)), // rear bench
+      P(box(), seatC, M(0, seatY + 0.16, d.cabR + 0.20, -0.16, 0, 0, d.W * 0.72, 0.52, 0.14)),
+    ];
+    for (const s of [-1, 1]) {
+      interior.push(P(box(), seatC, M(s * 0.42, seatY - 0.10, dz, 0, 0, 0, 0.52, 0.15, 0.50)));
+      interior.push(P(box(), seatC, M(s * 0.42, seatY + 0.20, dz - 0.26, -0.18, 0, 0, 0.52, 0.58, 0.14)));
+    }
+    // Driver (left seat): torso, head, arms to the wheel — the "drive" pose.
+    interior.push(P(cap(0.145, 0.30, 7), shirtC, M(-0.42, seatY + 0.30, dz - 0.06, 0.10, 0, 0)));
+    interior.push(P(sph(10, 8), skin, M(-0.42, seatY + 0.66, dz - 0.02, 0, 0, 0, 0.088, 0.11, 0.097)));
+    interior.push(P(sph(10, 4, 0, Math.PI * 2, 0, 1.10), '#241a14', M(-0.42, seatY + 0.67, dz - 0.027, -0.2, 0, 0, 0.093, 0.116, 0.102)));
+    interior.push(P(sph(10, 4, Math.PI / 2 + 0.85, Math.PI * 2 - 1.7, 0.95, 0.8), '#241a14', M(-0.42, seatY + 0.67, dz - 0.027, -0.2, 0, 0, 0.093, 0.116, 0.102)));
+    interior.push(P(tor(0.185, 0.021, 5, 14), '#1c1e20', M(-0.42, seatY + 0.34, dz + 0.34, -0.5, 0, 0)));
+    for (const s of [-1, 1]) {
+      interior.push(limb(0.048, [-0.42 + s * 0.19, seatY + 0.46, dz - 0.04], [-0.42 + s * 0.24, seatY + 0.26, dz + 0.16], shirtC));
+      interior.push(limb(0.040, [-0.42 + s * 0.24, seatY + 0.26, dz + 0.16], [-0.42 + s * 0.17, seatY + 0.36, dz + 0.33], skin));
+    }
+    this.add(0, mesh(interior, clothMat));
+    const headParts: Part[] = [], tailParts: Part[] = [];
+    for (const s of [-1, 1]) {
+      headParts.push(P(sph(10, 7), '#ffffff', M(s * d.W * 0.33, d.hood - 0.16, hl - 0.045, 0, s * 0.18, 0, 0.19, 0.065, 0.05)));
+      tailParts.push(P(box(), '#ffffff', M(s * d.W * 0.34, d.trunk - 0.14, -hl + 0.005, 0, 0, 0, 0.37, 0.105, 0.045)));
+    }
+    this.add(0, mesh(headParts, headlightMat));
+    this.add(0, mesh(tailParts, this.tailMat));
+    // Far LOD: one merged body + two axle meshes.
+    this.add(1, mesh(common(1), paintMat));
+    for (let level = 0; level < 2; level++) {
+      for (const front of [true, false]) {
+        const z = front ? fx : rx;
+        if (level === 0) {
+          for (const s of [-1, 1]) {
+            const steerPivot = new THREE.Group(); steerPivot.position.set(s * d.track / 2, d.r, z);
+            const wheel = new THREE.Mesh(wheelGeo(d.r, 0.24, 0), wheelMat); wheel.castShadow = true;
+            steerPivot.add(wheel); this.group.add(steerPivot);
+            this.lodMeshes[0].push(steerPivot); this.spinPivots.push(wheel);
+            if (front) this.steerPivots.push(steerPivot);
+          }
+        } else {
+          const steerPivot = new THREE.Group(); steerPivot.position.set(0, d.r, z);
+          const spinPivot = new THREE.Group();
+          spinPivot.add(new THREE.Mesh(axleGeo(d.r, 0.24, d.track), wheelMat));
+          steerPivot.add(spinPivot); this.group.add(steerPivot);
+          this.lodMeshes[1].push(steerPivot); this.spinPivots.push(spinPivot);
+          if (front) this.steerPivots.push(steerPivot);
+        }
+      }
+    }
+  }
+
+  private buildBike(color: string, idx: number) {
+    const scooter = this.kind === 'scooter';
+    const r = this.wheelR, fz = scooter ? 0.64 : 0.66, rz = scooter ? -0.64 : -0.66;
+    const shirtC = RIDER_SHIRTS[idx % RIDER_SHIRTS.length], pantsC = ['#33404d', '#3c3a36', '#2f3a45', '#4a4038'][idx % 4];
+    const helmetC = HELMETS[idx % HELMETS.length], skin = SKINS[idx % 3];
+    const gripY = scooter ? 1.04 : 1.07, gripZ = scooter ? 0.34 : 0.40;
+    const bodyParts = (level: number): Part[] => {
+      const rad = level === 0 ? 8 : 6, dark = '#26282b';
+      const parts: Part[] = scooter ? [
+        P(cap(0.155, 0.34, rad), color, M(0, 0.63, 0.50, 0.30, 0, 0, 1.18, 1, 0.40)), // leg shield
+        P(box(), dark, M(0, 0.33, 0.10, 0, 0, 0, 0.36, 0.05, 0.46)), // floorboard
+        P(sph(rad + 2, rad - 1), color, M(0, 0.62, -0.42, 0, 0, 0, 0.20, 0.21, 0.44)), // rear body
+        P(cap(0.11, 0.46, rad), '#2c2622', M(0, 0.84, -0.38, Math.PI / 2 - 0.06, 0, 0, 1.22, 0.55, 1)), // seat
+        P(box(), dark, M(0, 0.38, -0.30, 0, 0, 0, 0.30, 0.26, 0.40)), // engine
+      ] : [
+        P(sph(rad + 2, rad - 1), color, M(0, 0.83, 0.16, -0.16, 0, 0, 0.165, 0.135, 0.31)), // tank
+        P(cap(0.11, 0.42, rad), '#2c2622', M(0, 0.81, -0.38, Math.PI / 2 - 0.05, 0, 0, 1.2, 0.55, 1)), // seat
+        P(box(), shade(color, 0.85), M(0, 0.62, -0.28, 0.1, 0, 0, 0.30, 0.24, 0.44)), // side body
+        P(box(), '#33373b', M(0, 0.40, -0.02, 0, 0, 0, 0.32, 0.30, 0.44)), // engine
+        P(cyl(0.045, 0.055, 0.52, 8), '#8a8f94', M(0.17, 0.34, -0.42, Math.PI / 2 - 0.10, 0, 0)), // muffler
+        P(tor(r + 0.045, 0.035, 5, 10, 1.9), color, M(0, r, rz, 0, Math.PI / 2, 0.5, 1, 1, 1.6)), // rear fender
+      ];
+      if (scooter) parts.push(P(cyl(0.04, 0.05, 0.44, 8), '#8a8f94', M(0.16, 0.32, -0.48, Math.PI / 2 - 0.08, 0, 0)));
+      if (level === 1) { // far: fork/bars/lights baked into the merged body
+        for (const s of [-1, 1]) parts.push(limb(0.028, [s * 0.07, r, fz], [s * 0.07, gripY - 0.04, gripZ + 0.06], '#4a4e52', 6));
+        parts.push(P(cyl(0.022, 0.022, 0.56, 6), dark, M(0, gripY, gripZ, 0, 0, Math.PI / 2)));
+        parts.push(P(sph(8, 6), '#ddd6b8', M(0, gripY - 0.10, gripZ + 0.13, 0, 0, 0, 0.085, 0.085, 0.06)));
+        parts.push(P(box(), '#8a2420', M(0, 0.78, rz - 0.24, 0, 0, 0, 0.14, 0.07, 0.04)));
+      }
+      return parts;
+    };
+    const riderParts = (level: number): Part[] => {
+      const rad = level === 0 ? 7 : 6;
+      const hipZ = scooter ? -0.30 : -0.32, lean = scooter ? 0.12 : 0.30;
+      const parts: Part[] = [
+        P(sph(rad + 2, rad), pantsC, M(0, 0.93, hipZ, 0, 0, 0, 0.165, 0.115, 0.135)),
+        P(cap(0.148, 0.32, rad + 1), shirtC, M(0, 1.19, hipZ + 0.10, lean, 0, 0, 1.12, 1, 0.82)),
+        P(sph(10, 8), skin, M(0, 1.52, hipZ + 0.24, 0, 0, 0, 0.087, 0.108, 0.096)),
+        P(sph(11, 7, 0, Math.PI * 2, 0, 1.92), helmetC, M(0, 1.545, hipZ + 0.235, -0.18, 0, 0, 0.104, 0.112, 0.112)),
+      ];
+      if (level === 0) parts.push(P(box(), '#14181c', M(0, 1.535, hipZ + 0.335, -0.25, 0, 0, 0.155, 0.052, 0.02))); // visor
+      for (const s of [-1, 1]) {
+        const shoulder: [number, number, number] = [s * 0.20, 1.40, hipZ + 0.20];
+        const elbow: [number, number, number] = [s * 0.27, 1.14, hipZ + 0.42];
+        const grip: [number, number, number] = [s * 0.26, gripY, gripZ];
+        parts.push(limb(0.052, shoulder, elbow, shirtC, rad));
+        parts.push(limb(0.042, elbow, grip, skin, rad));
+        const knee: [number, number, number] = scooter ? [s * 0.18, 0.68, 0.26] : [s * 0.21, 0.64, 0.04];
+        const foot: [number, number, number] = scooter ? [s * 0.14, 0.38, 0.16] : [s * 0.20, 0.36, -0.14];
+        parts.push(limb(0.072, [s * 0.11, 0.92, hipZ], knee, pantsC, rad));
+        parts.push(limb(0.052, knee, foot, pantsC, rad));
+        parts.push(P(box(), '#33302c', M(foot[0], foot[1] - 0.03, foot[2] + 0.05, 0, 0, 0, 0.09, 0.055, 0.23)));
+      }
+      return parts;
+    };
+    // Near: body + rider + steering fork assembly + shared wheels.
+    this.add(0, mesh(bodyParts(0), paintMat, true));
+    this.add(0, mesh(riderParts(0), clothMat, true));
+    const fork = new THREE.Group(); fork.position.set(0, r, fz); this.body.add(fork);
+    this.lodMeshes[0].push(fork); this.steerPivots.push(fork);
+    const forkParts: Part[] = [
+      P(tor(r + 0.04, 0.032, 5, 10, 1.7), color, M(0, 0, 0, 0, Math.PI / 2, 0.85, 1, 1, 1.7)), // front fender
+      P(cyl(0.021, 0.021, 0.58, 7), '#3a3e42', M(0, gripY - r, gripZ - fz, 0, 0, Math.PI / 2)), // handlebar
+      P(sph(10, 8), shade(color, 0.8), M(0, gripY - r - 0.09, gripZ - fz + 0.10, 0, 0, 0, 0.088, 0.088, 0.07)), // headlight bucket
+    ];
+    for (const s of [-1, 1]) {
+      forkParts.push(limb(0.027, [s * 0.07, 0, 0], [s * 0.07, gripY - r - 0.03, gripZ - fz + 0.05], '#6a6e72', 7));
+      forkParts.push(P(cyl(0.026, 0.026, 0.13, 7), '#242220', M(s * 0.26, gripY - r, gripZ - fz, 0, 0, Math.PI / 2))); // grips
+      forkParts.push(limb(0.008, [s * 0.20, gripY - r, gripZ - fz], [s * 0.27, gripY - r + 0.17, gripZ - fz - 0.03], '#3a3e42', 5));
+      forkParts.push(P(box(), '#22262b', M(s * 0.28, gripY - r + 0.20, gripZ - fz - 0.035, 0, s * 0.3, 0, 0.11, 0.07, 0.02))); // mirrors
+    }
+    fork.add(mesh(forkParts, paintMat, true));
+    fork.add(mesh([P(sph(10, 8), '#ffffff', M(0, gripY - r - 0.09, gripZ - fz + 0.155, 0, 0, 0, 0.072, 0.072, 0.03))], headlightMat));
+    const tail = mesh([P(box(), '#ffffff', M(0, 0.79, rz - 0.26, 0, 0, 0, 0.15, 0.07, 0.04))], this.tailMat);
+    this.add(0, tail);
+    for (let level = 0; level < 2; level++) {
+      for (const front of [true, false]) {
+        const wheel = new THREE.Mesh(wheelGeo(r, scooter ? 0.11 : 0.13, level), wheelMat);
+        wheel.castShadow = level === 0;
+        if (level === 0 && front) { fork.add(wheel); } // steers with the fork
+        else { wheel.position.set(0, r, front ? fz : rz); this.body.add(wheel); this.lodMeshes[level].push(wheel); }
+        this.spinPivots.push(wheel);
+      }
+    }
+    // Far: body + rider merged into one mesh.
+    this.add(1, mesh([...bodyParts(1), ...riderParts(1)], clothMat));
+  }
+
+  updateVisual(dt: number, braking: boolean, night: boolean) {
+    this.spin += this.speed * dt / this.wheelR;
+    for (const p of this.spinPivots) p.rotation.x = this.spin;
+    this.steerVis += (this.steer * 0.5 - this.steerVis) * Math.min(1, dt * 8);
+    for (const p of this.steerPivots) p.rotation.y = this.steerVis;
+    const accel = dt > 0 ? (this.speed - this.prevSpeed) / dt : 0;
+    this.prevSpeed = this.speed;
+    const isBike = this.kind === 'motorbike' || this.kind === 'scooter';
+    const lean = -this.steer * Math.min(1, Math.abs(this.speed) / 12);
+    this.body.rotation.z = isBike ? lean * 0.38 : lean * 0.035;
+    this.body.rotation.x = THREE.MathUtils.clamp(-accel * 0.0035, -0.03, 0.03);
+    this.body.position.y = Math.sin(this.spin * 7.3) * 0.0015 * Math.min(1, Math.abs(this.speed) / 6);
+    this.tailMat.emissiveIntensity = braking ? 2.4 : night ? 1.0 : 0.25;
+  }
+}
+
+// ------------------------------------------------------------------- system
+// World simulation (Vòng D): seeded schedules, waypoint-graph navigation,
+// rain sheltering, player/vehicle/horn reactions, dialogue memory, and a
+// density-managed traffic pool with car-following, lights and yielding.
+// Everything is deterministic for a given seed (important NPCs included) and
+// LOD/perf behaviour from the lightweight models above is preserved: far
+// agents simulate at a reduced rate, animation is frame-throttled by
+// distance, pathfinding is cached and budgeted per frame.
+export type NPCProgress = { completed?: readonly string[] | number; campaignMission?: number; level?: number };
+export type NPCContext = {
+  playerVelocity?: THREE.Vector3; playerInVehicle?: boolean; partnerPos?: THREE.Vector3;
+  progress?: NPCProgress; hornAt?: number; hornPos?: THREE.Vector3;
+};
+export type NPCMemory = {
+  talks: number; greetings: number; nearMisses: number; hornScares: number; shelterRuns: number;
+  lastTalkAt: number; lastSeenAt: number; lastProgress: number; familiarity: number; topics: string[];
+};
+type AnchorSet = { home: [number, number]; work: [number, number]; leisure: [number, number]; shelter: [number, number] };
+type Archetype = { wake: number; workStart: number; lunch: number; workEnd: number; leisureEnd: number; sleep: number; outdoorWork: boolean; exercise: boolean };
+const ARCHETYPES: Record<string, Archetype> = {
+  vendor:   { wake: 4.7, workStart: 5.4, lunch: 11.2, workEnd: 19.6, leisureEnd: 21.0, sleep: 22.2, outdoorWork: false, exercise: false },
+  office:   { wake: 6.6, workStart: 8.4, lunch: 12.0, workEnd: 17.4, leisureEnd: 21.4, sleep: 23.0, outdoorWork: false, exercise: true },
+  student:  { wake: 6.2, workStart: 7.8, lunch: 11.6, workEnd: 16.4, leisureEnd: 21.8, sleep: 23.4, outdoorWork: false, exercise: true },
+  fisher:   { wake: 4.4, workStart: 5.2, lunch: 11.0, workEnd: 17.8, leisureEnd: 20.4, sleep: 21.6, outdoorWork: true, exercise: false },
+  farmer:   { wake: 5.0, workStart: 5.8, lunch: 11.4, workEnd: 17.6, leisureEnd: 20.6, sleep: 21.8, outdoorWork: true, exercise: false },
+  port:     { wake: 5.6, workStart: 6.8, lunch: 11.8, workEnd: 18.2, leisureEnd: 21.2, sleep: 22.6, outdoorWork: true, exercise: false },
+  guide:    { wake: 6.0, workStart: 7.4, lunch: 12.2, workEnd: 17.8, leisureEnd: 21.0, sleep: 22.4, outdoorWork: true, exercise: true },
+  athlete:  { wake: 5.4, workStart: 7.0, lunch: 11.8, workEnd: 17.2, leisureEnd: 21.6, sleep: 22.8, outdoorWork: true, exercise: true },
+  delivery: { wake: 6.0, workStart: 7.2, lunch: 12.4, workEnd: 19.2, leisureEnd: 21.8, sleep: 23.2, outdoorWork: true, exercise: false },
+  retiree:  { wake: 5.2, workStart: 7.6, lunch: 11.4, workEnd: 16.2, leisureEnd: 20.2, sleep: 21.4, outdoorWork: false, exercise: true },
+};
+const NAMED_ARCHETYPE: Record<string, string> = {
+  'co-ba': 'vendor', 'anh-hung': 'office', 'chi-lan': 'vendor', 'chu-tam': 'fisher', 'mai': 'guide',
+  'khoa': 'delivery', 'ba-sau': 'farmer', 'thao': 'port', 'duc': 'guide', 'linh': 'student',
+  'ong-phat': 'retiree', 'vy': 'athlete',
+};
+// Doorstep/work-spot anchors: raw home/work points of several defs sit inside
+// building footprints, so agents stand/commute to these open spots instead.
+const NAMED_ANCHORS: Record<string, AnchorSet> = {
+  'co-ba':    { home: [-30, 52.5], work: [-18.8, 44.5], leisure: [2.8, 34.8], shelter: [-24.5, 50] },
+  'anh-hung': { home: [-208.5, 50.8], work: [-196, 22], leisure: [-182, 58.5], shelter: [-196, 22] },
+  'chi-lan':  { home: [-218, 20.5], work: [-178, 58], leisure: [-170, 66], shelter: [-189, 55] },
+  'chu-tam':  { home: [176, 72], work: [238, 150], leisure: [218, 168], shelter: [196, 146] },
+  'mai':      { home: [160, 72], work: [205, 120], leisure: [238, 176], shelter: [196, 146] },
+  'khoa':     { home: [46, 54], work: [17.5, 29.5], leisure: [-16, 47], shelter: [-24.5, 50] }, // work was at bench/flower-planter edge
+  'ba-sau':   { home: [-248, 154], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
+  'thao':     { home: [190, -50], work: [205, -52], leisure: [218, 72], shelter: [206, -47] }, // home was on the loading dock
+  'duc':      { home: [2, -196.5], work: [-8, -262], leisure: [28, -248], shelter: [2, -196.5] },
+  'linh':     { home: [57, 3], work: [0, 33], leisure: [92, 58], shelter: [-24.5, 50] },
+  'ong-phat': { home: [-206, 26], work: [-206, 26], leisure: [-188, 58.5], shelter: [-206, 26] },
+  'vy':       { home: [196, 72], work: [205, 132], leisure: [218, 168], shelter: [196, 146] },
+};
+
+// Pedestrian waypoint graph: sidewalks, plaza ring, market aisles, boardwalk,
+// pier, port walkway, village lanes and the pass road — hand-routed through
+// the gaps between building footprints in city.ts so commutes never cut
+// through houses. Chains connect consecutive points; links join chains.
+type GraphNode = { x: number; z: number; edges: { to: number; w: number }[] };
+const GRAPH: GraphNode[] = [];
+const graphIndex = new Map<string, number>();
+function gNode(x: number, z: number): number {
+  const key = `${Math.round(x * 2)},${Math.round(z * 2)}`;
+  let i = graphIndex.get(key);
+  if (i === undefined) { i = GRAPH.length; graphIndex.set(key, i); GRAPH.push({ x, z, edges: [] }); }
+  return i;
+}
+function gLink(a: [number, number], b: [number, number]) {
+  const ia = gNode(a[0], a[1]), ib = gNode(b[0], b[1]);
+  if (ia === ib) return;
+  const w = Math.hypot(GRAPH[ia].x - GRAPH[ib].x, GRAPH[ia].z - GRAPH[ib].z);
+  if (!GRAPH[ia].edges.some(e => e.to === ib)) GRAPH[ia].edges.push({ to: ib, w });
+  if (!GRAPH[ib].edges.some(e => e.to === ia)) GRAPH[ib].edges.push({ to: ia, w });
+}
+function gChain(points: [number, number][], loop = false) {
+  for (let i = 0; i < points.length - 1; i++) gLink(points[i], points[i + 1]);
+  if (loop && points.length > 2) gLink(points[points.length - 1], points[0]);
+}
+{
+  // Phố Cũ Vĩnh An: two clear streets between the three building rows.
+  gChain([[-238, 20.5], [-220, 20.5], [-206, 20.5], [-196, 22], [-185, 20.5], [-170, 20.5], [-155, 20.5], [-145, 20.5], [-132, 20.5]]);
+  gChain([[-238, 45.5], [-220, 45.5], [-206, 45.5], [-189, 45.5], [-170, 45.5], [-155, 45.5], [-145, 45.5], [-132, 45.5]]);
+  for (const x of [-206, -145]) gLink([x, 20.5], [x, 45.5]);
+  gLink([-185, 20.5], [-206, 26]); gLink([-206, 26], [-205, 34]); gLink([-205, 34], [-206, 45.5]); // old-house gate
+  gChain([[-189, 45.5], [-189, 55], [-185, 58.5], [-170, 66], [-158, 70]]); // aisle south of stalls, not through them // market aisle + alley
+  gChain([[-214, 60], [-198, 69.5], [-185, 82], [-158, 70]]);
+  gLink([-206, 45.5], [-208.5, 50.8]); gLink([-208.5, 50.8], [-214, 60]);
+  // Inter-district sidewalk to the centre, then the plaza ring.
+  gChain([[-132, 20.5], [-110, 18], [-88, 16], [-70, 15], [-55, 17], [-40, 20.5], [-27, 14], [-11.3, 24]]);
+  gChain([[0, 12.2], [8.3, 15.7], [11.3, 24], [8.3, 32.3], [0, 35.8], [-8.3, 32.3], [-11.3, 24], [-8.3, 15.7]], true);
+  gLink([-8.3, 15.7], [0, 12.2]);
+  gChain([[11.3, 24], [24, 20.5], [40, 20.5], [48, 14], [54, 12], [56, 6], [63, 1], [78, 12], [92, 30], [105, 42], [136, 52], [160, 66], [190, 78], [205, 88]]);
+  gChain([[0, 35.8], [-8, 41.5], [-16, 47], [-24.5, 50], [-34, 52.5], [-44, 48], [-62, 44], [-78, 52.5]]);
+  gChain([[-34, 52.5], [-16, 52.5], [0, 52.5], [16, 52.5], [27, 52.5], [46, 54], [56, 44], [70, 48], [92, 58]]);
+  gLink([8.3, 32.3], [26.5, 39.5]); gLink([26.5, 39.5], [27, 47]); gLink([27, 47], [27, 52.5]); gLink([17.5, 29.5], [11.3, 24]); gLink([0, 33], [0, 35.8]);
+  gLink([-30, 52.5], [-34, 52.5]); gLink([46, 54], [46, 54]);
+  // Centre north: pass road west, port road east, north street between.
+  gChain([[0, 12.2], [-8, -2], [-14, -24], [-18, -48], [-18, -72], [-18, -95]]);
+  gChain([[0, 12.2], [8, -6], [6, -22], [6, -44], [18, -48], [18, -72]]);
+  gChain([[-58, -52], [-34, -58], [-18, -48]]);
+  gChain([[18, -48], [40, -52], [62, -58]]);
+  gLink([57, 3], [63, 1]);
+  // Port: approach road, pedestrian walkway, container-yard lanes.
+  gChain([[18, -72], [55, -84], [92, -92], [130, -84], [152, -62], [185, -56.5], [205, -56.5], [225, -56.5], [250, -56.5], [270, -56.5]]);
+  gChain([[270, -56.5], [288, -44], [288, 20], [272, 48]]); // east perimeter port<->beach
+  gChain([[185, -69.5], [205, -69.5], [225, -69.5], [245, -69.5]]);
+  gLink([205, -56.5], [205, -52]); gLink([205, -52], [206, -47]); gLink([198, -47], [206, -47]);
+  gLink([214, -50], [225, -56.5]); gLink([238, -50], [250, -56.5]); gLink([262, -50], [270, -56.5]);
+  gLink([205, -56.5], [205, -69.5]); gLink([225, -56.5], [225, -69.5]);
+  // Vịnh Lam: streets around the hotel row, boardwalk, pier, beach.
+  gChain([[136, 38], [160, 38], [185, 38], [210, 38], [235, 38], [260, 38], [272, 48], [272, 72]]);
+  gChain([[136, 72], [160, 72], [176, 72], [190, 72], [205, 72], [218, 72], [245, 72], [272, 72]]);
+  gLink([136, 38], [136, 72]); gLink([205, 72], [205, 88]);
+  gChain([[205, 88], [205, 108], [200, 128], [218, 128], [224, 150], [218, 168], [205, 184], [188, 198]]);
+  gChain([[150, 128], [175, 128], [200, 128], [205, 120], [225, 128], [238, 128], [260, 128]]);
+  gLink([205, 132], [200, 128]); gLink([196, 146], [200, 128]); gLink([196, 146], [218, 168]);
+  gChain([[238, 116], [238, 128], [238, 150], [238, 168], [238, 180]]);
+  gLink([218, 168], [238, 168]); gLink([238, 176], [238, 180]);
+  // Ngoại Ô An Bình: village lane, commons, canal bridge, dock, banyan.
+  gChain([[-185, 45.5], [-195, 70], [-205, 104], [-214, 122], [-225, 140], [-225, 160], [-225, 176], [-225, 194], [-215, 208], [-205, 214]]);
+  gChain([[-248, 128], [-228, 128], [-208, 128], [-190, 128]]);
+  gLink([-214, 122], [-228, 128]); gLink([-208, 128], [-205, 104]); gLink([-238, 128], [-248, 128]);
+  gChain([[-225, 140], [-238, 146], [-248, 154]]);
+  gLink([-225, 194], [-210, 205]); gLink([-210, 205], [-190, 205]);
+  gLink([-257, 128], [-248, 128]); gLink([-194, 128], [-190, 128]);
+  // Đèo Hải Vân: pass road, rest station, viewpoint, camp.
+  gChain([[-18, -95], [-26, -135], [-35, -178], [-45, -210], [-58, -238], [-38, -262], [-8, -282]]);
+  gChain([[-35, -178], [-12, -190], [2, -196.5]]);
+  gChain([[-38, -262], [-8, -262], [8, -254], [20, -248], [28, -248]]);
+  gLink([-8, -262], [-8, -282]);
+}
+function nearestGraphNode(x: number, z: number): number {
+  let best = 0, bd = Infinity;
+  for (let i = 0; i < GRAPH.length; i++) {
+    const d = (GRAPH[i].x - x) ** 2 + (GRAPH[i].z - z) ** 2;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+const pathCache = new Map<string, number[]>();
+function graphPath(from: number, to: number): number[] {
+  if (from === to) return [from];
+  const key = `${from}>${to}`;
+  const hit = pathCache.get(key); if (hit) return hit;
+  // A* over ~110 nodes; cached per node pair, so commutes are near-free.
+  const open = [from], came = new Map<number, number>(), gScore = new Map<number, number>([[from, 0]]);
+  const h = (i: number) => Math.hypot(GRAPH[i].x - GRAPH[to].x, GRAPH[i].z - GRAPH[to].z);
+  const fScore = new Map<number, number>([[from, h(from)]]);
+  const closed = new Set<number>();
+  while (open.length) {
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if ((fScore.get(open[i]) ?? Infinity) < (fScore.get(open[bi]) ?? Infinity)) bi = i;
+    const cur = open.splice(bi, 1)[0];
+    if (cur === to) {
+      const path = [cur]; let c = cur;
+      while (came.has(c)) { c = came.get(c)!; path.unshift(c); }
+      if (pathCache.size > 600) pathCache.clear();
+      pathCache.set(key, path);
+      return path;
+    }
+    closed.add(cur);
+    for (const e of GRAPH[cur].edges) {
+      if (closed.has(e.to)) continue;
+      const g = (gScore.get(cur) ?? Infinity) + e.w;
+      if (g < (gScore.get(e.to) ?? Infinity)) {
+        came.set(e.to, cur); gScore.set(e.to, g); fScore.set(e.to, g + h(e.to));
+        if (!open.includes(e.to)) open.push(e.to);
+      }
+    }
+  }
+  return [from, to];
+}
+
+// Ambient townsfolk: 4 per district, seeded looks/schedules, mid/far LOD only.
+const AMBIENT_SPOTS: { district: string; archetypes: string[]; jobs: string[]; home: [number, number][]; work: [number, number][]; leisure: [number, number][]; shelter: [number, number] }[] = [
+  { district: 'Trung Tâm Ánh Dương', archetypes: ['office', 'student', 'vendor', 'office'], jobs: ['Nhân viên văn phòng', 'Sinh viên', 'Chủ sạp báo', 'Kế toán'],
+    home: [[-44, 48], [46, 54], [57, 3], [-40, 20.5]], work: [[1.8, 38.5], [-13.5, 48.5], [26.5, 39.5], [40, 20.5]],
+    leisure: [[9.6, 34.5], [-9.6, 34.5], [0, 52.5], [10.8, 27]], shelter: [-24.5, 50] },
+  { district: 'Phố Cũ Vĩnh An', archetypes: ['vendor', 'vendor', 'retiree', 'delivery'], jobs: ['Tiểu thương', 'Thợ may', 'Hưu trí', 'Người giao hàng'],
+    home: [[-220, 20.5], [-170, 20.5], [-220, 45.5], [-155, 45.5]], work: [[-189, 55], [-206, 45.5], [-170, 66], [-145, 20.5]],
+    leisure: [[-185, 58.5], [-198, 69.5], [-170, 45.5], [-206, 20.5]], shelter: [-189, 55] },
+  { district: 'Vịnh Lam', archetypes: ['vendor', 'athlete', 'fisher', 'guide'], jobs: ['Chủ quán nước', 'Huấn luyện viên bơi', 'Ngư dân', 'Hướng dẫn viên biển'],
+    home: [[160, 72], [190, 72], [242.5, 74], [272, 72]], work: [[196, 146], [225, 128], [238, 150], [218, 145]],
+    leisure: [[218, 168], [198, 179], [260, 128], [175, 128]], shelter: [196, 146] }, // was in a tide pool
+  { district: 'Cảng Đông Thành', archetypes: ['port', 'port', 'office', 'delivery'], jobs: ['Công nhân cảng', 'Kiểm hàng', 'Điều phối viên', 'Tài xế container'],
+    home: [[192, -53.5], [214, -50], [238, -50], [262, -50]], work: [[205, -52], [225, -56.5], [205, -69.5], [252, -69.5]], // home off dock, work off forklift
+    leisure: [[218, 72], [205, 88], [250, -56.5], [185, -56.5]], shelter: [206, -47] },
+  { district: 'Đèo Hải Vân', archetypes: ['guide', 'vendor', 'guide', 'retiree'], jobs: ['Hướng dẫn viên đèo', 'Chủ trạm dừng', 'Kiểm lâm', 'Người giữ trạm'],
+    home: [[2, -196.5], [-12, -190], [-28, -184], [20, -248]], work: [[-8, -262], [-42, -186], [-46, -240], [28, -248]],
+    leisure: [[28, -248], [-8, -262], [2, -196.5], [-40, -212]], shelter: [2, -196.5] }, // off the pass road/tunnel mouth
+  { district: 'Ngoại Ô An Bình', archetypes: ['farmer', 'vendor', 'farmer', 'retiree'], jobs: ['Nông dân', 'Tiểu thương chợ quê', 'Người làm vườn', 'Hưu trí'],
+    home: [[-248, 154], [-257, 128], [-194, 128], [-225, 160]], work: [[-238, 146], [-228, 128], [-248, 128], [-210, 205]],
+    leisure: [[-205, 214], [-225, 194], [-208, 128], [-190, 205]], shelter: [-238, 128] },
+];
+const AMBIENT_NAMES = ['Chị Hạnh', 'Anh Tuấn', 'Cô Mai', 'Chú Bình', 'Chị Thu', 'Anh Nam', 'Bà Tư', 'Chú Lộc',
+  'Chị Ngọc', 'Anh Phong', 'Cô Duyên', 'Chú Sơn', 'Chị Trâm', 'Anh Khang', 'Bà Năm', 'Chú Hải',
+  'Chị Vy Anh', 'Anh Đức Anh', 'Cô Phương', 'Chú Thắng', 'Chị Quỳnh', 'Anh Long', 'Bà Bảy', 'Chú Tâm'];
+const AMBIENT_COLORS = ['#5a6b7a', '#7a4a3a', '#3f5a4a', '#6b5a6e', '#8a6d3b', '#44546b', '#7a3b4a', '#4a5d3a',
+  '#8a6242', '#3e5a72', '#5d7a52', '#715a78', '#9a6238', '#5d6638', '#7f5539', '#5e503f',
+  '#a89a7e', '#4d6b62', '#8c5a52', '#5a6e8a', '#77684e', '#63484e', '#48604e', '#93765a'];
+function ambientDefs(): { def: NPCDef; anchors: AnchorSet; archetype: string }[] {
+  const out: { def: NPCDef; anchors: AnchorSet; archetype: string }[] = [];
+  AMBIENT_SPOTS.forEach((spot, di) => {
+    for (let i = 0; i < 4; i++) {
+      const idx = di * 4 + i;
+      out.push({
+        def: {
+          id: `ambient-${idx}`, name: AMBIENT_NAMES[idx], job: spot.jobs[i], district: spot.district,
+          home: spot.home[i], work: spot.work[i], leisure: spot.leisure[i],
+          personality: 'người dân địa phương', color: AMBIENT_COLORS[idx % AMBIENT_COLORS.length],
+          lines: [`${spot.district} dạo này đông vui hơn hẳn.`, 'Hai bạn cứ thong thả, thành phố này dễ thương lắm.'],
+        },
+        anchors: { home: spot.home[i], work: spot.work[i], leisure: spot.leisure[i], shelter: spot.shelter },
+        archetype: spot.archetypes[i],
+      });
+    }
+  });
+  return out;
+}
+
+// Crowd layer: 60 extra townsfolk at hotspots (market/plaza/beach/port...),
+// split into 3 density tiers gated by quality (vegetation factor):
+// tier0 always, tier1 quality>=0.75 (Medium+), tier2 quality>=0.95 (High+).
+// Inactive crowd is hidden and skipped in simulation, so Low stays smooth
+// while High/Ultra streets feel alive. Anchors reuse placement-audited safe
+// spots with small offsets; schedules/archetypes give cafe-sitting, exercise,
+// fishing/work, sheltering in rain and going home at night for free.
+const CROWD_SPOTS: { district: string; archetype: string; job: string; home: [number, number]; work: [number, number]; leisure: [number, number]; shelter: [number, number] }[] = [
+  // Trung Tâm: plaza ring, cafe edge, fountain, bus-stop street
+  { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Sinh viên', home: [-44, 48], work: [10.8, 27], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Nhân viên văn phòng', home: [46, 54], work: [-9.6, 34.5], leisure: [0, 52.5], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'vendor', job: 'Chủ sạp báo', home: [57, 3], work: [26.5, 39.5], leisure: [-15.6, 34.2], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'retiree', job: 'Hưu trí', home: [-40, 20.5], work: [1.8, 38.5], leisure: [10.8, 27], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'delivery', job: 'Người giao hàng', home: [46, 54], work: [40, 20.5], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Học sinh', home: [-44, 48], work: [-13.5, 48.5], leisure: [-9.6, 34.5], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Kế toán', home: [57, 3], work: [18.6, 28.4], leisure: [0, 52.5], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'athlete', job: 'Người chạy bộ', home: [-40, 20.5], work: [-10.8, 27], leisure: [-19.6, 44.2], shelter: [-24.5, 50] },
+  // Phố Cũ: market aisle, stalls, old street
+  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Tiểu thương', home: [-220, 20.5], work: [-185, 58.5], leisure: [-182, 58.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Bán hàng chợ', home: [-170, 20.5], work: [-188, 58.5], leisure: [-185, 58.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'retiree', job: 'Hưu trí', home: [-220, 45.5], work: [-198, 69.5], leisure: [-185, 58.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'delivery', job: 'Người giao hàng', home: [-155, 45.5], work: [-145, 20.5], leisure: [-170, 45.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Thợ may', home: [-220, 20.5], work: [-206, 45.5], leisure: [-206, 20.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'student', job: 'Học sinh', home: [-170, 20.5], work: [-170, 66], leisure: [-198, 69.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'office', job: 'Nhân viên', home: [-155, 45.5], work: [-189, 55], leisure: [-182, 58.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'retiree', job: 'Người đi chợ', home: [-220, 45.5], work: [-185, 58.5], leisure: [-188, 58.5], shelter: [-189, 55] },
+  // Vịnh Lam: promenade, beach, fishing spots
+  { district: 'Vịnh Lam', archetype: 'fisher', job: 'Ngư dân', home: [160, 72], work: [238, 150], leisure: [218, 168], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'athlete', job: 'Người tắm biển', home: [190, 72], work: [225, 128], leisure: [198, 179], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'vendor', job: 'Chủ quán nước', home: [242.5, 74], work: [196, 146], leisure: [218, 168], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'guide', job: 'Hướng dẫn viên biển', home: [272, 72], work: [218, 145], leisure: [260, 128], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'fisher', job: 'Người câu cá', home: [160, 72], work: [218, 168], leisure: [238, 176], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'student', job: 'Sinh viên', home: [190, 72], work: [205, 120], leisure: [175, 127.2], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'athlete', job: 'Huấn luyện viên bơi', home: [242.5, 74], work: [260, 128], leisure: [225, 127.2], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'vendor', job: 'Bán đồ biển', home: [272, 72], work: [175, 128], leisure: [198, 179], shelter: [196, 146] },
+  // Cảng: walkway, yard edge, gate
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Công nhân cảng', home: [192, -53.5], work: [225, -56.5], leisure: [218, 72], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Kiểm hàng', home: [214, -50], work: [205, -52], leisure: [205, 88], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'delivery', job: 'Tài xế container', home: [238, -50], work: [252, -69.5], leisure: [250, -56.5], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'office', job: 'Điều phối viên', home: [262, -50], work: [205, -69.5], leisure: [185, -56.5], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Bốc xếp', home: [192, -53.5], work: [185, -56.5], leisure: [218, 72], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Thợ máy cảng', home: [214, -50], work: [250, -56.5], leisure: [205, 88], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'delivery', job: 'Giao nhận cảng', home: [238, -50], work: [225, -56.5], leisure: [250, -56.5], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'office', job: 'Nhân viên cảng', home: [262, -50], work: [205, -52], leisure: [185, -56.5], shelter: [206, -47] },
+  // Đèo: rest station, viewpoint
+  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên đèo', home: [2, -196.5], work: [-8, -262], leisure: [28, -248], shelter: [2, -196.5] },
+  { district: 'Đèo Hải Vân', archetype: 'vendor', job: 'Chủ trạm dừng', home: [-12, -190], work: [2, -196.5], leisure: [-40, -212], shelter: [2, -196.5] },
+  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Kiểm lâm', home: [-28, -184], work: [-42, -186], leisure: [28, -248], shelter: [2, -196.5] },
+  { district: 'Đèo Hải Vân', archetype: 'retiree', job: 'Người giữ trạm', home: [20, -248], work: [28, -248], leisure: [-8, -262], shelter: [2, -196.5] },
+  { district: 'Đèo Hải Vân', archetype: 'athlete', job: 'Người leo đèo', home: [-12, -190], work: [-40, -212], leisure: [2, -196.5], shelter: [2, -196.5] },
+  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên', home: [2, -196.5], work: [-46, -240], leisure: [28, -248], shelter: [2, -196.5] },
+  // Ngoại Ô: village market, fields, pond
+  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Nông dân', home: [-248, 154], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'vendor', job: 'Tiểu thương chợ quê', home: [-257, 128], work: [-228, 128], leisure: [-208, 128], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Người làm vườn', home: [-194, 128], work: [-248, 128], leisure: [-225, 194], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'retiree', job: 'Hưu trí', home: [-225, 160], work: [-210, 205], leisure: [-190, 205], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Nông dân', home: [-248, 154], work: [-210, 205], leisure: [-225, 194], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'vendor', job: 'Bán rau chợ quê', home: [-257, 128], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'student', job: 'Học sinh', home: [-194, 128], work: [-228, 128], leisure: [-208, 128], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Người chăn nuôi', home: [-225, 160], work: [-248, 128], leisure: [-190, 205], shelter: [-238, 128] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'vendor', job: 'Bán hoa quảng trường', home: [46, 54], work: [0, 52.5], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Bán bánh chợ', home: [-170, 20.5], work: [-182, 58.5], leisure: [-185, 58.5], shelter: [-189, 55] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Khách cafe', home: [-44, 48], work: [9.6, 34.5], leisure: [-14.6, 45.6], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Khách cafe', home: [46, 54], work: [-9.6, 34.5], leisure: [-5.4, 42.2], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Người dạo quảng trường', home: [57, 3], work: [10.8, 27], leisure: [9.1, 44], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'retiree', job: 'Người tập thể dục', home: [-40, 20.5], work: [-10.8, 27], leisure: [17.1, 39], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Người chờ xe', home: [46, 54], work: [0, 52.5], leisure: [25.1, 44], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'vendor', job: 'Bán nước quảng trường', home: [-44, 48], work: [1.8, 38.5], leisure: [-26.8, 41.2], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Khách cafe', home: [57, 3], work: [26.5, 39.5], leisure: [14.9, 39], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'athlete', job: 'Người chạy bộ', home: [-40, 20.5], work: [17.5, 29.5], leisure: [17.5, 29.5], shelter: [-24.5, 50] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Khách chợ', home: [-220, 20.5], work: [-185, 58.5], leisure: [-185, 58.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'retiree', job: 'Khách chợ', home: [-170, 20.5], work: [-182, 58.5], leisure: [-182, 58.5], shelter: [-189, 55] },
+  { district: 'Vịnh Lam', archetype: 'athlete', job: 'Khách biển', home: [190, 72], work: [225, 128], leisure: [225, 127.2], shelter: [196, 146] },
+  { district: 'Vịnh Lam', archetype: 'fisher', job: 'Người câu cá', home: [160, 72], work: [218, 168], leisure: [218, 168], shelter: [196, 146] },
+];
+// Runtime total = 96 agents (12 named + 24 ambient + 60 crowd spots, tier-gated by quality).
+const CROWD_NAMES = ['Chị Lan Anh', 'Anh Tuấn Anh', 'Cô Thu Hằng', 'Chú Văn Đức', 'Chị Mỹ Linh', 'Anh Quốc Bảo', 'Bà Ngọc', 'Chú Thành',
+  'Chị Khánh Vy', 'Anh Minh Tuấn', 'Cô Hồng', 'Chú Phúc', 'Chị Thảo Nguyên', 'Anh Văn Nam', 'Bà Lệ', 'Chú Dũng',
+  'Chị Phương Anh', 'Anh Hữu Phước', 'Cô Kim', 'Chú Quang', 'Chị Diễm', 'Anh Thanh Tùng', 'Bà Hoa', 'Chú Nghĩa',
+  'Chị Bảo Châu', 'Anh Đức Huy', 'Cô Sen', 'Chú Tài', 'Chị Uyên', 'Anh Xuân Trường', 'Bà Mận', 'Chú Hậu',
+  'Chị Quỳnh Anh', 'Anh Văn Hùng', 'Cô Đào', 'Chú Kiên', 'Chị Trúc', 'Anh Nhật Minh', 'Bà Cúc', 'Chú Lợi',
+  'Chị Ngân', 'Anh Phú', 'Cô Xuân', 'Chú Thọ', 'Chị Hân', 'Anh Văn Sơn', 'Bà Thơm', 'Chú Bình An',
+  'Cô Tuyết', 'Anh Hoàng Nam', 'Bà Sáu Nhỏ', 'Chú Văn Ba', 'Chị Mỹ Duyên', 'Anh Tấn Phát',
+  'Cô Ngọc Anh', 'Chú Hữu Nghĩa', 'Chị Thanh Trúc', 'Anh Minh Khang', 'Bà Hai', 'Chú Sáu'];
+const CROWD_COLORS = ['#e6dcc8', '#44546b', '#a85a4c', '#4d6b62', '#c9b18a', '#7a5a6e', '#5d7d84', '#8a6d3b',
+  '#3f5a4a', '#b98a92', '#6b7f59', '#7a4a3a', '#d8d2c0', '#546a7c', '#9a6238', '#63484e'];
+function crowdDefs(): { def: NPCDef; anchors: AnchorSet; archetype: string; tier: number }[] {
+  return CROWD_SPOTS.map((spot, i) => ({
+    def: {
+      id: `crowd-${i}`, name: CROWD_NAMES[i % CROWD_NAMES.length], job: spot.job, district: spot.district,
+      home: spot.home, work: spot.work, leisure: spot.leisure,
+      personality: 'người dân địa phương', color: CROWD_COLORS[(i * 5 + 3) % CROWD_COLORS.length],
+      lines: [`${spot.district} hôm nay đông vui ghê.`, 'Hai bạn đi dạo vui nhé, chỗ này dễ thương lắm.'],
+    },
+    // Jitter around the hotspot so groups spread out instead of stacking
+    // on one anchor point (which read as a single NPC in-frame).
+    anchors: {
+      home: spot.home,
+      work: [spot.work[0] + Math.cos(i * 2.399) * (0.38 + (i % 4) * 0.2), spot.work[1] + Math.sin(i * 2.399) * (0.38 + (i % 4) * 0.2)],
+      leisure: [spot.leisure[0] + Math.cos(i * 2.399 + 1.1) * (0.42 + (i % 5) * 0.18), spot.leisure[1] + Math.sin(i * 2.399 + 1.1) * (0.42 + (i % 5) * 0.18)],
+      shelter: spot.shelter,
+    },
+    archetype: spot.archetype,
+    tier: i === 59 ? 0 : i >= 48 ? (i % 3 === 2 ? 1 : 0) : (spot.district === 'Trung Tâm Ánh Dương' || spot.district === 'Phố Cũ Vĩnh An' || spot.district === 'Vịnh Lam') ? (i % 3 === 2 ? 1 : 0) : i % 3,
+  }));
+}
+
+// Traffic corridors: centreline polylines turned into right-hand-traffic lane
+// loops (forward lane + turnaround arc + return lane), so vehicles keep a
+// lane, queue behind a leader by arc-length, and never teleport/U-turn
+// through buildings at route ends.
+type Corridor = { id: string; center: [number, number][]; limit: number; kinds: TrafficKind[]; count: number };
+const CORRIDORS: Corridor[] = [
+  { id: 'main', limit: 11, count: 12, kinds: ['motorbike', 'scooter', 'sedan', 'motorbike', 'hatchback', 'scooter', 'suv', 'delivery'],
+    center: [[-185, 27], [-132, 24], [-95, 22], [-40, 10], [0, 8], [40, 11], [50, 9], [56, 6], [70, 6], [82, 14], [105, 36], [136, 52], [160, 72], [205, 82]] },
+  { id: 'oldtown', limit: 7, count: 6, kinds: ['motorbike', 'scooter', 'motorbike', 'delivery'],
+    center: [[-238, 24.5], [-206, 24.5], [-185, 27], [-155, 24.5], [-132, 24]] },
+  { id: 'port', limit: 10, count: 8, kinds: ['delivery', 'sedan', 'motorbike', 'delivery', 'scooter'],
+    center: [[18, 10], [8, -22], [18, -48], [18, -72], [55, -84], [92, -92], [130, -84], [152, -62], [190, -56.5], [240, -56.5], [270, -56.5]] },
+  { id: 'coast', limit: 9, count: 9, kinds: ['scooter', 'motorbike', 'hatchback', 'sedan', 'motorbike', 'suv'],
+    center: [[270, -56.5], [288, -44], [288, 20], [272, 48], [272, 72], [245, 72], [218, 72], [205, 82], [214, 100], [222, 112]] }, // turnaround at promenade parking, never on sand
+  { id: 'rural', limit: 7, count: 3, kinds: ['motorbike', 'delivery'],
+    center: [[-185, 35], [-195, 70], [-205, 104], [-218, 140], [-225, 176], [-225, 194]] },
+  { id: 'pass', limit: 8, count: 3, kinds: ['suv', 'motorbike'],
+    center: [[-18, 10], [-10, -30], [-18, -72], [-18, -95], [-35, -178], [-58, -238], [-8, -282]] },
+  { id: 'north', limit: 8, count: 2, kinds: ['scooter'],
+    center: [[-58, -52], [-34, -58], [-18, -48], [18, -48], [40, -52], [62, -58]] },
+];
+type RouteDef = { id: string; limit: number; center: [number, number][]; lane: THREE.Vector3[]; cum: number[]; length: number };
+function buildRoute(c: Corridor): RouteDef {
+  const laneOffset = 2.3;
+  const offsetSide = (pts: [number, number][], side: number): [number, number][] => pts.map((p, i) => {
+    const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
+    let dx = next[0] - prev[0], dz = next[1] - prev[1];
+    const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
+    // Right-hand traffic: right of heading (dx,dz) is (-dz,dx) in XZ.
+    return [p[0] - dz * laneOffset * side, p[1] + dx * laneOffset * side] as [number, number];
+  });
+  const fwd = offsetSide(c.center, 1);
+  const revCenter = [...c.center].reverse();
+  const rev = offsetSide(revCenter, 1);
+  const arc = (end: [number, number], from: [number, number], to: [number, number]): [number, number][] => {
+    const pts: [number, number][] = [];
+    const a0 = Math.atan2(from[1] - end[1], from[0] - end[0]);
+    let a1 = Math.atan2(to[1] - end[1], to[0] - end[0]);
+    while (a1 - a0 > Math.PI) a1 -= Math.PI * 2;
+    while (a1 - a0 < -Math.PI) a1 += Math.PI * 2;
+    for (let i = 1; i < 4; i++) {
+      const a = a0 + (a1 - a0) * (i / 4);
+      pts.push([end[0] + Math.cos(a) * laneOffset, end[1] + Math.sin(a) * laneOffset]);
+    }
+    return pts;
+  };
+  const loopPts: [number, number][] = [
+    ...fwd,
+    ...arc(c.center[c.center.length - 1], fwd[fwd.length - 1], rev[0]),
+    ...rev,
+    ...arc(c.center[0], rev[rev.length - 1], fwd[0]),
+  ];
+  const lane = loopPts.map(p => new THREE.Vector3(p[0], 0, p[1]));
+  const cum = [0];
+  for (let i = 1; i <= lane.length; i++) {
+    const a = lane[i - 1], b = lane[i % lane.length];
+    cum.push(cum[i - 1] + Math.hypot(b.x - a.x, b.z - a.z));
+  }
+  return { id: c.id, limit: c.limit, center: c.center, lane, cum, length: cum[cum.length - 1] };
+}
+const ROUTES = CORRIDORS.map(buildRoute);
+function routePoint(route: RouteDef, s: number, out: THREE.Vector3, dirOut?: THREE.Vector3): number {
+  const len = route.length;
+  let ss = ((s % len) + len) % len;
+  let lo = 0, hi = route.cum.length - 1;
+  while (lo < hi - 1) { const mid = (lo + hi) >> 1; if (route.cum[mid] <= ss) lo = mid; else hi = mid; }
+  const a = route.lane[lo % route.lane.length], b = route.lane[(lo + 1) % route.lane.length];
+  const segLen = Math.max(0.001, route.cum[lo + 1] - route.cum[lo]);
+  const t = THREE.MathUtils.clamp((ss - route.cum[lo]) / segLen, 0, 1);
+  out.set(a.x + (b.x - a.x) * t, 0, a.z + (b.z - a.z) * t);
+  if (dirOut) dirOut.set((b.x - a.x) / segLen, 0, (b.z - a.z) / segLen);
+  return lo % route.lane.length;
+}
+const VEHICLE_SIZE: Record<TrafficKind, { length: number; width: number; accel: number; brake: number; cruise: number }> = {
+  motorbike: { length: 2.0, width: 0.8, accel: 3.4, brake: 5.5, cruise: 1.0 },
+  scooter: { length: 1.9, width: 0.8, accel: 2.8, brake: 5.0, cruise: 0.92 },
+  sedan: { length: 4.65, width: 1.85, accel: 2.6, brake: 5.2, cruise: 1.05 },
+  hatchback: { length: 4.05, width: 1.78, accel: 2.7, brake: 5.2, cruise: 1.0 },
+  suv: { length: 4.8, width: 1.98, accel: 2.3, brake: 4.8, cruise: 0.98 },
+  delivery: { length: 4.7, width: 1.95, accel: 2.0, brake: 4.4, cruise: 0.86 },
+};
+// Signalised junctions on the main road (visual heads exist in city.ts).
+const LIGHTS = [
+  { x: -20, z: 12, group: 0 }, { x: 20, z: 12, group: 1 },
+];
+export type LightState = 'green' | 'amber' | 'red';
+export function trafficLightState(group: number, simTime: number): LightState {
+  const cycle = 36, t = ((simTime + group * 18) % cycle + cycle) % cycle;
+  if (t < 15) return 'green';
+  if (t < 18) return 'amber';
+  return 'red'; // includes 2s all-red before the other group turns green
+}
+export function rainLevel(weather: string): number {
+  if (weather.includes('bão')) return 2;
+  if (weather.includes('mưa lớn')) return 1.5;
+  if (weather.includes('mưa')) return 1;
+  return 0;
+}
+/** Active traffic target: rush-hour peaks, quiet nights, fewer vehicles in rain. */
+export function trafficTargetFor(time: number, weather: string, quality = 1): number {
+  const hourCurve: [number, number][] = [[0, 5], [4.5, 4], [5.5, 8], [7, 17], [8, 25], [9.5, 19], [11.5, 16],
+    [13.5, 17], [16, 20], [17.5, 27], [19, 21], [20.5, 15], [22, 9], [23.5, 6], [24, 5]];
+  const t = ((time % 24) + 24) % 24;
+  let base = 12;
+  for (let i = 0; i < hourCurve.length - 1; i++) {
+    const [t0, v0] = hourCurve[i], [t1, v1] = hourCurve[i + 1];
+    if (t >= t0 && t <= t1) { base = v0 + (v1 - v0) * ((t - t0) / Math.max(0.001, t1 - t0)); break; }
+  }
+  const rain = rainLevel(weather);
+  const weatherFactor = rain >= 2 ? 0.45 : rain >= 1.5 ? 0.68 : rain > 0 ? 0.84 : 1;
+  const qualityFactor = THREE.MathUtils.clamp(0.35 + 0.75 * quality, 0.5, 1.35);
+  return Math.round(THREE.MathUtils.clamp(base * weatherFactor * qualityFactor, 3, 40));
+}
+
+export type NPCAgent = {
+  def: NPCDef; char: LightNPC; target: THREE.Vector3; state: string; timer: number; speed: number;
+  important: boolean; ambient: boolean; archetype: string; anchors: AnchorSet; memory: NPCMemory;
+  path: THREE.Vector3[]; pathIdx: number; activity: string; anim: string;
+};
+type AgentInternal = NPCAgent & {
+  rng: () => number; baseLines: string[]; destKey: string; pendingDest: { at: [number, number]; state: string; anim: string } | null;
+  faceYaw: number; reactTimer: number; reactKind: string; avoid: THREE.Vector3; greetCooldown: number;
+  talkCooldown: number; nearMissCooldown: number; hornCooldown: number; simAcc: number; animAcc: number;
+  framePhase: number; decisionTimer: number; arrived: boolean; homeHidden: boolean; pendingLine: string; pendingScore: number;
+  scheduleOffset: number; lastState: string; crowdTier: number;
+  heroSlot: number; curAnim: string; curSpeed: number;
+};
+export type TrafficAgent = {
+  veh: LightVehicle; route: THREE.Vector3[]; idx: number; speed: number; wait: number;
+  routeId: string; active: boolean; retiring: boolean; s: number; desired: number; braking: boolean;
+};
+type TrafficInternal = TrafficAgent & {
+  routeDef: RouteDef; lateral: number; lateralTarget: number; stuckTimer: number; hornTimer: number;
+  hornYield: number; priority: number; visualAcc: number; creepTimer: number;
+};
+
+const EMPTY_ROUTE: TrafficInternal[] = [];
+const _to = new THREE.Vector3(), _dir = new THREE.Vector3(), _tmp = new THREE.Vector3(), _tmp2 = new THREE.Vector3();
+const clamp = THREE.MathUtils.clamp;
+function angleLerp(a: number, b: number, maxStep: number): number {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + clamp(d, -maxStep, maxStep);
+}
+function progressScore(p?: NPCProgress): number {
+  if (!p) return 0;
+  const completed = typeof p.completed === 'number' ? p.completed : (p.completed?.length ?? 0);
+  return completed + (p.campaignMission ?? 0) * 3 + Math.max(0, (p.level ?? 1) - 1);
+}
+const PROGRESS_LINES: Record<string, string> = {
+  'co-ba': 'Cô nghe hai đứa vừa làm xong một việc lớn trong phố. Ngồi xuống, cô đãi ổ bánh mì nóng nè.',
+  'anh-hung': 'Nghe nói hai đứa vừa xử lý xong vụ khó đó. Xe cộ có trục trặc cứ ghé anh, đừng ngại.',
+  'chu-tam': 'Biển cũng kể chuyện hai đứa đó. Làm được việc tốt thì sóng cũng hiền hơn.',
+  'ba-sau': 'Bà nghe bà con khen hai đứa hoài. Vườn nhà bà lúc nào cũng mở cổng chờ.',
+  'duc': 'Dân trên đèo đang đồn hai đứa vừa qua được đoạn khó nhất. Giỏi lắm!',
+  'ong-phat': 'Bản đồ cũ vừa hiện thêm một nét. Hai đứa đang đi đúng hướng rồi đó.',
+};
+
+// Real seats in city.ts: [x, z, facingYaw]. 'sit' anim is only used on one
+// of these — sitting in mid-air / inside a planter was a gate failure.
+const SEATS: [number, number, number][] = [];
+for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * Math.PI * 2;
+  SEATS.push([Math.cos(a) * 13, 24 + Math.sin(a) * 13, Math.atan2(-Math.cos(a), -Math.sin(a))]); }
+for (const x of [-24, -16, -8, 8, 16, 24]) for (const z of [39, 44]) {
+  if ((x + 24) / 8 % 2 === 0 && z === 44) continue; if ((x + 24) / 8 % 2 === 1 && z === 39) continue;
+  SEATS.push([x - 1.12, z, Math.PI / 2], [x + 1.12, z, -Math.PI / 2]); }
+SEATS.push([-188, 55, 0.4], [-186.8, 56.2, -0.6], [-182, 55, 2.6], [-34, 18.7, 0]);
+for (let x = 154; x <= 266; x += 16) SEATS.push([x + 6, 129.6, 0]);
+for (const x of [166, 254]) SEATS.push([x - 1.7, 115.4, Math.PI], [x + 1.7, 115.4, Math.PI]);
+SEATS.push([-2, -196, 0.4], [-12, -267.5, Math.PI], [-1.5, -265.5, Math.PI]);
+for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2;
+  SEATS.push([-205 + Math.cos(a) * 4.6, 222 + Math.sin(a) * 4.6, Math.atan2(Math.cos(a), Math.sin(a))]); }
+function nearestSeat(x: number, z: number, maxD = 7): [number, number, number] | null {
+  let best: [number, number, number] | null = null, bd = maxD;
+  for (const st of SEATS) { const d = Math.hypot(st[0] - x, st[1] - z); if (d < bd) { bd = d; best = st; } }
+  return best;
+}
+
+export class NPCSystem {
+  group = new THREE.Group();
+  agents: NPCAgent[] = [];
+  traffic: TrafficAgent[] = [];
+  seed: number;
+  private simTime = 0;
+  private frame = 0;
+  private lastTime = -1;
+  private lastWeather = '';
+  private lastPlayerPos = new THREE.Vector3(0, 0, 40);
+  private playerVel = new THREE.Vector3();
+  private playerInVehicle = false;
+  private progress: NPCProgress = {};
+  private lastHornAt = -1;
+  private densityTimer = 0;
+  private trafficTarget = 18;
+  private pathBudget = 6;
+  private routeLists = new Map<RouteDef, TrafficInternal[]>();
+  // Foreground hero pool: nearest NPCs render with the SAME skinned GLB +
+  // mocap clips as the player (silhouette/animation standard), tinted per
+  // agent look. Mid/far keep LightNPC LODs. Pool cap by quality keeps
+  // draw/tri budget; slots are gender-fixed so setAppearance is a retint.
+  private heroPool: { char: Character; female: boolean; agent: AgentInternal | null }[] = [];
+  private heroCap = 0;
+
+  constructor(seed = 20261217) {
+    this.seed = seed;
+    const addAgent = (def: NPCDef, anchors: AnchorSet, archetype: string, ambient: boolean, idx: number, crowdTier = -1) => {
+      const char = new LightNPC(def, idx, { detail: ambient ? 'ambient' : 'full', seed });
+      const spawnAt = crowdTier >= 0 ? anchors.leisure : anchors.work;
+      char.group.position.set(spawnAt[0], groundHeight(spawnAt[0], spawnAt[1]), spawnAt[1]);
+      this.group.add(char.group);
+      const rng = rngFrom(hashSeed(seed, def.id, 'behaviour'));
+      const agent: AgentInternal = {
+        def: { ...def, lines: [...def.lines] }, char,
+        target: new THREE.Vector3(anchors.work[0], 0, anchors.work[1]),
+        state: 'work', timer: rng() * 6, speed: 1.22 + rng() * 0.42,
+        important: !!def.important, ambient, archetype, anchors,
+        memory: { talks: 0, greetings: 0, nearMisses: 0, hornScares: 0, shelterRuns: 0,
+          lastTalkAt: -999, lastSeenAt: -999, lastProgress: 0, familiarity: 0, topics: [] },
+        path: [], pathIdx: 0, activity: 'work', anim: 'work',
+        rng, baseLines: [...def.lines], destKey: '', pendingDest: null,
+        faceYaw: rng() * Math.PI * 2, reactTimer: 0, reactKind: '', avoid: new THREE.Vector3(),
+        greetCooldown: rng() * 10, talkCooldown: 0, nearMissCooldown: 0, hornCooldown: 0,
+        simAcc: 0, animAcc: 0, framePhase: idx % 3, decisionTimer: rng() * 0.5,
+        arrived: true, homeHidden: false, pendingLine: '', pendingScore: -1,
+        scheduleOffset: (rng() - 0.5) * (def.important ? 0.35 : 0.9), lastState: 'work', crowdTier,
+        heroSlot: -1, curAnim: 'idle', curSpeed: 0,
+      };
+      char.group.rotation.y = agent.faceYaw;
+      this.agents.push(agent);
+    };
+    NPCS.forEach((def, i) => addAgent(def, NAMED_ANCHORS[def.id], NAMED_ARCHETYPE[def.id] ?? 'office', false, i));
+    ambientDefs().forEach((a, i) => addAgent(a.def, a.anchors, a.archetype, true, NPCS.length + i));
+    crowdDefs().forEach((a, i) => addAgent(a.def, a.anchors, a.archetype, true, NPCS.length + 24 + i, a.tier));
+
+    // Traffic pool: 43 vehicles across 7 corridors. Only a density-managed
+    // subset is active; the rest wait hidden and spawn far from the player.
+    let vehIdx = 0;
+    CORRIDORS.forEach((corridor, ci) => {
+      const routeDef = ROUTES[ci];
+      for (let i = 0; i < corridor.count; i++) {
+        const kind = corridor.kinds[i % corridor.kinds.length];
+        const veh = new LightVehicle(kind, vehIdx);
+        const rng = rngFrom(hashSeed(seed, 'traffic', corridor.id, i));
+        const s = routeDef.length * ((i + 0.5) / corridor.count) + (rng() - 0.5) * 18;
+        const t: TrafficInternal = {
+          veh, route: routeDef.lane, idx: 0, speed: corridor.limit * VEHICLE_SIZE[kind].cruise * (0.88 + rng() * 0.2),
+          wait: 0, routeId: corridor.id, active: vehIdx < 18, retiring: false, s,
+          desired: 0, braking: false, routeDef, lateral: kind === 'motorbike' || kind === 'scooter' ? 0.55 : 0,
+          lateralTarget: kind === 'motorbike' || kind === 'scooter' ? 0.55 : 0,
+          stuckTimer: 0, hornTimer: 0, hornYield: 0, priority: vehIdx, visualAcc: 0, creepTimer: 0,
+        };
+        veh.speed = t.active ? t.speed * 0.75 : 0;
+        this.placeVehicle(t);
+        veh.group.visible = t.active;
+        this.group.add(veh.group);
+        this.traffic.push(t);
+        vehIdx++;
+      }
+    });
+  }
+
+  /** Re-seed schedules/spawns deterministically (e.g. from the room npcSeed). */
+  setSeed(seed: number) {
+    if (seed === this.seed) return;
+    this.seed = seed;
+    for (const a of this.agents as AgentInternal[]) {
+      a.rng = rngFrom(hashSeed(seed, a.def.id, 'behaviour'));
+      a.scheduleOffset = (a.rng() - 0.5) * (a.important ? 0.35 : 0.9);
+      a.destKey = ''; a.decisionTimer = 0;
+    }
+    (this.traffic as TrafficInternal[]).forEach((t, i) => {
+      const rng = rngFrom(hashSeed(seed, 'traffic', t.routeId, i));
+      t.s = t.routeDef.length * rng();
+      this.placeVehicle(t);
+    });
+  }
+  setProgress(progress: NPCProgress) { this.progress = progress; }
+
+  schedule(def: NPCDef, time: number, weather: string) {
+    const agent = this.agents.find(a => a.def.id === def.id) as AgentInternal | undefined;
+    const s = this.scheduleFor(agent ?? ({ archetype: NAMED_ARCHETYPE[def.id] ?? 'office', anchors: NAMED_ANCHORS[def.id] ?? { home: def.home, work: def.work, leisure: def.leisure, shelter: def.work }, scheduleOffset: 0 } as AgentInternal), time, weather);
+    return { at: s.at, state: s.state };
+  }
+  private scheduleFor(a: AgentInternal, time: number, weather: string): { at: [number, number]; state: string; anim: string } {
+    const arch = ARCHETYPES[a.archetype] ?? ARCHETYPES.office;
+    const t = ((time % 24) + 24) % 24, off = a.scheduleOffset, rain = rainLevel(weather);
+    const A = a.anchors;
+    if (rain >= 2) { // storm: everyone home or under cover
+      return t < arch.wake || t >= arch.sleep - 1
+        ? { at: A.home, state: 'sleep', anim: 'sleep' }
+        : { at: A.shelter, state: 'shelter', anim: 'idle' };
+    }
+    // Crowd gathers at its hotspot in the evening (cafe/market/beach groups),
+    // so plazas read alive in-frame instead of dispersing to work anchors.
+    // schedule() contract: destination is always an anchor. The seat itself
+    // is applied as the walk target in updateAgent (see pendingDest below).
+    const sitAt = (at: [number, number], state: string, p: number) => ({
+      at, state,
+      anim: (hashSeed(a.def.id, Math.floor(t * 2), state) % 100) / 100 < p
+        && nearestSeat(at[0], at[1]) ? 'sit' : 'idle',
+    });
+    if (a.crowdTier >= 0 && rain === 0 && t >= 16 && t < 21.5)
+      return sitAt(A.leisure, 'leisure', 0.5);
+    if (t < arch.wake + off || t >= arch.sleep + off) return { at: A.home, state: 'sleep', anim: 'sleep' };
+    if (t < arch.workStart + off) {
+      if (arch.exercise && rain === 0 && t >= arch.wake + 0.35 + off)
+        return { at: A.leisure, state: 'exercise', anim: 'exercise' };
+      return { at: A.home, state: 'home', anim: 'idle' };
+    }
+    if (t < arch.lunch + off) {
+      if (rain > 0 && arch.outdoorWork) return { at: A.shelter, state: 'shelter', anim: 'work' };
+      return { at: A.work, state: 'work', anim: 'work' };
+    }
+    if (t < arch.lunch + 1.1 + off) {
+      return rain > 0
+        ? sitAt(A.shelter, 'shelter', 0.7)
+        : sitAt(A.leisure, 'lunch', 0.85);
+    }
+    if (t < arch.workEnd + off) {
+      if (rain > 0 && arch.outdoorWork) return { at: A.shelter, state: 'shelter', anim: 'work' };
+      return { at: A.work, state: 'work', anim: 'work' };
+    }
+    if (t < arch.leisureEnd + off) {
+      return rain > 0
+        ? sitAt(A.shelter, 'shelter', 0.6)
+        : a.ambient ? sitAt(A.leisure, 'leisure', 0.45) : { at: A.leisure, state: 'leisure', anim: 'idle' };
+    }
+    return { at: A.home, state: 'home', anim: 'idle' };
+  }
+
+  // ---------------------------------------------------------- dialogue/memory
+  private composeLine(a: AgentInternal, time: number, weather: string): string {
+    const m = a.memory, rain = rainLevel(weather), score = progressScore(this.progress);
+    const t = ((time % 24) + 24) % 24;
+    if (m.nearMisses > 0 && this.simTime - m.lastSeenAt < 90 && a.nearMissCooldown > 0)
+      return 'Trời ơi, hồi nãy xe lao qua sát rạt! Hai bạn chạy chậm lại chút cho an toàn nhé.';
+    if (score > m.lastProgress && m.talks > 0)
+      return PROGRESS_LINES[a.def.id] ?? 'Mình nghe hai bạn vừa làm xong một việc tốt trong phố. Giỏi lắm, cứ thế mà phát huy!';
+    if (a.activity === 'shelter' || rain > 0)
+      return rain >= 2 ? 'Bão lớn quá, hai bạn trú ở đây với mình một lát, đừng ra đường lúc này.'
+        : 'Mưa thế này đường trơn lắm. Hai bạn ghé trú mưa, tiện thể nói chuyện một chút không?';
+    if (a.activity === 'sleep' || a.activity === 'home')
+      return t < 5 || t >= 22 ? 'Khuya rồi mà hai bạn còn đi dạo à? Nhớ giữ sức, mai còn nhiều việc vui.'
+        : 'Hai bạn ghé nhà mình chơi à? Vào ngồi uống nước đã.';
+    if (m.talks >= 3)
+      return `Lại gặp hai bạn rồi, đây là lần thứ ${m.talks + 1} mình nói chuyện đó. ${a.baseLines[m.talks % a.baseLines.length]}`;
+    if (m.talks >= 1)
+      return `Chào hai bạn, mình vẫn nhớ lần trước nè. ${a.baseLines[m.talks % a.baseLines.length]}`;
+    if (score > 0 && a.important)
+      return PROGRESS_LINES[a.def.id] ?? a.baseLines[0];
+    const bucket = Math.floor(t / 4);
+    return a.baseLines[hashSeed(this.seed, a.def.id, bucket, a.activity) % a.baseLines.length];
+  }
+  private refreshPendingLine(a: AgentInternal, time: number, weather: string) {
+    a.pendingLine = this.composeLine(a, time, weather);
+    a.pendingScore = progressScore(this.progress);
+    a.def.lines = [a.pendingLine]; // current Game dialogue picks from def.lines
+  }
+  /** Record a conversation and return the line (memory-aware). */
+  talk(agentOrId: NPCAgent | string, context?: NPCContext): string {
+    const a = (typeof agentOrId === 'string'
+      ? this.agents.find(x => x.def.id === agentOrId)
+      : agentOrId) as AgentInternal | undefined;
+    if (!a) return '';
+    if (context?.progress) this.progress = context.progress;
+    // Progress changed since the pending line was composed: recompose so the
+    // NPC acknowledges the new achievement instead of repeating stale text.
+    const line = a.pendingLine && a.pendingScore === progressScore(this.progress)
+      ? a.pendingLine
+      : this.composeLine(a, this.lastTime >= 0 ? this.lastTime : 12, this.lastWeather);
+    const m = a.memory;
+    m.talks++; m.lastTalkAt = this.simTime; m.lastSeenAt = this.simTime;
+    m.familiarity = Math.min(1, m.familiarity + 0.18);
+    m.lastProgress = progressScore(this.progress);
+    for (const topic of [a.activity, rainLevel(this.lastWeather) > 0 ? 'mưa' : 'nắng']) {
+      if (!m.topics.includes(topic)) m.topics.push(topic);
+    }
+    if (m.topics.length > 12) m.topics.splice(0, m.topics.length - 12);
+    a.reactKind = 'talk'; a.reactTimer = 3.2; a.talkCooldown = 1.2;
+    a.faceYaw = Math.atan2(this.lastPlayerPos.x - a.char.group.position.x, this.lastPlayerPos.z - a.char.group.position.z);
+    a.pendingLine = '';
+    this.refreshPendingLine(a, this.lastTime >= 0 ? this.lastTime : 12, this.lastWeather);
+    return line;
+  }
+  dialogueFor(agentOrId: NPCAgent | string, context?: NPCContext): string { return this.talk(agentOrId, context); }
+
+  /** Horn blast: nearby pedestrians startle/step aside, traffic yields. */
+  notifyHorn(pos?: THREE.Vector3, radius = 30) {
+    const at = pos ?? this.lastPlayerPos;
+    for (const a of this.agents as AgentInternal[]) {
+      const p = a.char.group.position;
+      const d = Math.hypot(p.x - at.x, p.z - at.z);
+      if (d > radius || a.hornCooldown > 0) continue;
+      a.hornCooldown = 4;
+      a.faceYaw = Math.atan2(at.x - p.x, at.z - p.z);
+      if (d < 15) {
+        a.memory.hornScares++;
+        a.reactKind = 'startle'; a.reactTimer = Math.max(a.reactTimer, 0.9);
+        // Step away from the horn, perpendicular-ish, toward the curb side.
+        _to.set(p.x - at.x, 0, p.z - at.z).normalize();
+        a.avoid.set(_to.z, 0, -_to.x).multiplyScalar(_to.x * _to.z >= 0 ? 1 : -1);
+        if (a.avoid.lengthSq() < 0.01) a.avoid.copy(_to);
+      } else if (a.arrived) {
+        a.reactKind = 'greet'; a.reactTimer = Math.max(a.reactTimer, 1.1);
+      }
+    }
+    for (const t of this.traffic as TrafficInternal[]) {
+      if (!t.active) continue;
+      const p = t.veh.group.position;
+      const d = Math.hypot(p.x - at.x, p.z - at.z);
+      if (d > 22) continue;
+      _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+      _to.set(at.x - p.x, 0, at.z - p.z);
+      const ahead = _to.dot(_dir), lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
+      if (ahead < -2 && lateral < 4.5) { t.hornTimer = 2.2; t.hornYield = 1; } // horn behind: pull toward curb
+      else if (ahead > 2 && lateral < 4) { t.hornTimer = 1.4; t.hornYield = -1; } // horn ahead: ease off
+    }
+  }
+
+  // ------------------------------------------------------------- navigation
+  private planPath(a: AgentInternal, dest: [number, number]) {
+    const pos = a.char.group.position;
+    const dist = Math.hypot(dest[0] - pos.x, dest[1] - pos.z);
+    a.path = []; a.pathIdx = 0;
+    if (dist < 7) { // same open spot: direct, no graph detour
+      a.path.push(new THREE.Vector3(dest[0], 0, dest[1]));
+    } else {
+      const from = nearestGraphNode(pos.x, pos.z), to = nearestGraphNode(dest[0], dest[1]);
+      for (const ni of graphPath(from, to)) a.path.push(new THREE.Vector3(GRAPH[ni].x, 0, GRAPH[ni].z));
+      const last = a.path[a.path.length - 1];
+      if (!last || Math.hypot(last.x - dest[0], last.z - dest[1]) > 1.2)
+        a.path.push(new THREE.Vector3(dest[0], 0, dest[1]));
+      // Skip a first node that lies behind us on the same street.
+      if (a.path.length > 2) {
+        const p0 = a.path[0], p1 = a.path[1];
+        const d0 = Math.hypot(p0.x - pos.x, p0.z - pos.z);
+        const d1 = Math.hypot(p1.x - pos.x, p1.z - pos.z);
+        const seg = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (d0 < 3.5 && d1 < seg + 1) a.pathIdx = 1;
+      }
+    }
+    a.target.set(dest[0], 0, dest[1]);
+    a.arrived = dist < 1.4;
+  }
+  private distToTrafficCenter(x: number, z: number): number {
+    let best = Infinity;
+    for (const route of ROUTES) {
+      for (let i = 0; i < route.center.length - 1; i++) {
+        const [ax, az] = route.center[i], [bx, bz] = route.center[i + 1];
+        const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
+        const t = clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
+        const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  }
+
+  private updateAgent(a: AgentInternal, dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
+    const pos = a.char.group.position;
+    const distPlayer = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
+    const rain = rainLevel(weather);
+    a.greetCooldown -= dt; a.talkCooldown -= dt; a.nearMissCooldown -= dt; a.hornCooldown -= dt;
+    a.decisionTimer -= dt; a.timer -= dt;
+    if (distPlayer < 26) a.memory.lastSeenAt = this.simTime;
+
+    // Schedule decision (staggered; pathfinding budgeted per frame).
+    if (a.decisionTimer <= 0) {
+      a.decisionTimer = distPlayer < 90 ? 0.6 : 2.2;
+      const sched = this.scheduleFor(a, time, weather);
+      const key = `${sched.state}:${sched.anim}:${sched.at[0]},${sched.at[1]}`;
+      if (key !== a.destKey) {
+        if (sched.state === 'shelter' && a.activity !== 'shelter') a.memory.shelterRuns++;
+        a.activity = sched.state; a.anim = sched.anim; a.destKey = key;
+        const seat = sched.anim === 'sit' ? nearestSeat(sched.at[0], sched.at[1]) : null;
+        a.pendingDest = seat ? { ...sched, at: [seat[0], seat[1]] } : sched;
+        if (seat) a.faceYaw = seat[2];
+        a.homeHidden = false;
+      } else if (a.arrived && a.timer <= 0 && a.reactTimer <= 0) {
+        // Micro-behaviour at the destination: stroll to a nearby spot, pause,
+        // face the view / a stall / the sea. Radius keeps them off furniture.
+        a.timer = 4 + a.rng() * 8;
+        if (sched.anim === 'sit') {
+          const seat = nearestSeat(pos.x, pos.z, 1.6);
+          if (seat) a.faceYaw = seat[2];
+        } else {
+          const radius = a.activity === 'exercise' ? 3.4
+            : a.activity === 'leisure' ? 1.9 : a.activity === 'work' ? 1.15
+            : a.activity === 'shelter' || a.activity === 'home' || a.activity === 'sleep' ? 1.0 : 1.6;
+          const ang = a.rng() * Math.PI * 2, r = radius * (0.35 + a.rng() * 0.65);
+          const base = sched.at;
+          a.pendingDest = { at: [base[0] + Math.cos(ang) * r, base[1] + Math.sin(ang) * r], state: sched.state, anim: sched.anim };
+          a.faceYaw = a.rng() * Math.PI * 2;
+        }
+      }
+    }
+    if (a.pendingDest && this.pathBudget > 0) {
+      this.pathBudget--;
+      this.planPath(a, a.pendingDest.at);
+      a.pendingDest = null;
+    }
+
+    // --- reactions: fast player vehicle, horn/startle, greeting, talk ---
+    const playerSpeed = this.playerVel.length();
+    let fleeing = false;
+    if ((this.playerInVehicle || playerSpeed > 4.2) && distPlayer < 30 && playerSpeed > 3.5) {
+      _to.copy(pos).sub(playerPos); _to.y = 0;
+      _dir.copy(this.playerVel).normalize();
+      const ahead = _to.dot(_dir);
+      const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
+      const ttc = ahead > 0 ? ahead / playerSpeed : Infinity;
+      if (ahead > 0 && lateral < 3.4 && ttc < 2.6) {
+        fleeing = true;
+        a.reactKind = 'flee'; a.reactTimer = Math.max(a.reactTimer, 1.3);
+        const side = (_to.x * _dir.z - _to.z * _dir.x) >= 0 ? 1 : -1;
+        a.avoid.set(_dir.z * side, 0, -_dir.x * side);
+        if (ttc < 1.25 && lateral < 2.4 && a.nearMissCooldown <= 0) {
+          a.memory.nearMisses++; a.nearMissCooldown = 25;
+          this.refreshPendingLine(a, time, weather);
+        }
+      }
+    }
+    if (!fleeing && !a.homeHidden) {
+      // Step out of the lane for traffic. This must also fire for a vehicle
+      // already stopped behind the pedestrian and far from the player:
+      // leisure/work anchors can sit in a lane (evening crowd gathers there
+      // at rush hour), and if the pedestrian only dodges moving vehicles
+      // near the player, the first stopped car deadlocks its whole queue
+      // (main/coast junction) for as long as the anchor keeps them there.
+      for (const t of this.traffic as TrafficInternal[]) {
+        if (!t.active) continue;
+        const vp = t.veh.group.position;
+        if (Math.abs(vp.x - pos.x) > 20 || Math.abs(vp.z - pos.z) > 20) continue;
+        _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+        _to.set(pos.x - vp.x, 0, pos.z - vp.z);
+        const ahead = _to.dot(_dir);
+        const lateral = _to.x * _dir.z - _to.z * _dir.x;
+        const approaching = t.veh.speed >= 2.2 && ahead > 0 &&
+          Math.abs(lateral) < 2.7 && ahead / t.veh.speed < 2.1;
+        // Stopped/slow vehicle whose lane corridor the pedestrian blocks:
+        // clear to the curb so the queue can move again.
+        const blocking = t.veh.speed < 2.2 && ahead > -1 && ahead < 10 &&
+          Math.abs(lateral) < 1.9;
+        if (approaching || blocking) {
+          fleeing = true;
+          a.reactKind = 'flee'; a.reactTimer = Math.max(a.reactTimer, 1.0);
+          const side = lateral >= 0 ? 1 : -1;
+          a.avoid.set(_dir.z * side, 0, -_dir.x * side);
+          break;
+        }
+      }
+    }
+    if (!fleeing && distPlayer < 8.5 && playerSpeed < 3.2 && a.greetCooldown <= 0 && a.activity !== 'sleep') {
+      a.greetCooldown = 24 + a.rng() * 18;
+      a.memory.greetings++;
+      if (a.arrived || a.activity === 'leisure' || a.activity === 'shelter') {
+        a.reactKind = 'greet'; a.reactTimer = Math.max(a.reactTimer, 1.6);
+      }
+      a.faceYaw = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+    }
+    if (a.reactTimer > 0) a.reactTimer -= dt;
+    const reacting = a.reactTimer > 0 && (a.reactKind === 'talk' || a.reactKind === 'greet' || a.reactKind === 'startle');
+
+    // --- movement along the graph path ---
+    let anim = a.anim, moving = false, moveSpeed = 0;
+    const waypoint = a.path[a.pathIdx];
+    if (fleeing || (a.reactKind === 'startle' && a.reactTimer > 0.45)) {
+      moveSpeed = fleeing ? 3.3 : 1.9;
+      pos.addScaledVector(a.avoid, moveSpeed * dt);
+      a.faceYaw = Math.atan2(a.avoid.x, a.avoid.z);
+      moving = true; anim = 'walk';
+    } else if (!reacting && waypoint) {
+      _to.copy(waypoint).sub(pos); _to.y = 0;
+      const d = _to.length();
+      if (d < 1.15) {
+        a.pathIdx++;
+        if (a.pathIdx >= a.path.length) { a.arrived = true; a.timer = Math.max(a.timer, 2.5 + a.rng() * 5); }
+      } else {
+        a.arrived = false;
+        _to.normalize();
+        // Crossing check: wait at the curb for approaching traffic, hurry
+        // once already in the lane. Only near the player (perf + relevance).
+        let waitCrossing = false, hurry = false;
+        if (distPlayer < 110) {
+          const laneDist = this.distToTrafficCenter(pos.x, pos.z);
+          if (laneDist < 7.5) {
+            for (const t of this.traffic as TrafficInternal[]) {
+              if (!t.active || t.veh.speed < 2.5) continue;
+              const vp = t.veh.group.position;
+              const vd = Math.hypot(vp.x - pos.x, vp.z - pos.z);
+              if (vd > 24) continue;
+              _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+              _tmp.set(pos.x - vp.x, 0, pos.z - vp.z);
+              const ahead = _tmp.dot(_dir), lat = Math.abs(_tmp.x * _dir.z - _tmp.z * _dir.x);
+              if (ahead > 0 && lat < 3.6 && ahead / Math.max(1, t.veh.speed) < 2.3) {
+                if (laneDist > 3.1) waitCrossing = true; else hurry = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!waitCrossing) {
+          const commute = Math.hypot(a.target.x - pos.x, a.target.z - pos.z) > 26;
+          moveSpeed = a.speed
+            * (rain > 0 ? 1.18 : 1)              // hurry through rain
+            * (hurry ? 1.55 : 1)
+            * (commute && distPlayer > 190 ? 2.3 : commute && distPlayer > 95 ? 1.45 : 1); // far commutes still arrive
+          // Separation from other pedestrians + step aside for the player.
+          _tmp.copy(_to);
+          if (distPlayer < 75) for (const other of this.agents as AgentInternal[]) {
+            if (other === a) continue;
+            const op = other.char.group.position;
+            const dx = pos.x - op.x, dz = pos.z - op.z, od2 = dx * dx + dz * dz;
+            if (od2 > 0.0001 && od2 < 1.32) { const od = Math.sqrt(od2);
+              _tmp.addScaledVector(_tmp2.set(dx / od, 0, dz / od), (1.15 - od) * 0.9); }
+          }
+          if (distPlayer < 2.1 && playerSpeed > 0.6)
+            _tmp.addScaledVector(_tmp2.set(pos.x - playerPos.x, 0, pos.z - playerPos.z).normalize(), 1.1);
+          _tmp.normalize();
+          pos.addScaledVector(_tmp, Math.min(d, moveSpeed * dt));
+          a.faceYaw = Math.atan2(_tmp.x, _tmp.z);
+          moving = true; anim = 'walk';
+        } else {
+          anim = 'idle';
+          a.faceYaw = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+        }
+      }
+    }
+    if (!moving) {
+      if (a.activity === 'sleep') anim = 'sleep';
+      else if (reacting) anim = a.reactKind === 'talk' ? 'work' : 'idle';
+      else anim = a.anim;
+    }
+    a.curAnim = anim; a.curSpeed = moving ? moveSpeed : 0;
+    a.state = moving && Math.hypot(a.target.x - pos.x, a.target.z - pos.z) > 20 ? 'commute' : a.activity;
+    pos.y = groundHeight(pos.x, pos.z);
+    a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw, dt * (fleeing ? 9 : 4.5));
+
+    // Indoors at night: sleepers at home are hidden unless the player is at
+    // the door (then they stand there, talkable, instead of lying in street).
+    const atHome = Math.hypot(pos.x - a.anchors.home[0], pos.z - a.anchors.home[1]) < 3.5;
+    a.homeHidden = a.activity === 'sleep' && a.arrived && atHome && distPlayer > 7;
+    const visibleRange = quality < 0.75 ? (a.ambient ? 68 : 92) : a.ambient ? 62 + 44 * quality : 92 + 36 * quality;
+    const visible = distPlayer < visibleRange && !a.homeHidden;
+    a.char.group.visible = visible;
+    if (visible) {
+      const q = clamp(0.5 + 0.5 * quality, 0.62, 1.15);
+      // Low: LightNPC LODs step down earlier (10 meshes -> 5 far); the
+      // nearest foreground are GLB heroes, so clarity where it reads holds.
+      const nearD = (quality < 0.75 ? 12 : 19) * q, midD = (quality < 0.75 ? 30 : 46) * q;
+      const level = distPlayer < nearD - (a.char.lod === 0 ? 4 : 0) ? 0
+        : distPlayer < midD - (a.char.lod <= 1 ? 5 : 0) ? 1 : 2;
+      a.char.setLOD(level);
+      a.char.setTagVisible(distPlayer < (quality < 0.75 ? 24 : 34) * q);
+      // Animation throttling: near every frame, mid every 2nd, far every 3rd.
+      a.animAcc += dt;
+      const stride = distPlayer < 70 ? 1 : distPlayer < 130 ? 2 : 3;
+      if ((this.frame + a.framePhase) % stride === 0) {
+        a.char.update(Math.min(0.12, a.animAcc), anim, Math.max(0.8, moveSpeed || a.speed));
+        a.animAcc = 0;
+      }
+    }
+  }
+
+  private socialPass(playerPos: THREE.Vector3) {
+    // Pairs idling near each other turn to chat (market/plaza/shelter life).
+    const agents = this.agents as AgentInternal[];
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      if (!a.arrived || a.reactTimer > 0) continue;
+      if (a.activity !== 'leisure' && a.activity !== 'lunch' && a.activity !== 'shelter') continue;
+      const ap = a.char.group.position;
+      const pdx = ap.x - playerPos.x, pdz = ap.z - playerPos.z;
+      if (pdx * pdx + pdz * pdz > 6400) continue;
+      for (let j = i + 1; j < agents.length; j++) {
+        const b = agents[j];
+        if (!b.arrived || b.reactTimer > 0) continue;
+        const bp = b.char.group.position;
+        const dx = ap.x - bp.x, dz = ap.z - bp.z, d2 = dx * dx + dz * dz;
+        if (d2 < 1.1 && d2 > 0.0001) { // cluster separation: no stacked mannequins
+          const d = Math.sqrt(d2), push = (1.05 - d) * 0.16;
+          ap.x += dx / d * push; ap.z += dz / d * push;
+          bp.x -= dx / d * push; bp.z -= dz / d * push;
+          continue;
+        }
+        if (d2 > 1.44 && d2 < 11.56) {
+          a.faceYaw = Math.atan2(bp.x - ap.x, bp.z - ap.z);
+          b.faceYaw = Math.atan2(ap.x - bp.x, ap.z - bp.z);
+          a.anim = 'work'; b.anim = 'work'; // gesturing while chatting
+          break;
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- traffic
+  private placeVehicle(t: TrafficInternal) {
+    const pos = t.veh.group.position;
+    t.idx = routePoint(t.routeDef, t.s, pos, _dir);
+    // Lateral offset (curb side positive) for yielding / bike filtering.
+    pos.x += -_dir.z * t.lateral; pos.z += _dir.x * t.lateral;
+    pos.y = groundHeight(pos.x, pos.z);
+    t.veh.group.rotation.y = Math.atan2(_dir.x, _dir.z);
+  }
+  private manageDensity(playerPos: THREE.Vector3) {
+    const traffic = this.traffic as TrafficInternal[];
+    let active = traffic.filter(t => t.active).length;
+    if (active < this.trafficTarget) {
+      // Activate far from the player with same-route spacing: no pop-in.
+      const candidates = traffic.filter(t => !t.active)
+        .sort((x, y) => y.veh.group.position.distanceTo(playerPos) - x.veh.group.position.distanceTo(playerPos));
+      for (const t of candidates) {
+        if (active >= this.trafficTarget) break;
+        const spawnDist = t.veh.group.position.distanceTo(playerPos);
+        if (spawnDist < 55) continue;
+        const crowded = traffic.some(o => o.active && o.routeDef === t.routeDef &&
+          Math.min(Math.abs(o.s - t.s), t.routeDef.length - Math.abs(o.s - t.s)) < 16);
+        if (crowded) continue;
+        t.active = true; t.retiring = false;
+        t.veh.speed = t.speed * 0.7;
+        t.veh.group.visible = true;
+        active++;
+      }
+    } else if (active > this.trafficTarget) {
+      const alreadyRetiring = traffic.filter(t => t.active && t.retiring).length;
+      const excess = Math.max(0, active - this.trafficTarget - alreadyRetiring);
+      const farthest = traffic.filter(t => t.active && !t.retiring)
+        .sort((x, y) => y.veh.group.position.distanceTo(playerPos) - x.veh.group.position.distanceTo(playerPos));
+      farthest.slice(0, excess).forEach(t => {
+        if (t.veh.group.position.distanceTo(playerPos) > 80) {
+          t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
+        } else t.retiring = true; // drive off / despawn once far away
+      });
+    }
+  }
+
+  private updateTraffic(dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
+    const traffic = this.traffic as TrafficInternal[];
+    const rain = rainLevel(weather);
+    const night = time > 18.4 || time < 5.2;
+    headlightMat.emissiveIntensity = night || rain > 0 ? 1.7 : 0.12;
+    this.densityTimer -= dt;
+    if (this.densityTimer <= 0) {
+      this.densityTimer = 0.8;
+      this.trafficTarget = trafficTargetFor(time, weather, quality);
+      this.manageDensity(playerPos);
+    }
+    const congestion = clamp(1 - Math.max(0, this.trafficTarget - 16) * 0.012, 0.78, 1);
+    // Leader lookup per route by arc-length (wrap-around gap).
+    // Reused route lists (no per-frame Map/array GC): refill + sort in place.
+    for (const list of this.routeLists.values()) list.length = 0;
+    for (const t of traffic) {
+      if (!t.active) continue;
+      let list = this.routeLists.get(t.routeDef);
+      if (!list) { list = []; this.routeLists.set(t.routeDef, list); }
+      list.push(t);
+    }
+    for (const list of this.routeLists.values()) if (list.length > 1) list.sort((x, y) => x.s - y.s);
+
+    for (const t of traffic) {
+      if (!t.active) { t.veh.group.visible = false; continue; }
+      const pos = t.veh.group.position;
+      const size = VEHICLE_SIZE[t.veh.kind];
+      const isBike = t.veh.kind === 'motorbike' || t.veh.kind === 'scooter';
+      let desired = Math.min(t.speed, t.routeDef.limit)
+        * (rain >= 2 ? 0.55 : rain >= 1.5 ? 0.68 : rain > 0 ? 0.8 : 1)
+        * (night ? 0.9 : 1) * congestion;
+      let brakeReason = false;
+      let nearestAheadGap = Infinity;
+      let leaderGap = Infinity;
+      let pedBlock = false;
+      let priorityCreep = false;
+      t.lateralTarget = isBike ? 0.55 : 0;
+
+      // Curve ahead: slow for heading change within braking distance.
+      routePoint(t.routeDef, t.s + Math.max(8, t.veh.speed * 1.6), _tmp, _tmp2);
+      _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+      const curveDot = clamp(_dir.dot(_tmp2), -1, 1);
+      if (curveDot < 0.94) desired = Math.min(desired, t.routeDef.limit * (0.42 + 0.58 * Math.max(0, curveDot)));
+
+      // Car following (IDM-lite): desired gap grows with speed and rain.
+      const siblings = this.routeLists.get(t.routeDef) ?? EMPTY_ROUTE;
+      const myIdx = siblings.indexOf(t);
+      const leader = siblings.length > 1 ? siblings[(myIdx + 1) % siblings.length] : null;
+      if (leader && leader !== t) {
+        let gap = leader.s - t.s;
+        if (gap <= 0) gap += t.routeDef.length;
+        gap -= (size.length + VEHICLE_SIZE[leader.veh.kind].length) / 2;
+        leaderGap = gap;
+        const headway = rain > 0 ? 1.5 : 1.05;
+        const desiredGap = 2.2 + t.veh.speed * headway;
+        if (gap < desiredGap + 14) {
+          const followSpeed = Math.max(0, leader.veh.speed + (gap - desiredGap) * 0.55);
+          // Bikes filter past a stopped/slow queue when the centre is clear.
+          const oncomingClear = !traffic.some(o => o.active && o !== t &&
+            Math.hypot(o.veh.group.position.x - pos.x, o.veh.group.position.z - pos.z) < 10 &&
+            Math.sin(o.veh.group.rotation.y) * _dir.x + Math.cos(o.veh.group.rotation.y) * _dir.z < -0.5);
+          if (isBike && leader.veh.speed < 2.2 && gap > 2.5 && oncomingClear) {
+            t.lateralTarget = -1.45;
+            desired = Math.min(desired, leader.veh.speed + 3.6);
+          } else {
+            desired = Math.min(desired, followSpeed);
+            if (gap < desiredGap) brakeReason = true;
+          }
+        }
+      }
+
+      // Traffic lights: stop line 6m before the junction centre.
+      for (const light of LIGHTS) {
+        _to.set(light.x - pos.x, 0, light.z - pos.z);
+        const forward = _to.dot(_dir) - 6;
+        const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
+        if (forward < -1.5 || forward > 30 || lateral > 5.2) continue;
+        if (Math.abs(_dir.x) < 0.55) continue; // only EW approaches are signalised
+        const state = trafficLightState(light.group, this.simTime);
+        if (state === 'red' || (state === 'amber' && forward > (t.veh.speed * t.veh.speed) / (2 * size.brake) * 0.8 + 2)) {
+          desired = Math.min(desired, Math.sqrt(2 * size.brake * 0.72 * Math.max(0, forward)));
+          if (forward < 9) brakeReason = true;
+        }
+      }
+
+      // Player / pedestrian obstacle in the lane corridor.
+      // Inline obstacle scan (no per-vehicle array/object allocation).
+      // Crowd above the quality tier is hidden and not simulated (Low perf);
+      // it must not block traffic as an invisible pedestrian either.
+      const crowdTierMax = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
+      const scanObstacle = (ox: number, oz: number, r: number) => {
+        _to.set(ox - pos.x, 0, oz - pos.z);
+        const ahead = _to.dot(_dir) - size.length / 2 - r;
+        const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
+        if (ahead > -1 && ahead < 26 && lateral < size.width / 2 + Math.min(r, 0.55)) {
+          desired = Math.min(desired, Math.sqrt(2 * size.brake * 0.8 * Math.max(0, ahead - 1.2)));
+          if (ahead < 11) brakeReason = true;
+          if (ahead < 4) pedBlock = true;
+          if (isBike && ahead > 5) t.lateralTarget = lateral < 1 ? -1.2 : 1.1;
+        }
+      };
+      scanObstacle(playerPos.x, playerPos.z, this.playerInVehicle ? 2.4 : 1.1);
+      for (const a of this.agents as AgentInternal[]) {
+        if (a.crowdTier > crowdTierMax || a.homeHidden) continue;
+        const ap = a.char.group.position;
+        if (Math.abs(ap.x - pos.x) < 26 && Math.abs(ap.z - pos.z) < 26)
+          scanObstacle(ap.x, ap.z, 0.85);
+      }
+
+      // Other vehicles ahead in this lane, including overlapping corridors
+      // (main/oldtown share a street) and crossing traffic at junctions.
+      // Oncoming lanes sit ~4.6m away laterally, outside this corridor.
+      for (const o of traffic) {
+        if (!o.active || o === t) continue;
+        const op = o.veh.group.position;
+        if (Math.abs(op.x - pos.x) > 30 || Math.abs(op.z - pos.z) > 30) continue;
+        const oSize = VEHICLE_SIZE[o.veh.kind];
+        _to.set(op.x - pos.x, 0, op.z - pos.z);
+        const ahead = _to.dot(_dir) - (size.length + oSize.length) / 2;
+        const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
+        if (ahead > -0.5 && ahead < 28 && lateral < (size.width + oSize.width) / 2 + 0.4) {
+          nearestAheadGap = Math.min(nearestAheadGap, ahead);
+          // Deadlock arbitration: turnaround arcs cross through-lanes
+          // (main/oldtown, main/coast), so stopped vehicles can form a
+          // wait cycle no gap rule can break. After a long wait the
+          // lowest-priority-number vehicle in the cycle creeps through;
+          // everyone else keeps yielding to it. Exactly one vehicle in a
+          // cycle satisfies priority < its blocker, so this cannot turn
+          // into two vehicles forcing through at once.
+          const headingDot = Math.sin(o.veh.group.rotation.y) * _dir.x +
+            Math.cos(o.veh.group.rotation.y) * _dir.z;
+          if (headingDot < 0.55 && o.veh.speed < 0.35 && t.wait > 6 &&
+            t.priority < o.priority) priorityCreep = true;
+          const gapSpeed = Math.max(0, o.veh.speed + (ahead - (2 + t.veh.speed)) * 0.5);
+          desired = Math.min(desired, Math.max(gapSpeed,
+            Math.min(o.veh.speed + 1, Math.sqrt(2 * size.brake * 0.85 * Math.max(0, ahead - 1.4)))));
+          if (ahead < 10) brakeReason = true;
+        }
+      }
+
+      // Junction yielding to crossing traffic (deterministic priority,
+      // with creep timeout so two polite drivers never deadlock).
+      for (const o of traffic) {
+        if (!o.active || o === t) continue;
+        const op = o.veh.group.position;
+        const d = Math.hypot(op.x - pos.x, op.z - pos.z);
+        if (d > 11 || d < 0.01) continue;
+        _tmp.set(Math.sin(o.veh.group.rotation.y), 0, Math.cos(o.veh.group.rotation.y));
+        const headingDot = _dir.dot(_tmp);
+        if (headingDot > 0.55 || headingDot < -0.82) continue; // same dir / oncoming lane
+        _to.set(op.x - pos.x, 0, op.z - pos.z);
+        const ahead = _to.dot(_dir);
+        if (ahead > 0.5 && ahead < 9 && o.veh.speed > 0.9) {
+          desired = Math.min(desired, Math.max(0, (ahead - 4.2) * 0.8));
+          if (ahead < 6.5) brakeReason = true;
+        } else if (ahead > 0.5 && ahead < 6 && o.veh.speed <= 0.9 && o.priority < t.priority) {
+          desired = Math.min(desired, 1.6); // creep past stopped crossing traffic, no deadlock
+        }
+      }
+
+      // Horn reactions + stuck recovery (creep/nudge, never teleport).
+      if (t.hornTimer > 0) {
+        t.hornTimer -= dt;
+        if (t.hornYield > 0) { t.lateralTarget = isBike ? 1.15 : 0.85; desired = Math.max(desired, Math.min(t.speed, t.veh.speed + 1.6)); }
+        else desired = Math.min(desired, t.veh.speed * 0.72);
+      }
+      if (t.veh.speed < 0.35 && ((desired > 2.2 && !brakeReason) || (t.wait > 9 && nearestAheadGap > 4.5))) {
+        t.stuckTimer += dt;
+        if (t.stuckTimer > 4) { t.creepTimer = 1.8; t.stuckTimer = 0; t.lateralTarget = isBike ? -1.1 : 0.7; }
+      } else t.stuckTimer = 0;
+      // Priority creep out of a wait cycle (see corridor loop). Latched:
+      // t.wait resets as soon as the creep reaches 0.3 m/s, so an unlatched
+      // creep inches 0.5 m every 6 s and never clears the junction.
+      if (priorityCreep) t.creepTimer = Math.max(t.creepTimer, 2.2);
+      // Never creep into a pedestrian/player or the same-route leader's tail.
+      if (t.creepTimer > 0) {
+        t.creepTimer -= dt;
+        if (!pedBlock && leaderGap > 2.5) desired = Math.max(desired, 1.15);
+      }
+
+      // Longitudinal control with accel/brake limits (gentler in rain).
+      t.desired = desired;
+      const dv = desired - t.veh.speed;
+      const rate = dv > 0 ? size.accel * (rain > 0 ? 0.72 : 1) : size.brake * (rain > 0 ? 0.85 : 1);
+      t.veh.speed += clamp(dv, -rate * dt, rate * dt);
+      if (t.veh.speed < 0.02 && desired < 0.05) t.veh.speed = 0;
+      t.braking = brakeReason || dv < -1.4;
+      t.wait = t.veh.speed < 0.3 ? t.wait + dt : 0;
+      t.s = (t.s + t.veh.speed * dt) % t.routeDef.length;
+      t.lateral += clamp(t.lateralTarget - t.lateral, -dt * 1.5, dt * 1.5);
+
+      const prevYaw = t.veh.group.rotation.y;
+      this.placeVehicle(t);
+      let dy = t.veh.group.rotation.y - prevYaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      t.veh.group.rotation.y = prevYaw + clamp(dy, -dt * 1.15, dt * 1.15);
+      t.veh.steer = clamp(dy * 2.2 + (t.lateralTarget - t.lateral) * 0.35, -1, 1);
+
+      if (t.retiring && pos.distanceTo(playerPos) > 85) {
+        t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
+        continue;
+      }
+      const dist = pos.distanceTo(playerPos);
+      const visible = dist < (quality < 0.75 ? 76 : quality < 0.95 ? 150 : 210); // preset draw budget; sim continues off-screen
+      t.veh.group.visible = visible;
+      if (visible) {
+        const q = clamp(0.55 + 0.45 * quality, 0.65, 1.15);
+        t.veh.setLOD(dist < 34 * q - (t.veh.lod === 0 ? 5 : 0) ? 0 : 1);
+        t.visualAcc += dt;
+        if (dist < 150 || this.frame % 2 === 0) {
+          t.veh.updateVisual(Math.min(0.1, t.visualAcc), t.braking, night || rain > 0);
+          t.visualAcc = 0;
+        }
+      }
+    }
+  }
+
+  update(dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality = 1, context?: NPCContext) {
+    const step = clamp(dt, 0, 0.1);
+    this.simTime += step;
+    this.frame++;
+    this.pathBudget = 4; // pathfinding spread over frames, no decision spike
+    if (context?.progress) this.progress = context.progress;
+    // Player velocity: explicit context wins, otherwise inferred from motion
+    // (teleports ignored). Fast motion implies a vehicle for NPC reactions.
+    if (context?.playerVelocity) {
+      this.playerVel.copy(context.playerVelocity);
+    } else if (step > 0) {
+      _to.copy(playerPos).sub(this.lastPlayerPos); _to.y = 0;
+      if (_to.length() < 30) {
+        _to.multiplyScalar(1 / step);
+        this.playerVel.lerp(_to, 1 - Math.exp(-step * 7));
+      } else this.playerVel.set(0, 0, 0);
+    }
+    this.playerInVehicle = context?.playerInVehicle ?? this.playerVel.length() > 7.5;
+    this.lastPlayerPos.copy(playerPos);
+    if (context?.hornAt !== undefined && context.hornAt !== this.lastHornAt) {
+      this.lastHornAt = context.hornAt;
+      this.notifyHorn(context.hornPos ?? playerPos);
+    }
+    // Time/weather jumps re-decide schedules immediately (staggered by budget).
+    if (this.lastTime >= 0 && (Math.abs(time - this.lastTime) > 0.3 || weather !== this.lastWeather)) {
+      for (const a of this.agents as AgentInternal[]) a.decisionTimer = Math.min(a.decisionTimer, a.framePhase * 0.12);
+    }
+    this.lastTime = time; this.lastWeather = weather;
+
+    const crowdTierMax = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.crowdTier > crowdTierMax) { a.char.group.visible = false; continue; }
+      const pos = a.char.group.position;
+      const dist = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
+      // Far agents simulate in accumulated chunks; near agents every frame.
+      a.simAcc += step;
+      const stride = dist < 120 ? 0 : dist < 220 ? 0.14 : 0.34;
+      if (a.simAcc >= stride) {
+        this.updateAgent(a, Math.min(0.5, a.simAcc), time, weather, playerPos, quality);
+        a.simAcc = 0;
+      }
+    }
+    if (this.frame % 10 === 0) this.socialPass(playerPos); // cheap now: squared dist + early-outs
+    this.updateHeroPool(step, playerPos, quality);
+    this.updateTraffic(step, time, weather, playerPos, quality);
+  }
+
+  private heroAppearance(a: AgentInternal): Appearance {
+    const lk = a.char.look, h = hashSeed(this.seed, a.def.id, 'hero');
+    return {
+      skin: a.char.skinTone, hair: lk.hairColor,
+      hairStyle: lk.female ? (lk.hair === 'bun' ? 4 : 2) : (lk.hair === 'buzz' ? 3 : lk.hair === 'sidepart' ? 1 : 0),
+      face: h % 3, shirt: a.char.shirtTone, pants: lk.pants,
+      shoes: lk.shoes ?? '#e8e4da',
+      hat: lk.hat === 'cap' ? 1 : lk.hat === 'conical' ? 2 : 0,
+      glasses: lk.glasses ? 1 : 0,
+      backpack: lk.backpack ? 1 + (h % 3) : 0,
+      accessory: h % 4 === 0 ? 1 : 0,
+    };
+  }
+  private heroAnim(a: AgentInternal): string {
+    if (a.curAnim === 'walk') return 'walk';
+    if (a.curAnim === 'sit') return 'sit';
+    if (a.curAnim === 'sleep') return 'idle';
+    if (a.curAnim === 'exercise') return hashSeed(a.def.id, 'ex') % 3 === 0 ? 'dance' : 'idle';
+    // Behaviour variety in still poses, rotating slowly per agent so the
+    // foreground never reads as a row of identical idle mannequins.
+    const bucket = Math.floor(this.simTime / 13) + hashSeed(a.def.id, 'pose') % 7;
+    const pick = (arr: string[]) => arr[bucket % arr.length];
+    if (a.reactTimer > 0) return pick(['wave', 'phone', 'idle']);
+    if (a.curAnim === 'work') return pick(['idle', 'phone', 'idle', 'crouch', 'idle']);
+    return pick(['idle', 'wave', 'phone', 'idle', 'photo', 'idle']);
+  }
+  private updateHeroPool(dt: number, playerPos: THREE.Vector3, quality: number) {
+    if (typeof document === 'undefined') return; // headless sim/tests: LightNPC only
+    this.heroCap = quality >= 0.95 ? 7 : quality >= 0.75 ? 5 : 3; // Low: nearest 3 GLB heroes crisp, rest near-LOD
+    // Stagger creation (procedural fallback build) 3 per frame.
+    let made = 0;
+    while (this.heroPool.length < 12 && made < 3) {
+      const female = this.heroPool.length % 2 === 1;
+      const char = new Character({
+        skin: '#c98d64', hair: '#241a16', hairStyle: female ? 2 : 0, face: 0,
+        shirt: '#7a8a99', pants: '#33404d', shoes: '#e8e4da',
+        hat: 0, glasses: 0, backpack: 0, accessory: 0,
+      }, '', { lod: true }); // ~30k tri LOD GLB, same rig/mocap as hero
+      char.nameTag.visible = false;
+      char.group.visible = false;
+      this.group.add(char.group);
+      this.heroPool.push({ char, female, agent: null });
+      made++;
+    }
+    const agents = this.agents as AgentInternal[];
+    // Release far/hidden assignments (hysteresis 17 -> 21 m).
+    for (const slot of this.heroPool) {
+      const a = slot.agent; if (!a) continue;
+      const pos = a.char.group.position;
+      const d = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
+      if (d > 16 || a.homeHidden || !a.char.group.visible) {
+        a.heroSlot = -1; a.char.setHeroHidden(false);
+        slot.agent = null; slot.char.group.visible = false;
+      }
+    }
+    // Quality drop: release farthest slots above the new cap immediately,
+    // otherwise Low inherits High's hero count (draw/tri budget blown).
+    const assigned = this.heroPool.filter(s2 => s2.agent)
+      .sort((a2, b2) => Math.hypot(b2.agent!.char.group.position.x - playerPos.x,
+        b2.agent!.char.group.position.z - playerPos.z) -
+        Math.hypot(a2.agent!.char.group.position.x - playerPos.x,
+        a2.agent!.char.group.position.z - playerPos.z));
+    for (const slot of assigned.slice(this.heroCap)) {
+      slot.agent!.heroSlot = -1; slot.agent!.char.setHeroHidden(false);
+      slot.agent = null; slot.char.group.visible = false;
+    }
+    // Assign nearest unassigned visible agents to free gender-matched slots.
+    const active = this.heroPool.filter(s2 => s2.agent).length;
+    if (active < this.heroCap) {
+      const cand = agents
+        .filter(a => a.heroSlot < 0 && a.char.group.visible && !a.homeHidden)
+        .map(a => ({ a, d: Math.hypot(a.char.group.position.x - playerPos.x, a.char.group.position.z - playerPos.z) - (a.important ? 6 : 0) }))
+        .filter(c => c.d < 13)
+        .sort((x, y) => x.d - y.d);
+      let n = active;
+      for (const c of cand) {
+        if (n >= this.heroCap) break;
+        const female = !!c.a.char.look.female;
+        const slot = this.heroPool.find(s2 => !s2.agent && s2.female === female);
+        if (!slot) continue;
+        slot.agent = c.a;
+        c.a.heroSlot = this.heroPool.indexOf(slot);
+        c.a.char.setHeroHidden(true);
+        slot.char.setAppearance(this.heroAppearance(c.a));
+        slot.char.nameTag.visible = false;
+        slot.char.group.visible = true;
+        n++;
+      }
+    }
+    // Sync + animate assigned slots every frame (mocap blend/foot rate
+    // handled inside Character; speed drives walk clip rate = foot lock).
+    for (const slot of this.heroPool) {
+      const a = slot.agent; if (!a) continue;
+      const src = a.char.group;
+      slot.char.group.position.copy(src.position);
+      slot.char.group.rotation.y = src.rotation.y;
+      const lk = a.char.look;
+      slot.char.group.scale.set(clamp(lk.build, 0.92, 1.08), lk.height, clamp(lk.build, 0.92, 1.08));
+      slot.char.update(dt, this.heroAnim(a), Math.max(0.8, a.curSpeed || a.speed));
+    }
+  }
+  nearest(pos: THREE.Vector3, max = 4) {
+    let best: AgentInternal | null = null, bd = max;
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.homeHidden) continue;
+      const d = a.char.group.position.distanceTo(pos);
+      if (d < bd) { bd = d; best = a; }
+    }
+    if (best) {
+      best.faceYaw = Math.atan2(pos.x - best.char.group.position.x, pos.z - best.char.group.position.z);
+      if (!best.pendingLine || best.pendingScore !== progressScore(this.progress))
+        this.refreshPendingLine(best, this.lastTime >= 0 ? this.lastTime : 12, this.lastWeather);
+    }
+    return best;
+  }
+
+  stats() {
+    const agents = this.agents as AgentInternal[];
+    const traffic = this.traffic as TrafficInternal[];
+    return {
+      npcTotal: agents.length,
+      npcNamed: agents.filter(a => !a.ambient).length,
+      npcAmbient: agents.filter(a => a.ambient).length,
+      npcCrowd: agents.filter(a => a.crowdTier >= 0).length,
+      npcCrowdVisible: agents.filter(a => a.crowdTier >= 0 && a.char.group.visible).length,
+      npcVisible: agents.filter(a => a.char.group.visible).length,
+      npcHero: this.heroPool.filter(s2 => s2.agent).length,
+      npcHeroReady: this.heroPool.filter(s2 => s2.agent && s2.char.assetReady).length,
+      npcSheltering: agents.filter(a => a.activity === 'shelter').length,
+      npcSleeping: agents.filter(a => a.activity === 'sleep').length,
+      trafficPool: traffic.length,
+      trafficActive: traffic.filter(t => t.active).length,
+      trafficVisible: traffic.filter(t => t.active && t.veh.group.visible).length,
+      trafficTarget: this.trafficTarget,
+      trafficQueued: traffic.filter(t => t.active && t.veh.speed < 0.4).length,
+      graphNodes: GRAPH.length,
+      lightStates: LIGHTS.map(l => trafficLightState(l.group, this.simTime)),
+    };
+  }
+}
