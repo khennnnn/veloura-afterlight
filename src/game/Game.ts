@@ -352,7 +352,10 @@ export class Game {
    if(this.composer){this.composer.setPixelRatio(pr);this.composer.setSize(w,h);}}
   this.env.sun.castShadow=q.shadow>0;
   if(q.shadow>0)this.env.setShadow(q.shadow,q.shadowDist);
-  this.env.scene.environment=q.reflection?(this.env.hdriTex||this.envTex):null;
+  // Low presets disable the HDRI reflection upgrade, not image-based fill
+  // itself: dropping scene.environment entirely made Low read like night at
+  // sunset. The cheap canvas env keeps exposure parity across presets.
+  this.env.scene.environment=q.reflection?(this.env.hdriTex||this.envTex):this.envTex;
   const wantKey=q.post?`post:${q.aa&&!(q.msaa>0)?'smaa':'noaa'}:${q.ao?'ao':'noao'}:msaa${q.msaa||0}`:'';
   if(!q.post){if(this.composer)this.disposeComposer();}
   else if(this.composer&&this.composerKey!==wantKey){this.disposeComposer();this.loadComposer(wantKey);}
