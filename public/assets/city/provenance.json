@@ -1,0 +1,387 @@
+{
+ "generated": "2026-12-18",
+ "license": "CC0 1.0 Universal",
+ "assets": [
+  {
+   "kind": "pavement",
+   "source": "ambientCG",
+   "assetId": "PavingStones138",
+   "title": "Paving Stones 138",
+   "page": "https://ambientcg.com/a/PavingStones138",
+   "api": "https://ambientcg.com/api/v3/assets?id=PavingStones138&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=PavingStones138_1K-JPG.zip",
+   "sourceZipBytes": 4905149,
+   "sourceZipSha256": "5e2aee8fde52a9f2799ff2f5036522d2d25673d235e1c42f86144bc5a8d83fdd",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0.55; desaturate 0.38; brightness 1.03; contrast 0.97; rgbMul (1, 1, 1); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "pavement_diffuse.webp": {
+     "bytes": 134256,
+     "sha256": "1905248721efc9548d0d1c3bf13d6191eb2e3c2200993abc92b3d04859f7d055",
+     "size": [
+      512,
+      1024
+     ]
+    },
+    "pavement_normal.webp": {
+     "bytes": 20606,
+     "sha256": "0664e97766ce7c1e64970f50effabaedd52244194bc20f794b2f8d9b22274fd7",
+     "size": [
+      256,
+      512
+     ]
+    },
+    "pavement_roughness.webp": {
+     "bytes": 8742,
+     "sha256": "3ded6f418e59b7073032fec226ab0123bfdde0ff7e85f850bb4fff2566939cbb",
+     "size": [
+      256,
+      512
+     ]
+    }
+   }
+  },
+  {
+   "kind": "road",
+   "source": "ambientCG",
+   "assetId": "Asphalt031",
+   "title": "Asphalt 031",
+   "page": "https://ambientcg.com/a/Asphalt031",
+   "api": "https://ambientcg.com/api/v3/assets?id=Asphalt031&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Asphalt031_1K-JPG.zip",
+   "sourceZipBytes": 8699189,
+   "sourceZipSha256": "f98114b8fb083fc65925c3b4568b131e37c9a23357d432a16e59676dbc69f964",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0.35; desaturate 0; brightness 0.84; contrast 1.06; rgbMul (0.98, 1, 1.03); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "road_diffuse.webp": {
+     "bytes": 305874,
+     "sha256": "96095de89b5100117c09e69f2c2a12ee46e6f625297785ab5abc42f62a613d28",
+     "size": [
+      1024,
+      1024
+     ]
+    },
+    "road_normal.webp": {
+     "bytes": 55420,
+     "sha256": "55450fba77a80bee5b2cb0546555b832bbc98c2555508131f991fef52a66f02e",
+     "size": [
+      512,
+      512
+     ]
+    },
+    "road_roughness.webp": {
+     "bytes": 74172,
+     "sha256": "b4648eb0581108c8d0b4fec71032c931774b114aa475d32da9ab9863c00f2e41",
+     "size": [
+      512,
+      512
+     ]
+    }
+   }
+  },
+  {
+   "kind": "concrete",
+   "source": "ambientCG",
+   "assetId": "Concrete034",
+   "title": "Concrete 034",
+   "page": "https://ambientcg.com/a/Concrete034",
+   "api": "https://ambientcg.com/api/v3/assets?id=Concrete034&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Concrete034_1K-JPG.zip",
+   "sourceZipBytes": 3657575,
+   "sourceZipSha256": "5839d284d94ffb8d2a56df742ec522b13dd311c52dbd42b8fd33f0409ceedb81",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0; desaturate 0; brightness 0.93; contrast 1.0; rgbMul (1.02, 1, 0.97); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "concrete_diffuse.webp": {
+     "bytes": 24326,
+     "sha256": "40e008d56f3663a4a0c0431ba4836ddbd39a3623cefbea5f6bc00377a2174b01",
+     "size": [
+      1024,
+      512
+     ]
+    },
+    "concrete_normal.webp": {
+     "bytes": 16632,
+     "sha256": "0fbf943cdd6f3985d73da11885ed99e18696e0837cdc05cec45e12c47b32a62b",
+     "size": [
+      512,
+      256
+     ]
+    },
+    "concrete_roughness.webp": {
+     "bytes": 7050,
+     "sha256": "e671c9f2f51de043498492d6519ace3daf0fd7515b55a2a724300058389b7ed1",
+     "size": [
+      512,
+      256
+     ]
+    }
+   }
+  },
+  {
+   "kind": "brick",
+   "source": "ambientCG",
+   "assetId": "Bricks105",
+   "title": "Bricks 105",
+   "page": "https://ambientcg.com/a/Bricks105",
+   "api": "https://ambientcg.com/api/v3/assets?id=Bricks105&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Bricks105_1K-JPG.zip",
+   "sourceZipBytes": 4840980,
+   "sourceZipSha256": "d81326d3193b279c226d24eb0dd311fa0126ff208f9e7248adfb9f8dc94be0db",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0.5; desaturate 0.3; brightness 0.99; contrast 1.0; rgbMul (1, 1, 1); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "brick_diffuse.webp": {
+     "bytes": 61050,
+     "sha256": "ee23105ea3d44befc551c3ed0a126785f65c1f0599930829ed9b98e54bf783c6",
+     "size": [
+      1024,
+      512
+     ]
+    },
+    "brick_normal.webp": {
+     "bytes": 16942,
+     "sha256": "b24a00d30ab14049911b242290ce53fb77bf03dfb6a0cefc5a87d14b8baba72f",
+     "size": [
+      512,
+      256
+     ]
+    },
+    "brick_roughness.webp": {
+     "bytes": 16018,
+     "sha256": "c0987079f86a132acade44c37af0ab0116a29ea2197c70d34a064df65cb1a5f9",
+     "size": [
+      512,
+      256
+     ]
+    }
+   }
+  },
+  {
+   "kind": "wood",
+   "source": "ambientCG",
+   "assetId": "Planks040",
+   "title": "Planks 040",
+   "page": "https://ambientcg.com/a/Planks040",
+   "api": "https://ambientcg.com/api/v3/assets?id=Planks040&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Planks040_1K-JPG.zip",
+   "sourceZipBytes": 7825896,
+   "sourceZipSha256": "14a48963e6252bb7939986f92e82c95da5e03c1e6c7001951ca04252709dc687",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0.45; desaturate 0.32; brightness 0.9; contrast 1.02; rgbMul (1.03, 0.99, 0.94); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "wood_diffuse.webp": {
+     "bytes": 131674,
+     "sha256": "e2106ffbfaa0db93f1192fb553e2c4c1374912ebc6ad979c49b827de419106d8",
+     "size": [
+      1024,
+      1024
+     ]
+    },
+    "wood_normal.webp": {
+     "bytes": 25574,
+     "sha256": "6300c32d2961b08c098b25f63d9cc7e62a4c734323e3fb5d0afffeca9a3338a9",
+     "size": [
+      512,
+      512
+     ]
+    },
+    "wood_roughness.webp": {
+     "bytes": 11626,
+     "sha256": "193715fa1ec2658c94c43ff9c72d7bf4f249da732f523c99a0330a479ad08c5e",
+     "size": [
+      512,
+      512
+     ]
+    }
+   }
+  },
+  {
+   "kind": "sand",
+   "source": "ambientCG",
+   "assetId": "Ground093C",
+   "title": "Ground 093 C",
+   "page": "https://ambientcg.com/a/Ground093C",
+   "api": "https://ambientcg.com/api/v3/assets?id=Ground093C&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Ground093C_1K-JPG.zip",
+   "sourceZipBytes": 5088593,
+   "sourceZipSha256": "5f1a1ec87a6d51e7a0391928a6ee9bb862b7e41524c36e0964eaa15c83630dd2",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0.3; desaturate 0.16; brightness 0.97; contrast 0.98; rgbMul (1, 1, 1); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "sand_diffuse.webp": {
+     "bytes": 11416,
+     "sha256": "7b81cb4dba26e8329407792deeccc2e073253c1c97dcc3ec96226d6bb5e5aa87",
+     "size": [
+      1024,
+      1024
+     ]
+    },
+    "sand_normal.webp": {
+     "bytes": 16972,
+     "sha256": "403db33274c8ab28c80044788e92ea8776a12f4c40279e672720c2f1e73afe7a",
+     "size": [
+      512,
+      512
+     ]
+    },
+    "sand_roughness.webp": {
+     "bytes": 12226,
+     "sha256": "80efdebc75023e08c1f358b4737d80950784943d16c8d8f11aa037d3ef57040c",
+     "size": [
+      512,
+      512
+     ]
+    }
+   }
+  },
+  {
+   "kind": "rock",
+   "source": "ambientCG",
+   "assetId": "Rock051",
+   "title": "Rock 051",
+   "page": "https://ambientcg.com/a/Rock051",
+   "api": "https://ambientcg.com/api/v3/assets?id=Rock051&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Rock051_1K-JPG.zip",
+   "sourceZipBytes": 8993166,
+   "sourceZipSha256": "036c5c18beb3c63cca9411c898d3a42a6a0dd923b5672ee35b021cd81b888aa9",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0.5; desaturate 0.48; brightness 1.06; contrast 1.0; rgbMul (1, 1, 1); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "rock_diffuse.webp": {
+     "bytes": 263954,
+     "sha256": "b49732881b5f58d80ccebe83fe9b7d7512a1ae4a75033602a35f0d52dd6254ac",
+     "size": [
+      1024,
+      1024
+     ]
+    },
+    "rock_normal.webp": {
+     "bytes": 80626,
+     "sha256": "d76b28cb0782cc299b1bcda67d6f3dc8864892991b9d7209acd7ab074fbebad6",
+     "size": [
+      512,
+      512
+     ]
+    },
+    "rock_roughness.webp": {
+     "bytes": 28698,
+     "sha256": "02e70e1a0dc5f363236aa0d0387470d7649045de9e5c07ba1d5fc155a452824e",
+     "size": [
+      512,
+      512
+     ]
+    }
+   }
+  },
+  {
+   "kind": "grass",
+   "source": "ambientCG",
+   "assetId": "Grass004",
+   "title": "Grass 004",
+   "page": "https://ambientcg.com/a/Grass004",
+   "api": "https://ambientcg.com/api/v3/assets?id=Grass004&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Grass004_1K-JPG.zip",
+   "sourceZipBytes": 11003149,
+   "sourceZipSha256": "4b63495f459db8481f4d5144e4e9069345c81cf898cc71f2216f5dd3bb344469",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "diffuse only (normal/roughness dropped: scalar roughness, saves 180KB); AO baked; desat/darken; WebP q82",
+   "files": {
+    "grass_diffuse.webp": {
+     "bytes": 233486,
+     "sha256": "838ccaf716c603254400629196675588d026cd0cae70d2af0e65b4b31d1ae40d",
+     "size": [
+      1024,
+      1024
+     ]
+    }
+   }
+  },
+  {
+   "kind": "plaster",
+   "source": "ambientCG",
+   "assetId": "Plaster001",
+   "title": "Plaster 001",
+   "page": "https://ambientcg.com/a/Plaster001",
+   "api": "https://ambientcg.com/api/v3/assets?id=Plaster001&include=title,tags,downloads,maps",
+   "download": "https://ambientcg.com/get?file=Plaster001_1K-JPG.zip",
+   "sourceZipBytes": 7414156,
+   "sourceZipSha256": "944b4831016e42ace4a89422e4e7190912ca2f7fed6f561354c48ec7bb54d3a4",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://docs.ambientcg.com/license/",
+   "credit": "Created using from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License.",
+   "processing": "1K JPG Color/NormalGL/Roughness; AO baked 0; desaturate 0.1; brightness 0.95; contrast 1.0; rgbMul (1.01, 1, 0.98); diffuse WebP q82 full res, normal/roughness half res WebP q85/q80",
+   "files": {
+    "plaster_diffuse.webp": {
+     "bytes": 55156,
+     "sha256": "03d1f0465e8c8c8cf5b72e19d4a8b82e3e3c31f02d256f4ccc5ec8f1187081f7",
+     "size": [
+      1024,
+      1024
+     ]
+    },
+    "plaster_normal.webp": {
+     "bytes": 55020,
+     "sha256": "0d27283d207c86f3e87541c5006f6f02ad6db52f22d17e80203f982e8f742888",
+     "size": [
+      512,
+      512
+     ]
+    },
+    "plaster_roughness.webp": {
+     "bytes": 6262,
+     "sha256": "187d284992ccaa481417081323edaebf68cb6e274209d724f5531b75c4f9184e",
+     "size": [
+      512,
+      512
+     ]
+    }
+   }
+  },
+  {
+   "kind": "sky-hdri",
+   "source": "Poly Haven",
+   "assetId": "qwantani_sunset_puresky",
+   "title": "Qwantani Sunset (Pure Sky)",
+   "authors": {
+    "Greg Zaal": "Photography",
+    "Jarod Guest": "Processing"
+   },
+   "page": "https://polyhaven.com/a/qwantani_sunset_puresky",
+   "api": "https://api.polyhaven.com/files/qwantani_sunset_puresky",
+   "download": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/qwantani_sunset_puresky_1k.hdr",
+   "license": "CC0 1.0 Universal",
+   "licenseUrl": "https://polyhaven.com/license",
+   "credit": "Poly Haven (CC0); API used with User-Agent VelouraAfterlight/0.1. Credit not required for downloaded CC0 assets; recorded here voluntarily.",
+   "apiMd5": "fe79b1b213166a70871eaddf7fce8c4e",
+   "processing": "none (1K HDR as published, used only as image-based lighting, not as sky background)",
+   "files": {
+    "sky_sunset_1k.hdr": {
+     "bytes": 1061624,
+     "sha256": "e90f2130848de0364b76d2b3da7a72ce31bbb95d66bd86d5b4f85f0626421b8d",
+     "size": [
+      1024,
+      512
+     ]
+    }
+   }
+  }
+ ]
+}
