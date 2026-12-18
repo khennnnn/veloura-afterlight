@@ -2,7 +2,7 @@
 
 `minh.glb` (male), `vy.glb` (female) and their `-lod.glb` variants are
 original hero characters for VELOURA: AFTERLIGHT, rebuilt locally on
-2026-12-18, iteration 5 hairline/ankle/shoe pass 2026-12-19 with the hero pipeline in `tools/character/` (see its
+2026-12-18, iteration 7 cross-ribbon lock hair pass 2026-12-19 with the hero pipeline in `tools/character/` (see its
 README for the full process and the Blender Studio Human Base Meshes
 CC0 evaluation — inspected as a sculpt base, not shipped, because it
 has no rig/clothes/hair/textures).
@@ -21,11 +21,11 @@ Sculpt bake + hair authoring: Blender 4.5.0 headless
 (`tools/character/blender_hero.py`) — symmetric cheek/jaw/chin/lip/
 nose/forehead displacement fields applied to the basis mesh and every
 shape key; the stock MakeHuman hair shell is deleted and replaced
-with original layered alpha-strand hair cards authored on guide
-curves over a fitted scalp ellipsoid (sleek pulled-back ponytail
-for Vy (iteration 4, 2026-12-19; tail weighted Head/Neck/Spine2,
-hidden for the bun style), short fade + textured sweep for Minh) using an original procedural strand
-alpha texture generated in-script — no third-party hair asset.
+with original volumetric cross-ribbon hair locks authored on guide
+curves over a fitted scalp ellipsoid (sleek side-part ponytail
+for Vy (tail weighted Head/Neck/Spine2,
+hidden for the bun style), layered fringe + textured sweep for Minh) using an original procedural strand-bundle
+atlas generated in-script — no third-party hair asset.
 Garment/proportion shaping (slimmed trousers/jeans, blouse over
 waistband) and shoe slimming included. Rig, weights, clips and body
 UVs unchanged.
@@ -35,7 +35,8 @@ phone prop primitives removed; materials renamed to the runtime
 contract (Shirt/Pants/Blouse/Shoes, accent hardware keeps its own
 material); garment/shoe textures neutralised to light grayscale
 shading so appearance colours tint them; hair strand contrast lifted with dark
-base-colour factor restored, alpha cutoff 0.22; morph targets trimmed to the 20 facial shapes on
+base-colour factor restored, alpha cutoff 0.28, LOD hair locks
+decimated by whole lock group; morph targets trimmed to the 20 facial shapes on
 body primitives (visemes dropped) with resting weights blink 0.05 /
 smile 0.10 / press 0.05; animation resample, dedup/prune/sparse,
  textures WebP ≤1024 (LOD ≤512, simplify ratio 0.42, teeth/tongue/
@@ -49,10 +50,10 @@ dance_groove, take_picture, ladder_up, cheer, look_around,
 talk_gestures.
 
 SHA-256 of shipped files:
-- minh.glb `5e47aa9f3dad0a46c4f869c8550691f0c8888402f6793171202014f93e676aa2`
-- minh-lod.glb `962b1d41818683654be8cf368f0de47862e9c940ebc151aeffa3cee6cf5836cf`
-- vy.glb `3246aac8886451702ab0ad0cfdf360cea312f6f9cdaaa0a859424a94d9d67440`
-- vy-lod.glb `d759ecd74f66a0ce57448ce02cbcf0813928dd4478cb68c37f67affde1c87ea2`
+- minh.glb `22e93248c8ebde353cdf105d032b40ed329b8a7933ab651ceeadd1c095b74623`
+- minh-lod.glb `85ce655592477ccf2beab57c594d21d82f86ac15845e4c0227fe7c2939c95619`
+- vy.glb `6ad1f86cea9f31f2fa9b35c205f68f9278c577190f666a411f140bbac92677ea`
+- vy-lod.glb `fc632c3e5c1ef9c26a70d5d8eb5c527e16f082e6589aaa46334c0eb8bbe49e00`
 
 ## Licences
 
