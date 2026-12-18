@@ -1,0 +1,1193 @@
+import './style.css';
+import { Game } from './game/Game';
+import { VEHICLES, type VehicleKind } from './entities/vehicle';
+import { JOBS, MINIGAMES, HOMES, FURNITURE } from './game/content';
+import { CLOTHING, BANKS, HOSPITALS, CLOTHING_SHOP, treatmentCost, launderQuote } from './game/life';
+import { DISTRICTS } from './world/city';
+import { NPCS } from './world/npc';
+import type { Appearance } from '../shared/protocol';
+import { exposureForTime, effectivePixelRatio } from './core/systems';
+
+const app=document.getElementById('app')!;const game=new Game(app);(window as any).veloura=game;
+const el=(html:string)=>{const d=document.createElement('div');d.innerHTML=html;return d.firstElementChild as HTMLElement;};
+const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+// Bộ icon line nguyên bản vẽ tay cho VELOURA (stroke 24×24, không emoji, không icon font).
+const ICONS:Record<string,string>={
+ phone:'<rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M10.2 18.6h3.6"/>',
+ mic:'<rect x="9" y="2.8" width="6" height="11" rx="3"/><path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.6V21M8.8 21h6.4"/><path class="mic-slash" d="M4.5 4.5l15 15"/>',
+ garage:'<path d="M4 20V9.6L12 4l8 5.6V20"/><path d="M7.6 20v-6.8h8.8V20M7.6 16.6h8.8"/>',
+ pause:'<path d="M9.2 5v14M14.8 5v14" stroke-width="2.3"/>',
+ map:'<path d="M9 4 3.6 6.1v13.8L9 17.8l6 2.1 5.4-2.1V4L15 6.1 9 4z"/><path d="M9 4v13.8M15 6.1v13.8"/>',
+ flag:'<path d="M5.2 21.2V4"/><path d="M5.2 4.8h11.3l-2.6 3.6 2.6 3.6H5.2"/>',
+ job:'<rect x="3.6" y="8" width="16.8" height="11.4" rx="2"/><path d="M9 8V6.2A2.2 2.2 0 0 1 11.2 4h1.6A2.2 2.2 0 0 1 15 6.2V8M3.6 13h16.8"/>',
+ car:'<path d="M4.2 15.4 5.6 10a2 2 0 0 1 1.9-1.5h9a2 2 0 0 1 1.9 1.5l1.4 5.4"/><path d="M4.2 15.4h15.6v3.1h-1.7M4.2 18.5h1.7M8.9 18.5h6.2"/><circle cx="7.2" cy="18.5" r="1.7"/><circle cx="16.8" cy="18.5" r="1.7"/>',
+ home:'<path d="M4 11.2 12 4l8 7.2"/><path d="M6.4 9.6V20h11.2V9.6"/><path d="M10.2 20v-4.8h3.6V20"/>',
+ wallet:'<rect x="3.6" y="6" width="16.8" height="13" rx="2.6"/><path d="M3.6 10.2h16.8"/><circle cx="16.7" cy="14.9" r="1.05" fill="currentColor" stroke="none"/>',
+ camera:'<rect x="3.6" y="8" width="16.8" height="11.4" rx="2"/><circle cx="12" cy="13.7" r="3.4"/><path d="M9.2 8l1.1-2.4h3.4L14.8 8"/>',
+ weather:'<circle cx="8.2" cy="7.6" r="2.9"/><path d="M8.2 2.4v1.6M3 7.6h1.6M4.6 4l1.1 1.1M11.8 4l-1.1 1.1"/><path d="M10.4 20.4h7.1a3.4 3.4 0 0 0 .5-6.76A4.9 4.9 0 0 0 8.4 15a3.1 3.1 0 0 0 2 5.4z"/>',
+ trophy:'<path d="M8 4h8v4.8a4 4 0 0 1-8 0V4z"/><path d="M8 5.6H5.2a3 3 0 0 0 3.1 4.4M16 5.6h2.8a3 3 0 0 1-3.1 4.4"/><path d="M12 12.8v3.4M8.6 20.2h6.8M10.1 16.2h3.8l.7 4H9.4l.7-4z"/>',
+ invite:'<circle cx="10.4" cy="8.4" r="3.5"/><path d="M4.4 20a6 6 0 0 1 12 0M18.6 8.2v5.6M15.8 11h5.6"/>',
+ duo:'<circle cx="9" cy="9" r="3.2"/><path d="M3.6 19.6a5.5 5.5 0 0 1 10.8 0"/><circle cx="16.9" cy="10.1" r="2.6"/><path d="M15.9 14.3a5 5 0 0 1 4.5 5.3"/>',
+ gear:'<circle cx="12" cy="12" r="3.2"/><path d="M12 3.2v2.8M12 18v2.8M3.2 12H6M18 12h2.8M5.8 5.8l2 2M16.2 16.2l2 2M18.2 5.8l-2 2M7.8 16.2l-2 2"/>',
+ close:'<path d="M6.2 6.2l11.6 11.6M17.8 6.2 6.2 17.8"/>',
+ back:'<path d="M14.6 5.4 8 12l6.6 6.6"/>',
+ speaker:'<path d="M4 9.5v5h3.4L12 18.6V5.4L7.4 9.5H4z"/><path d="M15.4 9.2a4 4 0 0 1 0 5.6M17.8 6.8a7.4 7.4 0 0 1 0 10.4"/><path class="mic-slash" d="M4.5 4.5l15 15"/>',
+ nav:'<path d="M12 3.4 18.6 20 12 16.4 5.4 20 12 3.4z"/>',
+ shirt:'<path d="M8.5 4 4 7l2 3 2-1v11h8V9l2 1 2-3-4.5-3a3.5 3.5 0 0 1-7 0z"/>',
+ heart:'<path d="M12 20.5S4 15.5 4 9.8A4.6 4.6 0 0 1 12 7a4.6 4.6 0 0 1 8 2.8c0 5.7-8 10.7-8 10.7z"/><path d="M6.5 12h3l1.5-2.5 2 4 1.5-1.5h3"/>',
+ mask:'<path d="M4 9c2.7-1.6 13.3-1.6 16 0v4.5c-2.7 1.8-5.4 2.6-8 2.6s-5.3-.8-8-2.6z"/><circle cx="8.6" cy="11.4" r="1.15"/><circle cx="15.4" cy="11.4" r="1.15"/>'};
+const icon=(name:string,cls='ic')=>`<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[name]||''}</svg>`;
+const loading=el(`<div id="loading"><div class="loading-box"><div class="logo">VELOURA<span>AFTERLIGHT</span></div><p id="loadText">Đang dựng thành phố Vịnh Dương…</p><div class="bar"><i id="loadBar"></i></div><p class="small">Mẹo: giữ Shift để chạy nhanh, F để lên xe, Tab mở điện thoại LUMA.</p></div></div>`);
+app.appendChild(loading);(loading.querySelector('#loadBar') as HTMLElement).style.width='100%';(loading.querySelector('#loadText') as HTMLElement).textContent='Thành phố đã sẵn sàng.';setTimeout(()=>loading.remove(),450);
+
+const menu=el(`<section id="menu"><div class="menu-top"><span class="brand-mark" aria-hidden="true"></span><span class="brand-word">KVC <em>STUDIO</em></span></div>
+<div class="hero"><div class="logo">VELOURA<span>AFTERLIGHT</span></div>
+</div>
+<div class="menu-form"><div class="field-label">Tên của bạn</div><div class="row"><input id="playerName" maxlength="24" style="flex:1" aria-label="Tên người chơi"><select id="avatar" aria-label="Biểu tượng"><option value="VD">Ánh Dương</option><option value="VL">Vịnh Lam</option><option value="VA">Vĩnh An</option><option value="HV">Hải Vân</option><option value="AB">An Bình</option></select></div>
+<button id="solo" class="primary-action">Vào Vịnh Dương <small>Chơi một mình</small></button>
+<div class="field-label">Không gian riêng</div><input id="roomName" value="Căn cứ Ánh Dương" maxlength="36" aria-label="Tên phòng">
+<button id="create" class="secondary">Mở không gian riêng <small>Mã mời · 2 người</small></button>
+<div class="row"><input id="joinCode" placeholder="MÃ MỜI" maxlength="6" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
+<div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost">Nhân vật</button><button id="settingsBtn" class="ghost">Cài đặt</button><button id="creditsBtn" class="ghost">Credits</button></div>
+<p class="small">Không ghép ngẫu nhiên · Mic tắt mặc định</p></div></section>`);
+app.appendChild(menu);
+// Menu cinematography (UI layer only, no Game/city changes): a low, slow
+// arc with a long lens instead of the default high orbit, so the plaza
+// reads as a film still rather than a top-down diorama. Game keeps its
+// own lookAt(0,7,18); we only place the camera after its render each
+// frame. FOV is restored in enterGame; exposure lift lives in
+// applyExposure. Stops by itself once the menu is hidden.
+let menuCamRaf=0;const menuCamT0=performance.now();
+function menuCamera(){
+ if(menu.classList.contains('hidden')){menuCamRaf=0;return;}
+ const t=(performance.now()-menuCamT0)/1000;
+ const ang=.2+Math.sin(t*.032)*.05;
+ const r=62+Math.sin(t*.021)*2.5;
+ game.camera.position.set(Math.sin(ang)*r,8.5+Math.sin(t*.038)*.7,18+Math.cos(ang)*r);
+ game.camera.lookAt(-18,14,-16);
+ if(game.camera.fov!==38){game.camera.fov=38;game.camera.updateProjectionMatrix();}
+ menuCamRaf=requestAnimationFrame(menuCamera);}
+function startMenuCamera(){if(!menuCamRaf)menuCamRaf=requestAnimationFrame(menuCamera);}
+startMenuCamera();
+// ---- Mobile gate ----
+// Menu/intro/credits stay viewable on phones/tablets; only entering the
+// world is gated, with a polite notice instead of a stuck/laggy session.
+// Detection is deliberately conservative so small-window or touchscreen
+// PCs are never blocked: a mobile UA, iPadOS desktop UA (Macintosh +
+// touch), or a coarse-pointer/no-hover device with a phone/tablet-sized
+// screen. A touch laptop reports a fine primary pointer and passes.
+function isMobileDevice(){
+ const ua=navigator.userAgent||'';
+ if(/Android|iPhone|iPad|iPod|Windows Phone|webOS|BlackBerry|Opera Mini|IEMobile|Mobile/i.test(ua))return true;
+ if(/Macintosh/i.test(ua)&&navigator.maxTouchPoints>1)return true;
+ const coarse=typeof matchMedia==='function'&&matchMedia('(pointer:coarse)').matches;
+ const noHover=typeof matchMedia==='function'&&matchMedia('(hover:none)').matches;
+ const small=Math.min(screen.width||9999,screen.height||9999)<=820;
+ return coarse&&noHover&&small;}
+const mobileGate=el(`<div id="mobileGate" role="alertdialog" aria-modal="true" aria-label="Thông báo dành cho PC">
+ <div class="credits-bar credits-bar-top"></div><div class="credits-bar credits-bar-bottom"></div>
+ <div class="credits-glow" aria-hidden="true"></div>
+ <div class="mobile-gate-body">
+  <div class="credits-brand">KVC STUDIO</div>
+  <div class="mobile-gate-logo">VELOURA<span>AFTERLIGHT</span></div>
+  <p class="mobile-gate-copy">VELOURA: AFTERLIGHT được thiết kế cho PC. Vui lòng mở game trên máy tính để có trải nghiệm tốt nhất.</p>
+  <p class="mobile-gate-sub">Bàn phím + chuột sẽ giúp bạn lái xe và phối hợp cùng đồng đội thật thoải mái.</p>
+  <button id="mobileGateClose">Đã hiểu</button>
+ </div></div>`);
+app.appendChild(mobileGate);
+function showMobileGate(){
+ if(!mobileGate.classList.contains('open'))pushLayer('mobileGate');
+ mobileGate.classList.add('open');}
+function hideMobileGate(){syncHistoryClose('mobileGate');mobileGate.classList.remove('open');}
+function mobileGateBlocks(){
+ if(!isMobileDevice())return false;
+ showMobileGate();return true;}
+mobileGate.querySelector('#mobileGateClose')!.addEventListener('click',hideMobileGate);
+mobileGate.addEventListener('click',e=>{if(e.target===mobileGate)hideMobileGate();});
+addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&mobileGate.classList.contains('open'))hideMobileGate();});
+const hud=el(`<div id="hud" class="hidden"><div id="mission" class="hud-card"></div><div id="stats" class="hud-card"></div>
+<div id="prompt" class="hud-card hidden"></div>
+<div id="minimapWrap"><canvas id="minimap" width="440" height="440" aria-label="Bản đồ nhỏ"></canvas><span class="minimap-north" aria-hidden="true">B</span>
+</div>
+<div id="speed" class="hud-card walk"></div>
+<div id="controlsHint"><span><kbd>WASD</kbd> di chuyển</span><span><kbd>Shift</kbd> chạy</span><span><kbd>E</kbd> tương tác</span><span><kbd>F</kbd> xe</span><span><kbd>Tab</kbd> LUMA</span><span><kbd>Esc</kbd> tạm dừng</span></div>
+<div id="toolbar" role="toolbar" aria-label="Công cụ nhanh">
+<button id="phoneBtn" title="Điện thoại LUMA OS (Tab)" aria-label="Mở điện thoại LUMA OS">${icon('phone')}<span>LUMA</span></button>
+<button id="micBtn" class="off" title="Bật / tắt mic (V)" aria-label="Bật hoặc tắt mic">${icon('mic')}<span id="micLabel">Mic tắt</span></button>
+<button id="deafenBtn" class="off" title="Tắt / bật tiếng đồng đội (deafen)" aria-label="Tắt hoặc bật tiếng đồng đội">${icon('speaker')}<span id="deafenLabel">Loa bật</span></button>
+<button id="garageBtn" title="Gara VELOURA" aria-label="Mở gara">${icon('garage')}<span>Gara</span></button>
+<button id="hudSettingsBtn" title="Cài đặt" aria-label="Mở cài đặt">${icon('gear')}<span>Cài đặt</span></button>
+<button id="pauseBtn" title="Tạm dừng (Esc)" aria-label="Tạm dừng">${icon('pause')}<span>Dừng</span></button></div>
+<div id="debug" class="hud-card"></div></div>`);app.appendChild(hud);app.appendChild(el(`<div id="toast" class="hud-card" role="status"></div>`));
+const lobby=el(`<section id="lobby" class="panel hidden" style="left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,94vw);padding:24px;z-index:24"></section>`);app.appendChild(lobby);
+
+function modal(id:string,title:string,body:string){const m=el(`<div class="modal" id="${id}"><section class="panel"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${title}</h2><button class="ghost" data-close>Đóng ✕</button></div><div style="margin-top:16px">${body}</div></section></div>`);
+ app.appendChild(m);m.querySelector('[data-close]')!.addEventListener('click',()=>closeModal(m));m.addEventListener('click',e=>{if(e.target===m)closeModal(m);});return m;}
+const settings=modal('settings','Cài đặt',`<div class="grid">
+<label>Chất lượng đồ họa<select id="quality"><option value="auto">Tự động</option><option value="potato">Potato</option><option value="verylow">Very Low</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option><option value="cinematic">Cinematic</option></select></label>
+<label>Giới hạn FPS<select id="fpsCap"><option value="0">Không giới hạn</option><option>30</option><option>45</option><option>60</option><option>75</option><option>90</option><option>120</option><option>144</option></select></label>
+<label>Nhạc nền<input id="musicVol" type="range" min="0" max="1" step=".05"></label><label>Hiệu ứng<input id="sfxVol" type="range" min="0" max="1" step=".05"></label>
+<label>Âm lượng voice<input id="voiceVol" type="range" min="0" max="1" step=".05" value=".85"></label>
+<label>Kiểu voice<select id="voiceMode"><option value="party">Party (luôn nghe rõ)</option><option value="proximity">Theo khoảng cách</option></select></label>
+<label>Micro<select id="micDevice"><option value="">Mặc định của hệ thống</option></select></label>
+<label><span>Push-to-talk (giữ T để nói)</span><input id="voicePtt" type="checkbox"></label>
+<label>Độ nhạy chuột<input id="sens" type="range" min=".4" max="1.8" step=".1"></label>
+<label><span>Rung camera khi lái</span><input id="shake" type="checkbox"></label>
+<label><span>Intro KVC STUDIO khi mở game</span><input id="introToggle" type="checkbox" checked></label>
+<label>Thời gian<select id="timeSel"><option value="6.2">Bình minh</option><option value="12">Buổi trưa</option><option value="17.35">Hoàng hôn</option><option value="21">Ban đêm</option><option value="22.5">Đêm mưa</option></select></label>
+<label>Thời tiết<select id="weatherSel"><option>nắng nhẹ</option><option>nhiều mây</option><option>mưa nhẹ</option><option>mưa lớn</option><option>bão</option></select></label></div>
+<div class="settings-section"><div class="field-label">Tiến trình & sao lưu phòng</div>
+<div class="row"><button id="exportBackup" class="secondary">Xuất sao lưu</button><button id="importBackupBtn" class="secondary">Nhập sao lưu</button><input id="importBackupFile" type="file" accept=".json,application/json" hidden aria-label="Chọn file sao lưu không gian"></div>
+<p class="small" id="backupHint">Phòng lưu dài hạn — mai vào lại cùng mã. Xuất file để giữ bản sao riêng.</p></div>
+<p id="qualityInfo" class="quality-info" aria-live="polite"></p>
+<p id="benchmarkInfo" class="quality-info" aria-live="polite"></p>
+<p class="small">Auto giữ frame time ổn định theo budget cứng từng preset (draw/tam giác/p95): quá tải draw/tri sẽ cắt LOD/hạt/cây/bóng trước khi FPS tụt; dưới 49 FPS trong 1,6 giây giảm một mức, dưới 35 giảm nhanh sau 0,8 giây, dưới 24 giảm hai mức sau 0,6 giây. Ổn định trên 57 trong 12 giây mới thử nâng, không quay lại mức vừa tụt trong 90 giây. Low/Medium luôn render đúng độ phân giải màn hình — mượt bằng cắt post/bóng/LOD, không làm mờ hình.</p>
+<div class="row"><button id="creditsBtn2" class="ghost">Xem credits</button><button id="replayIntro" class="ghost">Xem lại intro</button></div>
+<div class="row"><button id="applyEnv">Áp dụng thời gian/thời tiết</button><button id="benchmark" class="secondary">Benchmark 5 giây</button><button id="debugBtn" class="ghost">Debug overlay (F3)</button></div>`);
+const customize=modal('customize','Tùy chỉnh nhân vật',`<div class="grid" id="customGrid"></div><p class="small">Thay đổi được đồng bộ cho đồng đội trong phòng. Bộ trang phục được lưu tự động.</p>`);
+const garage=modal('garage','Gara VELOURA',`<div class="grid" id="garageGrid"></div><h3>Tùy chỉnh xe đang chọn</h3><div class="row"><select id="garageKind"></select><input id="carColor" type="color" value="#b64f3d"><input id="plate" maxlength="10" value="VD-2026"><button id="applyCar">Áp dụng màu/biển số</button></div>
+<div class="row" style="margin-top:10px"><button data-up="engine" class="secondary">Nâng động cơ</button><button data-up="brake" class="secondary">Nâng phanh</button><button data-up="tire" class="secondary">Nâng lốp</button><button data-up="suspension" class="secondary">Tinh chỉnh treo</button></div>`);
+const APPS:[string,string,string][]=[['Bản đồ','map','t-moss'],['Nhiệm vụ','flag','t-brass'],['Công việc','job','t-slate'],['Gara','car','t-clay'],['Nhà đất','home','t-sand'],['Ví','wallet','t-pine'],['Máy ảnh','camera','t-steel'],['Thời tiết','weather','t-sky'],['Thành tích','trophy','t-gold'],['Mời bạn','invite','t-plum'],['Hoạt động đôi','duo','t-teal'],['Thời trang','shirt','t-clay'],['Sức khỏe','heart','t-clay'],['Phi vụ','mask','t-slate'],['Cài đặt','gear','t-grey']];
+const appButton=(name:string,ic:string,tint:string)=>`<button class="app-icon" data-app="${name}" aria-label="Mở ứng dụng ${name}"><span class="app-tile ${tint}">${icon(ic)}${name==='Nhiệm vụ'?'<i class="app-badge" id="badgeMission" hidden></i>':''}</span><span class="app-name">${name}</span></button>`;
+const phone=el(`<section id="phone" class="panel" aria-label="Điện thoại LUMA OS"><div class="phone-notch" aria-hidden="true"></div>
+<div class="phone-status"><span id="phoneClock">17:35</span><span class="phone-brand">LUMA OS</span>
+<span class="phone-status-icons" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="14" width="2.6" height="5" rx=".8"/><rect x="7.4" y="11" width="2.6" height="8" rx=".8"/><rect x="11.8" y="8" width="2.6" height="11" rx=".8"/><rect x="16.2" y="5" width="2.6" height="14" rx=".8" opacity=".35"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10.5a12 12 0 0 1 16 0M6.8 13.8a8 8 0 0 1 10.4 0"/><circle cx="12" cy="17.6" r="1.3" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 28 24" fill="none" stroke="currentColor"><rect x="2.5" y="7.5" width="20" height="9.5" rx="2.6"/><rect x="4.5" y="9.5" width="13" height="5.5" rx="1.2" fill="currentColor" stroke="none"/><path d="M25 10.8v3" stroke-linecap="round"/></svg></span></div>
+<div class="phone-widgets"><div class="widget-clock"><div id="phoneWidgetTime">17:35</div><div id="phoneWidgetMeta" class="widget-meta">Vịnh Dương</div></div>
+<div class="widget-row">
+<button class="widget-card" data-app="Ví" aria-label="Mở ví">${icon('wallet')}<span class="widget-label">Ví của bạn</span><strong id="phoneWidgetWallet">— xu</strong></button>
+<button class="widget-card" data-app="Nhiệm vụ" aria-label="Mở nhiệm vụ">${icon('flag')}<span class="widget-label">Nhiệm vụ</span><strong id="phoneWidgetMission">—</strong></button>
+</div></div>
+<div class="phone-grid">${APPS.map(([n,i,t])=>appButton(n,i,t)).join('')}</div>
+<div class="phone-dock">${[['Bản đồ','map'],['Ví','wallet'],['Cài đặt','gear']].map(([n,i])=>`<button class="dock-app" data-app="${n}" title="${n}" aria-label="Mở ${n}">${icon(i)}<span>${n}</span></button>`).join('')}
+<button id="phoneClose" title="Đóng điện thoại (Tab)" aria-label="Đóng điện thoại">${icon('close')}<span>Đóng</span></button></div>
+<div id="phoneSheet"><div class="sheet-head"><button id="phoneBack" aria-label="Quay lại màn hình chính">${icon('back')}</button><b id="phoneAppTitle">LUMA OS</b><span class="sheet-spacer"></span></div>
+<div id="phoneBody" class="small">LUMA OS sẵn sàng.</div></div>
+<div class="phone-homebar" aria-hidden="true"></div></section>`);app.appendChild(phone);
+const debugPanel=modal('debugPanel','Công cụ phát triển (F3)',`<div class="grid">${DISTRICTS.map(d=>`<button class="secondary" data-tp="${d.name}">Dịch chuyển: ${d.name}</button>`).join('')}
+<button class="secondary" data-env="dawn">Bình minh</button><button class="secondary" data-env="noon">Buổi trưa</button><button class="secondary" data-env="sunset">Hoàng hôn</button><button class="secondary" data-env="night">Ban đêm</button><button class="secondary" data-env="rain">Đêm mưa</button>
+<button class="secondary" data-net="0">Mạng bình thường</button><button class="secondary" data-net="120">Trễ +120ms/chiều</button><button class="secondary" data-net="300">Trễ +300ms/chiều, mất gói 8%</button>
+<button id="debugBench">Benchmark 5 giây</button></div><pre id="debugStats" class="small" style="white-space:pre-wrap"></pre>`);
+debugPanel.querySelectorAll('[data-tp]').forEach(b=>b.addEventListener('click',()=>{const d=DISTRICTS.find(x=>x.name===(b as HTMLElement).dataset.tp)!;game.teleport(d.x,d.z+24);closeModal(debugPanel);}));
+debugPanel.querySelectorAll('[data-env]').forEach(b=>b.addEventListener('click',()=>{const k=(b as HTMLElement).dataset.env;game.setTimeWeather(k==='dawn'?6.2:k==='noon'?12:k==='sunset'?17.35:k==='rain'?22.5:21,k==='rain'?'mưa lớn':'nắng nhẹ');}));
+debugPanel.querySelectorAll('[data-net]').forEach(b=>b.addEventListener('click',()=>{const v=Number((b as HTMLElement).dataset.net);game.setNetworkSim(v,v>=300?.08:0);}));
+debugPanel.querySelector('#debugBench')!.addEventListener('click',()=>{closeModal(debugPanel);game.benchmark();});
+const dialogue=modal('dialogue','Hội thoại',`<p id="dialogueText" style="font-size:18px;line-height:1.6"></p><button data-close2>Tiếp tục</button>`);
+dialogue.querySelector('[data-close2]')!.addEventListener('click',()=>closeModal(dialogue));
+const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">Tiếp tục chơi</button><button id="pauseSettings" class="secondary">Cài đặt</button><button id="pauseCustomize" class="secondary">Tùy chỉnh nhân vật</button><button id="saveNow" class="secondary">Lưu tiến trình ngay</button><button id="exportBackupPause" class="secondary">Xuất bản sao lưu</button><button id="quit" class="ghost">Về menu chính (giữ phòng, mai vào lại cùng mã)</button><button id="forgetRoomPause" class="ghost danger">Rời hẳn / xóa ghế của tôi khỏi phòng</button></div>`);
+
+const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;const input=(s:string)=>$(s) as HTMLInputElement;const select=(s:string)=>$(s) as HTMLSelectElement;
+// ---- KVC STUDIO intro / outro / credits ----
+// Lightweight by design: one overlay, CSS opacity/transform only (GPU
+// compositor), no canvas/video/particles, game loads behind it. Skippable
+// by click/key; can be turned off in Settings (localStorage veloura-intro).
+const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giới thiệu KVC STUDIO">
+ <div class="intro-sky" aria-hidden="true"></div>
+ <div class="intro-sun" aria-hidden="true"></div>
+ <svg class="intro-skyline" viewBox="0 0 1440 220" preserveAspectRatio="none" aria-hidden="true">
+  <path fill="#070b10" d="M0 220V150h70v-38h54v38h44V96h62v54h38V74h58v76h52V118h66v32h40V86h60v64h46V64h54v86h58V108h64v42h42V92h58v58h50V70h56v80h60V116h62v34h44V88h58v62h48V102h64v48h52V78h56v72h58V124h66v26h40V94h60v56h46V110h62v40h58v70z"/>
+  <g fill="#d8b878">
+   <rect x="184" y="114" width="5" height="7" opacity=".7"/><rect x="318" y="94" width="5" height="7" opacity=".8"/>
+   <rect x="336" y="114" width="5" height="7" opacity=".45"/><rect x="492" y="106" width="5" height="7" opacity=".65"/>
+   <rect x="636" y="86" width="5" height="7" opacity=".8"/><rect x="654" y="106" width="5" height="7" opacity=".45"/>
+   <rect x="798" y="112" width="5" height="7" opacity=".6"/><rect x="940" y="92" width="5" height="7" opacity=".75"/>
+   <rect x="1182" y="100" width="5" height="7" opacity=".7"/><rect x="1348" y="114" width="5" height="7" opacity=".55"/>
+  </g>
+ </svg>
+ <div class="intro-bar intro-bar-top"></div><div class="intro-bar intro-bar-bottom"></div>
+ <div class="intro-stage intro-a"><div class="intro-brand">KVC STUDIO</div></div>
+ <div class="intro-stage intro-b"><div class="intro-logo">VELOURA<span>AFTERLIGHT</span></div></div>
+</div>`);
+app.appendChild(introEl);
+let introTimers:number[]=[];
+// Original cinematic audio, synthesized live (no samples): piano-like
+// partials, a detuned string pad, a soft filtered whoosh and a light
+// shimmer, through a short generated reverb. A few dozen nodes for ~4s,
+// then the context closes — no standing cost. Respects the music volume
+// (0 = silent). If autoplay is blocked, the motif waits politely for the
+// first interaction and only plays if its overlay is still on screen.
+type CinematicScore={pad:number[];piano:[number,number,number][];
+ whooshAt:number;shimmerAt:number;dur:number};
+const INTRO_SCORE:CinematicScore={
+ pad:[110,164.81,246.94,329.63],
+ piano:[[440,.95,.5],[554.37,1.32,.42],[659.25,1.72,.55],[987.77,2.3,.3]],
+ whooshAt:.72,shimmerAt:.95,dur:4.2};
+const OUTRO_SCORE:CinematicScore={
+ pad:[146.83,220,293.66,369.99],
+ piano:[[587.33,.15,.5],[493.88,.85,.44],[440,1.55,.5],[329.63,2.35,.4],[220,3.1,.34]],
+ whooshAt:0,shimmerAt:.15,dur:5.2};
+let pendingCinematic:{score:CinematicScore;kind:'intro'|'outro'}|null=null;
+function cinematicSound(score:CinematicScore,kind:'intro'|'outro'){
+ const music=Math.max(0,Math.min(1,Number(game.save.settings.music)||0));
+ if(music<=0)return;
+ try{
+  const AC=(window as any).AudioContext||(window as any).webkitAudioContext;
+  if(!AC)return;const ctx=new AC();
+  if(ctx.state==='suspended'){
+   ctx.resume().catch(()=>{});
+   if(ctx.state==='suspended'){
+    pendingCinematic={score,kind};
+    const onGesture=()=>{
+     removeEventListener('pointerdown',onGesture,true);
+     removeEventListener('keydown',onGesture,true);
+     const pending=pendingCinematic;pendingCinematic=null;
+     if(!pending)return;
+     const stillOn=pending.kind==='intro'
+      ?!introEl.classList.contains('hidden')
+      :creditsModal.classList.contains('open');
+     ctx.close().catch(()=>{});
+     if(stillOn)cinematicSound(pending.score,pending.kind);};
+    addEventListener('pointerdown',onGesture,true);
+    addEventListener('keydown',onGesture,true);
+    return;}}
+  const t0=ctx.currentTime+.03;
+  const master=ctx.createGain();
+  master.gain.value=.5*(.25+.75*music);
+  master.connect(ctx.destination);
+  // Short generated impulse reverb (wet send).
+  const verb=ctx.createConvolver();
+  const vlen=Math.floor(ctx.sampleRate*1.4);
+  const vbuf=ctx.createBuffer(2,vlen,ctx.sampleRate);
+  for(let ch=0;ch<2;ch++){const d=vbuf.getChannelData(ch);
+   for(let i=0;i<vlen;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/vlen,2.6);}
+  verb.buffer=vbuf;
+  const wet=ctx.createGain();wet.gain.value=.22;
+  verb.connect(wet).connect(master);
+  const send=(node:AudioNode)=>{node.connect(master);node.connect(verb);};
+  // String pad: detuned saws through a slow lowpass swell.
+  const padFilter=ctx.createBiquadFilter();
+  padFilter.type='lowpass';padFilter.Q.value=.4;
+  padFilter.frequency.setValueAtTime(520,t0);
+  padFilter.frequency.linearRampToValueAtTime(980,t0+score.dur*.55);
+  padFilter.frequency.linearRampToValueAtTime(620,t0+score.dur);
+  const padGain=ctx.createGain();
+  padGain.gain.setValueAtTime(0,t0);
+  padGain.gain.linearRampToValueAtTime(.045,t0+1.1);
+  padGain.gain.setValueAtTime(.045,t0+score.dur-1.4);
+  padGain.gain.linearRampToValueAtTime(0,t0+score.dur);
+  padFilter.connect(padGain);send(padGain);
+  for(const freq of score.pad)for(const det of[-5,5]){
+   const o=ctx.createOscillator();o.type='sawtooth';
+   o.frequency.value=freq;o.detune.value=det;
+   o.connect(padFilter);o.start(t0);o.stop(t0+score.dur+.1);}
+  // Piano-like notes: fundamental + decaying harmonics, fast attack.
+  for(const [freq,at,vel] of score.piano){
+   const start=t0+at;
+   for(const [mult,amp,dec] of [[1,1,2.6],[2,.42,1.5],[3,.16,.8],[4.02,.06,.4]] as const){
+    const o=ctx.createOscillator();o.type=mult===1?'triangle':'sine';
+    o.frequency.value=freq*mult;
+    const g=ctx.createGain();
+    g.gain.setValueAtTime(0,start);
+    g.gain.linearRampToValueAtTime(.14*vel*amp,start+.008);
+    g.gain.exponentialRampToValueAtTime(.0001,start+dec);
+    o.connect(g);send(g);o.start(start);o.stop(start+dec+.1);}}
+  // Subtle whoosh: bandpassed noise sweeping up as the light opens.
+  const nlen=Math.floor(ctx.sampleRate*1.3);
+  const nbuf=ctx.createBuffer(1,nlen,ctx.sampleRate);
+  const nd=nbuf.getChannelData(0);
+  for(let i=0;i<nlen;i++)nd[i]=Math.random()*2-1;
+  const noise=ctx.createBufferSource();noise.buffer=nbuf;
+  const bp=ctx.createBiquadFilter();bp.type='bandpass';bp.Q.value=1.1;
+  const wt=t0+score.whooshAt;
+  bp.frequency.setValueAtTime(380,wt);
+  bp.frequency.exponentialRampToValueAtTime(2300,wt+.55);
+  bp.frequency.exponentialRampToValueAtTime(640,wt+1.2);
+  const ng=ctx.createGain();
+  ng.gain.setValueAtTime(0,wt);
+  ng.gain.linearRampToValueAtTime(.028,wt+.5);
+  ng.gain.linearRampToValueAtTime(0,wt+1.25);
+  noise.connect(bp).connect(ng);send(ng);
+  noise.start(wt);noise.stop(wt+1.3);
+  // Light shimmer at the reveal.
+  const st=t0+score.shimmerAt;
+  for(const [freq,at] of [[1318.5,0],[1760,.09],[2637,.2]] as const){
+   const o=ctx.createOscillator();o.type='sine';o.frequency.value=freq;
+   const g=ctx.createGain();
+   g.gain.setValueAtTime(0,st+at);
+   g.gain.linearRampToValueAtTime(.016,st+at+.05);
+   g.gain.exponentialRampToValueAtTime(.0001,st+at+1.1);
+   o.connect(g);send(g);o.start(st+at);o.stop(st+at+1.2);}
+  setTimeout(()=>ctx.close().catch(()=>{}),(score.dur+1.6)*1000);
+ }catch{/* sound is decoration, never a blocker */}}
+function introSound(){cinematicSound(INTRO_SCORE,'intro');}
+function outroSound(){cinematicSound(OUTRO_SCORE,'outro');}
+function hideIntro(){
+ introTimers.forEach(t=>clearTimeout(t));introTimers=[];
+ introEl.classList.add('hidden');introEl.classList.remove('play');
+ removeEventListener('keydown',hideIntro,true);}
+function showIntro(){
+ hideIntro();
+ introEl.classList.remove('hidden');
+ // restart CSS sequence
+ void introEl.offsetWidth;
+ introEl.classList.add('play');
+ introSound();
+ addEventListener('keydown',hideIntro,true);
+ introTimers=[window.setTimeout(hideIntro,3400)];}
+introEl.addEventListener('click',hideIntro);
+// Full-screen cinematic outro / credits: one overlay, compositor-only
+// motion (opacity/transform on bars, glow, type and the canvas itself —
+// see .outro-open in style.css). Manual credits and the one-time ending
+// outro share it; the ending block only appears for the outro.
+const creditsModal=el(`<div class="modal" id="credits" role="dialog" aria-modal="true" aria-label="Credits">
+ <section class="panel credits-panel">
+  <div class="credits-bar credits-bar-top"></div><div class="credits-bar credits-bar-bottom"></div>
+  <div class="credits-glow" aria-hidden="true"></div>
+  <div class="credits-scroll">
+   <div class="outro-hero">
+    <div class="credits-brand">KVC STUDIO</div>
+    <div class="credits-title">VELOURA<span>AFTERLIGHT</span></div>
+    <div id="outroEnding" class="outro-ending hidden">
+     <div class="outro-rule" aria-hidden="true"></div>
+     <div class="outro-eyebrow">Kết thúc</div>
+     <h2 id="outroTitle"></h2>
+    </div>
+    <div class="outro-scroll-hint" aria-hidden="true"><span>Credits</span><i></i></div>
+   </div>
+   <div class="credits-body">
+    <div class="credits-row"><span>Thiết kế & phát triển</span><p>KVC STUDIO</p></div>
+    <div class="credits-row"><span>Thế giới & câu chuyện</span><p>Vịnh Dương — sáu khu ven vịnh, nguyên bản cho dự án: nhân vật, thương hiệu, model procedural, texture canvas, nhạc & ambient procedural.</p></div>
+    <div class="credits-row"><span>Nhân vật</span><p>MakeHuman core assets (CC0 1.0) · Animation: CMU Graphics Lab Motion Capture Database — mocap.cs.cmu.edu (NSF EIA-0196217)</p></div>
+    <div class="credits-row"><span>Texture & ánh sáng</span><p>ambientCG (CC0 1.0) · Poly Haven HDRI qwantani_sunset_puresky (CC0 1.0)</p></div>
+    <div class="credits-row"><span>Thư viện</span><p>Three.js (MIT) · ws (MIT) · Vite & TypeScript (MIT)</p></div>
+    <p class="credits-license">Provenance & license chi tiết đi kèm trong thư mục asset của bản phát hành. Asset bên thứ ba tự host, không hotlink.</p>
+    <p class="credits-thanks">Cảm ơn bạn đã sống ở Vịnh Dương.</p>
+    <button id="creditsClose">Đóng</button>
+   </div>
+  </div>
+ </section></div>`);
+app.appendChild(creditsModal);
+function showCredits(){
+ if(!creditsModal.classList.contains('open'))pushLayer('credits');
+ creditsModal.classList.add('open');app.classList.add('outro-open');
+ const sc=creditsModal.querySelector('.credits-scroll') as HTMLElement;
+ if(sc)sc.scrollTop=0;
+ if(game.playing){game.paused=true;document.exitPointerLock?.();}}
+function closeCredits(){app.classList.remove('outro-open');closeModal(creditsModal);}
+function openCredits(){
+ creditsModal.classList.remove('is-outro');
+ $('#outroEnding').classList.add('hidden');
+ $('#creditsClose').textContent='Đóng';
+ showCredits();}
+$('#creditsClose').addEventListener('click',closeCredits);
+creditsModal.addEventListener('click',e=>{if(e.target===creditsModal)closeCredits();});
+addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&creditsModal.classList.contains('open'))closeCredits();});
+$('#creditsBtn').addEventListener('click',openCredits);
+$('#creditsBtn2').addEventListener('click',()=>{
+ const backToPause=returnToPause===settings;
+ settings.classList.remove('open');openCredits();
+ if(backToPause)returnToPause=creditsModal;});
+$('#replayIntro').addEventListener('click',()=>{closeModal(settings);showIntro();});
+const introToggle=input('#introToggle');
+introToggle.checked=localStorage.getItem('veloura-intro')!=='off';
+introToggle.addEventListener('change',()=>{
+ localStorage.setItem('veloura-intro',introToggle.checked?'on':'off');
+ if(introToggle.checked)localStorage.removeItem('veloura-intro-seen');
+ toast(introToggle.checked?'Intro sẽ hiện ở lần mở game tới.':'Đã tắt intro khi mở game.');});
+// Intro only at first start: never repeat on menu/refresh afterwards.
+// Manual replay stays available in Settings.
+if(introToggle.checked&&localStorage.getItem('veloura-intro-seen')!=='1'){
+ localStorage.setItem('veloura-intro-seen','1');
+ showIntro();
+}
+// Outro: once per ending title, after the campaign finale completes.
+let outroShownFor='';
+function maybeShowOutro(s:any){
+ const st=s?.story;if(!st?.finaleDone||!st.ending)return;
+ if(outroShownFor===st.ending)return;
+ if(localStorage.getItem('veloura-outro')===st.ending)return;
+ outroShownFor=st.ending;
+ localStorage.setItem('veloura-outro',st.ending);
+ $('#outroTitle').textContent=String(st.ending).replace(/^Kết thúc:\s*/,'');
+ $('#outroEnding').classList.remove('hidden');
+ creditsModal.classList.add('is-outro');
+ $('#creditsClose').textContent='Tiếp tục sống ở Vịnh Dương';
+ showCredits();
+ outroSound();}
+
+// ---- Mechanic HUD (vòng C): timer/score/combo, mini-game overlays, result ----
+const mechHud=el(`<div id="mechHud" class="hidden" aria-live="polite">
+ <div id="mechTop"><span id="mechTitle"></span><span id="mechTimer"></span><span id="mechScore"></span><span id="mechCombo"></span></div>
+ <div id="mechMeters"></div></div>`);
+app.appendChild(mechHud);
+const mechPanel=el(`<div id="mechPanel" class="hidden">
+ <div id="mechPanelHead"><span id="mechStep"></span><span id="mechFeedback"></span></div>
+ <div id="mechTrack"><div id="mechZone"></div><div id="mechPerfect"></div><div id="mechNeedle"></div></div>
+ <div id="mechPanelFoot"></div></div>`);
+app.appendChild(mechPanel);
+const mechCenter=el(`<div id="mechCenter" class="hidden"></div>`);app.appendChild(mechCenter);
+const photoFrame=el(`<div id="photoFrame" class="hidden"><div class="pf-corner tl"></div><div class="pf-corner tr"></div>
+ <div class="pf-corner bl"></div><div class="pf-corner br"></div><div id="pfReticle"></div><div id="pfInfo"></div></div>`);
+app.appendChild(photoFrame);
+const blindOverlay=el(`<div id="blindOverlay" class="hidden"><div class="blind-box">
+ <div class="blind-title">Nhắm mắt đếm…</div><div id="blindCount">30</div>
+ <p>Đồng đội đang trốn. Hết giờ đếm, bạn đi tìm — bản đồ nhỏ sẽ không hiện vị trí của họ.</p></div></div>`);
+app.appendChild(blindOverlay);
+const resultModal=modal('resultModal','Kết quả',`<div id="resultBody"></div>
+ <div class="row" style="margin-top:16px;flex-wrap:wrap"><button id="resultRetry">Chơi lại</button>
+ <button id="resultSwap" class="secondary hidden">Đổi vai trốn tìm</button>
+ <button id="resultClose" class="ghost">Đóng</button></div>`);
+const choiceModal=modal('choiceModal','Lựa chọn',`<div id="choiceBody" class="col"></div>`);
+let lastResult:any=null;
+function closeResult(){closeModal(resultModal);}
+$('#resultClose').addEventListener('click',closeResult);
+$('#resultRetry').addEventListener('click',()=>{closeResult();game.retryRun();});
+$('#resultSwap').addEventListener('click',()=>{closeResult();
+ if(lastResult?.role==='hider')game.startHideSeekOnline();else game.requestSwapRoles();});
+game.events.on('result',(r:any)=>{lastResult=r;game.paused=true;document.exitPointerLock?.();
+ ($('#resultModal h2') as HTMLElement).textContent=r.success?'Hoàn thành!':'Chưa qua';
+ const mm=String(Math.floor(r.time/60)),ss=String(r.time%60).padStart(2,'0');
+ $('#resultBody').innerHTML=`
+  <div class="result-hero ${r.success?'win':'lose'}"><span class="app-eyebrow">${esc(r.title)}</span>
+   <div class="result-rank">${r.success?esc(r.rank):'—'}</div>
+   <p>${r.success?'Hạng '+esc(r.rank)+(r.isNewBest?' • Kỷ lục mới!':'')+' • Kỷ lục '+Number(r.best).toLocaleString('vi-VN')+' điểm':esc(r.reason||'Thử lại nhé.')}</p></div>
+  <div class="stat-list">
+   <div><span>Điểm</span><b>${Number(r.score).toLocaleString('vi-VN')}${r.parScore?' / mốc '+Number(r.parScore).toLocaleString('vi-VN'):''}</b></div>
+   <div><span>Thời gian</span><b>${mm}:${ss}</b></div>
+   <div><span>Combo cao nhất</span><b>×${r.maxCombo}</b></div>
+   <div><span>Nguyên vẹn</span><b>${r.integrity}%</b></div>
+   <div><span>Thưởng</span><b>${r.reward?Number(r.reward).toLocaleString('vi-VN')+' xu':'—'}${r.xp?' • +'+r.xp+' XP':''}</b></div>
+  </div>
+  ${r.success&&!r.reward?'<p class="small">Phần thưởng đã nhận trước đó nên không cộng trùng. Chơi lại để phá kỷ lục điểm.</p>':''}`;
+ ($('#resultSwap') as HTMLElement).classList.toggle('hidden',!r.swapRoles);
+ pushLayer('resultModal');resultModal.classList.add('open');});
+game.events.on('choice',(c:any)=>{game.paused=true;document.exitPointerLock?.();
+ ($('#choiceModal h2') as HTMLElement).textContent=c.title;
+ $('#choiceBody').innerHTML=c.options.map((o:any,i:number)=>
+  `<button class="choice-opt" data-choice="${i}"><b>${esc(o.label)}</b><small>${esc(o.desc)}</small></button>`).join('');
+ $('#choiceBody').querySelectorAll('[data-choice]').forEach(b=>b.addEventListener('click',()=>{
+  closeModal(choiceModal);
+  game.chooseOption(Number((b as HTMLElement).dataset.choice));}));
+ pushLayer('choiceModal');choiceModal.classList.add('open');});
+const meter=(label:string,pct:number,cls='')=>`<div class="mech-meter ${cls}"><span>${label}</span><div class="bar"><i style="width:${Math.max(0,Math.min(100,pct))}%"></i></div><b>${Math.round(pct)}%</b></div>`;
+function fmtClock(sec:number){return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');}
+let mechUiTick=0,lastMeters='',mechWasVisible=false;
+const setText=(sel:string,v:string)=>{const n=$(sel);if(n.textContent!==v)n.textContent=v;};
+function updateMechUI(){requestAnimationFrame(updateMechUI);
+ const rv=game.playing?game.runView():null;
+ if(!rv&&!mechWasVisible)return; // menu / free-roam: zero DOM writes per frame
+ mechWasVisible=!!rv;mechUiTick++;
+ mechHud.classList.toggle('hidden',!rv);
+ mechPanel.classList.toggle('hidden',!(rv&&(rv.seq||rv.fish)));
+ photoFrame.classList.toggle('hidden',!(rv&&rv.kind==='photo'&&rv.state==='active'));
+ blindOverlay.classList.toggle('hidden',!(rv&&rv.blind>0));
+ mechCenter.classList.toggle('hidden',!(rv&&rv.state==='countdown'));
+ if(!rv)return;
+ setText('#mechTitle',rv.title+(rv.stageCount>1?` • bước ${rv.stageIdx+1}/${rv.stageCount}`:''));
+ setText('#mechTimer',rv.timer!=null?fmtClock(rv.timer):fmtClock(rv.elapsed));
+ $('#mechTimer').classList.toggle('urgent',rv.timer!=null&&rv.timer<=15);
+ setText('#mechScore',rv.score.toLocaleString('vi-VN')+' điểm');
+ setText('#mechCombo',rv.combo>1?'Combo ×'+rv.combo:'');
+ let meters='';
+ if(rv.carrying||rv.kind==='taxi')meters+=meter(rv.kind==='taxi'?'Độ êm':'Nguyên vẹn',rv.integrity,rv.integrity<35?'danger':'');
+ if(rv.detection!=null)meters+=meter('Bị phát hiện',rv.detection,rv.detection>65?'danger':'warn');
+ if(rv.escort)meters+=meter('Sức khỏe '+rv.escort.name,rv.escort.health,rv.escort.health<35?'danger':'');
+ if(rv.cp)meters+=meter(`Cổng ${rv.cp.i}/${rv.cp.n}`,rv.cp.n?rv.cp.i/rv.cp.n*100:0);
+ if(rv.cp?.rival!=null)meters+=meter('Đối thủ Vy',rv.cp.rival,'warn');
+ if(rv.hotCold!=null)meters+=meter(rv.hotCold<10?'Rất nóng':rv.hotCold<30?'Nóng dần':rv.hotCold<70?'Ấm':'Lạnh',
+  Math.max(4,100-rv.hotCold),rv.hotCold<12?'danger':'');
+ if(rv.coop)meters+=meter('Kích hoạt',rv.coop.hold/rv.coop.holdTime*100);
+ if(rv.heist)meters+=meter('Cảnh sát bám theo',rv.heist.capture,rv.heist.capture>65?'danger':'warn');
+ if(mechUiTick%9===0&&meters!==lastMeters){lastMeters=meters;$('#mechMeters').innerHTML=meters;}
+ if(rv.state==='countdown')mechCenter.textContent=String(rv.countdown||'Đi!');
+ if(rv.blind>0)$('#blindCount').textContent=String(rv.blind);
+ if(rv.kind==='photo'&&rv.photo){const p=rv.photo;
+  $('#pfInfo').textContent=`Bố cục ${Math.round(p.align*100)}% • ${Math.round(p.dist)} m`+
+   (p.golden?' • Giờ vàng':'')+(p.duo?' • Đồng đội trong khung':'')+' • E chụp';
+  ($('#pfReticle') as HTMLElement).style.borderColor=p.align>.75?'#a9c79f':p.align>.4?'#d8c49c':'rgba(236,233,224,.5)';}
+ const track=$('#mechTrack'),zone=$('#mechZone') as HTMLElement,perfect=$('#mechPerfect') as HTMLElement,
+  needle=$('#mechNeedle') as HTMLElement;
+ if(rv.seq){const q=rv.seq;
+  $('#mechStep').textContent=q.variant==='cook'?'Giữ nhiệt trong vùng xanh':
+   q.variant==='memory'?'Dấu khắc cổ':q.variant==='rally'?`Chuỗi nhịp ${q.streak}/${q.target}`:
+   q.variant==='shot'?`Lượt ném ${q.shot.n+1}/${q.shot.total}`:`${q.label} (${q.step+1}/${q.steps})`;
+  $('#mechFeedback').textContent=q.feedback||'';
+  if(q.variant==='cook'){track.classList.remove('hidden');
+   zone.style.left='45%';zone.style.width='27%';perfect.style.left='52%';perfect.style.width='13%';
+   needle.style.left=(q.heat*100)+'%';
+   $('#mechPanelFoot').textContent=`Bấm E thêm lửa • chín ${Math.round((q.cook||0)*100)}% • cháy ${q.misses}/3 lần`;}
+  else if(q.variant==='memory'){track.classList.add('hidden');
+   $('#mechPanelFoot').innerHTML=q.mem.phase==='show'
+    ?'Ghi nhớ: '+q.mem.seq.map((n:number)=>`<kbd>${n}</kbd>`).join(' ')
+    :`Nhập lại bằng phím 1–4 (${q.mem.idx}/${q.mem.len}) • sai ${q.misses}/3`;}
+  else if(q.diag){track.classList.add('hidden');
+   $('#mechPanelFoot').innerHTML=q.diag.options.map((o:string,i:number)=>`<kbd>${i+1}</kbd> ${esc(o)}`).join(' &nbsp; ');}
+  else{track.classList.remove('hidden');
+   zone.style.left=((q.center-q.zoneW/2)*100)+'%';zone.style.width=(q.zoneW*100)+'%';
+   perfect.style.left=((q.center-.035)*100)+'%';perfect.style.width='7%';
+   needle.style.left=(q.pos*100)+'%';
+   $('#mechPanelFoot').textContent=q.variant==='shot'
+    ?(q.shot.power===null?'Bấm E canh lực (vùng xanh là lực chuẩn)':'Bấm E canh góc (giữa là chuẩn)')
+    :`Bấm E / Space trong vùng xanh • trượt ${q.misses}/3`;}
+ }else if(rv.fish){const f=rv.fish;track.classList.remove('hidden');
+  $('#mechStep').textContent=`Câu cá ${f.caught}/${f.target}`;
+  $('#mechFeedback').textContent=f.phase==='bite'?'CÁ CẮN!':f.phase==='nibble'?'Cá rỉa mồi…':'';
+  zone.style.left='30%';zone.style.width='46%';perfect.style.left='44%';perfect.style.width='18%';
+  needle.style.left=(f.tension*100)+'%';
+  $('#mechPanelFoot').textContent=f.phase==='reel'
+   ?`Giữ E kéo, nhả E khi căng • kéo vào ${Math.round(f.reel*100)}%`
+   :`Chờ phao chìm hẳn rồi bấm E • cá thoát ${f.escapes}/3`;}
+}
+requestAnimationFrame(updateMechUI);
+input('#playerName').value=game.save.name;select('#avatar').value=['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD';
+const params=new URLSearchParams(location.search);const inviteCode=(params.get('room')||'').replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+if(inviteCode)input('#joinCode').value=inviteCode.slice(0,6);
+const recentCode=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
+if(/^[A-HJ-NP-Z2-9]{6}$/.test(recentCode))$('#recent').textContent='Gần nhất · '+recentCode;
+function identity(){game.setNameAvatar(input('#playerName').value.trim()||'Người chơi',select('#avatar').value);return {name:game.save.name,avatar:game.save.avatar};}
+function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');hud.classList.remove('hidden');game.audio.resume();
+ if(game.camera.fov!==58){game.camera.fov=58;game.camera.updateProjectionMatrix();}
+ // Solo: take the mouse in the same click gesture. Online flows pass
+ // lock=false — the lobby needs a visible cursor for room management.
+ if(lock)relock();}
+$('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;identity();game.startSolo();enterGame(true);});
+const netBusy=()=>game.mode==='online'&&(game.net.status==='connecting'||game.net.status==='connected'||game.net.status==='reconnecting');
+$('#create').addEventListener('click',()=>{if(mobileGateBlocks())return;if(netBusy())return;const id=identity();game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);enterGame();showLobby();});
+$('#join').addEventListener('click',()=>{if(mobileGateBlocks())return;if(netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+ if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
+ input('#joinCode').value=code;const id=identity();
+ // Only leave the menu once the join attempt is actually under way; a
+ // synchronously rejected code stays on the menu with the error toast.
+ if(!game.net.join(code,id.name,id.avatar,game.appearance))return;
+ game.startOnline();enterGame();showLobby();});
+$('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
+ if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
+function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');lobbySig='';renderLobby();}
+let lobbySig='';
+function quitToMenu(forget=false){returnToPause=null;document.exitPointerLock?.();
+ document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'));
+ if(phone.classList.contains('open'))togglePhone(false,false);
+ game.stopToMenu(forget);hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');startMenuCamera();syncVoiceUI();refreshBackupHint();resetHistory();
+ if(forget)toast('Đã rời hẳn phòng và xóa ghế/backup của bạn trên máy này. Nếu bạn là người cuối cùng, phòng đã bị xóa.');}
+// ---- Backup phòng: xuất/nhập file JSON + rời hẳn (2 chạm xác nhận) ----
+function backupCode(){const typed=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+ return game.net.code||(/^[A-HJ-NP-Z2-9]{6}$/.test(typed)?typed:'')||game.net.lastRoomCode();}
+function refreshBackupHint(){const code=backupCode();const hint=$('#backupHint');if(!hint)return;
+ hint.textContent=code&&game.net.hasRoomBackup(code)
+  ?`Đã có sao lưu phòng ${code} trên máy này. Xuất file để gửi đồng đội khôi phục.`
+  :'Phòng lưu dài hạn — mai vào lại cùng mã. Xuất file để giữ bản sao riêng.';
+ const recent=game.net.lastRoomCode();
+ if(recent)$('#recent').textContent='Gần nhất · '+recent;}
+function exportBackup(){const code=backupCode();
+ const json=code?game.net.exportRoomBackup(code):null;
+ if(!json){toast(code?`Chưa có backup cho phòng ${code} trên máy này. Vào phòng một lần để game lưu backup.`:'Chưa có phòng nào để xuất backup. Tạo/vào phòng trước nhé.');return;}
+ const blob=new Blob([json],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+ a.download=`veloura-room-${code}.json`;a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+ navigator.clipboard?.writeText(json).catch(()=>{});
+ toast(`Đã xuất backup phòng ${code} (file veloura-room-${code}.json, đồng thời đã sao chép). Giữ file này riêng tư.`);}
+async function importBackupFile(file:File){let text='';
+ try{text=await file.text();}catch{toast('Không đọc được file backup.');return;}
+ const res=game.net.importRoomBackup(text);
+ if(!res.ok){toast(res.error);return;}
+ input('#joinCode').value=res.code;refreshBackupHint();
+ toast(`Đã nhập backup phòng ${res.code} (bản v${res.version}). Bấm Tham gia để vào/khôi phục phòng bằng mã này.`);}
+function armForget(btn:HTMLElement){if(btn.dataset.armed==='1'){quitToMenu(true);return;}
+ btn.dataset.armed='1';btn.textContent='Bấm lại để rời hẳn / xóa ghế của tôi';
+ setTimeout(()=>{if(btn.isConnected){btn.dataset.armed='';}},5000);}
+function renderLobby(){const s=game.state();
+ const me=s.players.find((p:any)=>p.id===game.net.playerId);
+ const sig=JSON.stringify([s.code,s.roomName,s.locked,s.netStatus,s.netError,s.reconnectAttempt,s.persistent,s.restored,s.hasRoomBackup,
+  s.players.map((p:any)=>[p.id,p.name,p.avatar,p.host,p.ready,p.connected,p.mic,p.id===game.net.playerId?s.ping:p.ping])]);
+ if(sig===lobbySig)return;lobbySig=sig;
+ const invite=s.code?`${location.origin}${location.pathname}?room=${s.code}`:'';
+ const statusLine=s.netStatus==='connected'?'Đã kết nối máy chủ':s.netStatus==='reconnecting'?`Mất kết nối — đang thử lại lần ${s.reconnectAttempt}, ghế được giữ 2 phút`
+  :s.netStatus==='error'?'Không vào được phòng':'Đang kết nối máy chủ…';
+ lobby.innerHTML=`<h2 style="margin-top:0">${esc(s.roomName||'Căn cứ Ánh Dương')}</h2><div class="small">Mã phòng</div><div class="code">${esc(s.code||'••••••')}</div>
+ ${s.code?`<div class="room-badges">${s.persistent?'<span class="room-badge ok">Phòng lưu dài hạn · mai vào lại cùng mã</span>':'<span class="room-badge">Phòng tạm</span>'}${s.restored?'<span class="room-badge ok">Đã khôi phục từ bản lưu</span>':''}${s.hasRoomBackup?'<span class="room-badge">Đã có backup trên máy này</span>':''}</div>`:''}
+ <p class="small">${esc(statusLine)}${s.code?` • Ping ${s.ping} ms`:''}</p>
+ ${s.netStatus==='error'?`<p class="small" style="color:#e8a08a">${esc(s.netError||'Không vào được phòng.')}</p>
+ <div class="row" style="margin-top:10px;flex-wrap:wrap"><button id="retryJoin">Thử lại</button><button id="lobbyQuit" class="ghost">Về menu chính</button></div>`:`
+ <p class="small">Link mời: <span style="word-break:break-all">${esc(invite||'Đang tạo phòng…')}</span></p>
+ <div class="col">${s.players.map((p:any)=>`<div class="card row" style="justify-content:space-between"><span>${esc(p.avatar)} <b>${esc(p.name)}</b> ${p.host?'(chủ phòng)':''}${p.id===game.net.playerId?' (bạn)':''}<br><span class="small">${p.connected?'Đang kết nối':'Mất kết nối — giữ ghế 2 phút'} • Ping ${p.id===game.net.playerId?s.ping:p.ping} ms • Mic ${p.mic?'bật':'tắt'}</span></span><b>${p.ready?'✓ Sẵn sàng':'Chưa sẵn sàng'}</b></div>`).join('')||'<p>Đang kết nối máy chủ…</p>'}</div>
+ <div class="row" style="margin-top:14px;flex-wrap:wrap"><button id="readyBtn" ${me?'':'disabled'}>${me?.ready?'Hủy sẵn sàng':'Sẵn sàng'}</button><button id="copyInvite" class="secondary" ${s.code?'':'disabled'}>Sao chép link mời</button><button id="copyCode" class="secondary" ${s.code?'':'disabled'}>Sao chép mã</button><button id="lockBtn" class="ghost" ${s.isHost?'':'disabled title="Chỉ chủ phòng khóa được phòng"'}>${s.locked?'Mở khóa phòng':'Khóa phòng'}</button><button id="enterWorld">Vào thành phố</button><button id="exportBackupLobby" class="secondary" ${s.code?'':'disabled'}>Xuất bản sao lưu</button><button id="lobbyQuit" class="ghost">Về menu (giữ phòng)</button><button id="forgetRoomLobby" class="ghost danger">Rời hẳn / xóa ghế của tôi</button></div>
+ <p class="small">Về menu vẫn giữ phòng và ghế: mai nhập lại cùng mã để chơi tiếp. Rời hẳn sẽ xóa ghế của bạn (người cuối cùng rời hẳn thì phòng bị xóa). Phòng tối đa 2 người. Người thứ ba sẽ bị từ chối rõ ràng.${s.locked?' Phòng đang khóa: người mới không vào được, đồng đội cũ vẫn nối lại được.':''}</p>`}`;
+ const retryBtn=$('#retryJoin');if(retryBtn)retryBtn.addEventListener('click',()=>{game.netError='';game.net.retry();lobbySig='';renderLobby();});
+ const quitBtn=$('#lobbyQuit');if(quitBtn)quitBtn.addEventListener('click',()=>quitToMenu(false));
+ const readyBtn=$('#readyBtn');if(readyBtn)readyBtn.addEventListener('click',()=>game.net.send({type:'ready',ready:!me?.ready}));
+ const lockBtn=$('#lockBtn');if(lockBtn)lockBtn.addEventListener('click',()=>{if(s.isHost)game.net.send({type:'lock',locked:!s.locked});});
+ const enterBtn=$('#enterWorld');if(enterBtn)enterBtn.addEventListener('click',()=>{lobby.classList.add('hidden');relock();});
+ const copy=async(text:string)=>{if(!text)return;try{await navigator.clipboard.writeText(text);toast('Đã sao chép.');}catch{toast('Không sao chép tự động được — hãy chọn và sao chép thủ công: '+text);}};
+ const ci=$('#copyInvite');if(ci)ci.addEventListener('click',()=>copy(invite));
+ const cc=$('#copyCode');if(cc)cc.addEventListener('click',()=>copy(s.code));
+ const eb=$('#exportBackupLobby');if(eb)eb.addEventListener('click',exportBackup);
+ const fr=$('#forgetRoomLobby');if(fr)fr.addEventListener('click',()=>armForget(fr));}
+// Re-render the lobby the moment the connection state changes (join rejected,
+// reconnecting, welcomed) instead of waiting for the 240ms UI interval — a
+// failed join must show the error + retry/menu buttons immediately, never an
+// empty lobby with no way back.
+{const prevStatus=game.net.onStatus,prevError=game.net.onError;
+ game.net.onStatus=(st,detail)=>{prevStatus(st,detail);if(!lobby.classList.contains('hidden'))renderLobby();};
+ game.net.onError=m=>{prevError(m);if(!lobby.classList.contains('hidden'))renderLobby();};}
+let toastTimer=0;function toast(m:string){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),4200) as any;}
+game.events.on('toast',toast);game.events.on('dialogue',d=>{($('#dialogue h2') as HTMLElement).textContent=d.name;$('#dialogueText').textContent=d.text;pushLayer('dialogue');dialogue.classList.add('open');game.paused=true;document.exitPointerLock?.();});
+// ---- History API layers ----
+// Browser Back closes the top UI layer first (modal/phone/settings/
+// pause/credits/mobile gate), then leaves gameplay to the menu (room and
+// save kept), and only at the menu root does Back leave the site.
+// Forward reopens a named layer. URLs never change, so ?room= invite
+// links and refresh keep working exactly as before.
+let histDepth=0,histSuppress=false,histResetting=false,histReopening=false;
+try{history.replaceState({veloura:'menu',depth:0},'',location.href);}catch{/* file:// */ }
+function pushLayer(name:string){
+ if(histResetting||histReopening)return;
+ histDepth++;
+ try{history.pushState({veloura:name,depth:histDepth},'',location.href);}catch{/* ignore */ }}
+function syncHistoryClose(name:string){
+ if(histResetting||histDepth<=0)return;
+ const cur=(history.state as any)?.veloura;
+ if(cur!==name)return;
+ histSuppress=true;histDepth--;
+ try{history.back();}catch{histSuppress=false;}}
+function resetHistory(){
+ if(histDepth<=0)return;
+ histResetting=true;histSuppress=true;
+ const d=histDepth;histDepth=0;
+ try{history.go(-d);}catch{histSuppress=false;}
+ setTimeout(()=>{histResetting=false;},0);}
+function closeTopLayer():boolean{
+ if(mobileGate.classList.contains('open')){hideMobileGate();return true;}
+ if(creditsModal.classList.contains('open')){closeCredits();return true;}
+ if(phone.classList.contains('open')){togglePhone(false);return true;}
+ const open=[...document.querySelectorAll('.modal.open')] as HTMLElement[];
+ if(open.length){closeModal(open[open.length-1]);return true;}
+ if(!lobby.classList.contains('hidden')){quitToMenu(false);return true;}
+ return false;}
+function reopenLayer(name:string){
+ // Forward reuses the existing history entry; opening the layer must
+ // not push a duplicate entry (depth drift verified in browser test).
+ histReopening=true;
+ try{reopenLayerInner(name);}finally{histReopening=false;}}
+function reopenLayerInner(name:string){
+ if(name==='phone'){if(game.playing)togglePhone(true);return;}
+ if(name==='credits'){openCredits();return;}
+ if(name==='mobileGate'){showMobileGate();return;}
+ const m=document.getElementById(name);
+ if(m&&m.classList.contains('modal')&&!m.classList.contains('open')){
+  if(name==='customize')buildCustomize();
+  if(name==='garage')buildGarage();
+  openModal(m);}}
+addEventListener('popstate',e=>{
+ const st=e.state as any;
+ const target=typeof st?.depth==='number'?st.depth:0;
+ if(histSuppress){histSuppress=false;histDepth=target;return;}
+ const goingBack=target<histDepth;
+ histDepth=target;
+ try{
+  if(goingBack){
+   if(closeTopLayer())return;
+   if(game.playing){quitToMenu(false);return;}
+   // Menu root: do nothing — the next Back leaves the site.
+  }else if(st?.veloura&&st.veloura!=='menu'&&st.veloura!=='game'&&st.veloura!=='lobby'){
+   reopenLayer(st.veloura);
+  }
+ }catch{/* layer not ready yet during load */ }});
+// ---- Cursor / pointer-lock lifecycle ----
+// Gameplay = pointer locked (cursor hidden, mouse look). Any overlay
+// (pause/settings/phone/dialogue/result) = cursor visible. Closing the
+// last overlay while playing must hand the mouse back to the game
+// immediately — the old code only unpaused, leaving a visible cursor and
+// no mouse-look until the player happened to click the canvas.
+let returnToPause:HTMLElement|null=null;
+let relockTimer=0;
+const anyOverlayOpen=()=>!!document.querySelector('.modal.open')||phone.classList.contains('open');
+function relock(){
+ if(!game.playing||game.paused||anyOverlayOpen()||!lobby.classList.contains('hidden'))return;
+ const canvas=game.renderer.domElement;
+ if(document.pointerLockElement===canvas)return;
+ try{const r=(canvas.requestPointerLock as any)?.call(canvas);
+  // Chrome rejects relock for ~1.3s after an Esc exit; retry once so
+  // Resume right after Esc still ends locked instead of cursor-visible.
+  if(r&&typeof r.catch==='function')r.catch(()=>{clearTimeout(relockTimer);
+   relockTimer=setTimeout(()=>relock(),1450) as any;});
+ }catch{/* pointer lock unavailable: drag-look still works */}
+}
+function openModal(m:HTMLElement,fromPause=false){
+ if(fromPause)returnToPause=m;
+ if(m===settings)refreshBackupHint();
+ if(!m.classList.contains('open'))pushLayer(m.id);
+ m.classList.add('open');game.paused=game.playing;document.exitPointerLock?.();}
+function closeModal(m:HTMLElement){
+ syncHistoryClose(m.id);
+ m.classList.remove('open');
+ if(returnToPause===m){returnToPause=null;
+  if(game.playing){pause.classList.add('open');game.paused=true;return;}}
+ game.paused=game.playing&&anyOverlayOpen();
+ if(game.playing&&!game.paused)relock();
+}
+// Esc while pointer-locked exits the lock and Chrome swallows the keydown,
+// so the unlock itself is the pause signal. Intentional unlocks (opening
+// an overlay) already have that overlay open and are ignored here; the
+// lobby keeps its cursor for room management.
+game.events.on('state',(st:any)=>{
+ if(st?.pointerUnlocked&&game.playing&&!anyOverlayOpen()&&lobby.classList.contains('hidden'))
+  openModal(pause);});
+$('#settingsBtn').addEventListener('click',()=>openModal(settings));$('#hudSettingsBtn').addEventListener('click',()=>openModal(settings));$('#customizeBtn').addEventListener('click',()=>{buildCustomize();openModal(customize);});
+$('#garageBtn').addEventListener('click',()=>{buildGarage();openModal(garage);});$('#pauseBtn').addEventListener('click',()=>openModal(pause));
+$('#phoneBtn').addEventListener('click',()=>togglePhone());$('#phoneClose').addEventListener('click',()=>togglePhone(false));
+$('#phoneBack').addEventListener('click',()=>$('#phoneSheet').classList.remove('open'));
+function togglePhone(force?:boolean,relockAfter=true){
+ const wasOpen=phone.classList.contains('open');
+ phone.classList.toggle('open',force);
+ if(phone.classList.contains('open')&&!wasOpen)pushLayer('phone');
+ if(!phone.classList.contains('open')&&wasOpen)syncHistoryClose('phone');
+ game.paused=game.playing&&(phone.classList.contains('open')||!!document.querySelector('.modal.open'));
+ if(!phone.classList.contains('open')){$('#phoneSheet').classList.remove('open');
+  if(relockAfter&&game.playing&&!game.paused)relock();}
+ else document.exitPointerLock?.();}
+let micBusy=false;
+let voiceUiSig='';
+function syncVoiceUI(){const v=game.voice;const on=v.micLive;
+ const sig=[v.state,v.enabled,on,v.speaking,v.ptt,v.deafened].join('|');
+ if(sig===voiceUiSig)return;voiceUiSig=sig;
+ // requesting/error precede !enabled: enable() leaves enabled=false while
+ // asking and after a denial, so checking !enabled first hid both states
+ // behind a plain 'Mic tắt' (verified in E2E mic-denied flow).
+ $('#micLabel').textContent=v.state==='requesting'?'Đang xin quyền…'
+  :v.state==='failed'||v.state==='error'?'Voice lỗi · bấm gọi lại'
+  :!v.enabled?'Mic tắt'
+  :v.state==='connecting'?'Voice đang nối…'
+  :on?(v.speaking?'Đang nói':'Mic bật'):v.ptt?'Giữ T để nói':'Mic tắt tiếng';
+ $('#micBtn').classList.toggle('on',on);$('#micBtn').classList.toggle('off',!on);
+ ($('#micBtn') as HTMLElement).style.boxShadow=v.speaking?'0 0 0 2px rgba(150,200,140,.75)':'';
+ $('#deafenLabel').textContent=v.deafened?'Loa tắt':'Loa bật';
+ $('#deafenBtn').classList.toggle('on',!v.deafened&&v.state==='connected');$('#deafenBtn').classList.toggle('off',v.deafened);}
+$('#micBtn').addEventListener('click',async()=>{if(micBusy)return;micBusy=true;syncVoiceUI();
+ try{if(!game.voice.enabled){const ok=await game.voice.enable();if(ok){await game.voice.call();refreshMicDevices();}}
+  // Voice failed/error is not terminal: Mic retries the call (fresh ICE
+  // budget) instead of only toggling mute on a dead peer connection.
+  else if(game.voice.state==='failed'||game.voice.state==='error'){
+   game.voice.setMuted(false);
+   const ok=await game.voice.enable();if(ok)await game.voice.call();}
+  else game.voice.setMuted(!game.voice.muted);}finally{micBusy=false;syncVoiceUI();}});
+$('#deafenBtn').addEventListener('click',()=>{game.voice.setDeafened(!game.voice.deafened);syncVoiceUI();});
+game.voice.onSpeaking=()=>syncVoiceUI();
+async function refreshMicDevices(){const list=await game.voice.listDevices();if(!list.length)return;
+ const sel=select('#micDevice');const cur=game.voice.deviceId;
+ sel.innerHTML='<option value="">Mặc định của hệ thống</option>'+list.map(d=>`<option value="${esc(d.deviceId)}">${esc(d.label)}</option>`).join('');
+ sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';}
+$('#resume').addEventListener('click',()=>closeModal(pause));
+$('#pauseSettings').addEventListener('click',()=>{pause.classList.remove('open');openModal(settings,true);});
+$('#pauseCustomize').addEventListener('click',()=>{pause.classList.remove('open');buildCustomize();openModal(customize,true);});
+$('#saveNow').addEventListener('click',()=>{game.persist();game.flushPersist();toast('Đã lưu tiến trình trên trình duyệt này.');});
+$('#exportBackup').addEventListener('click',exportBackup);
+$('#exportBackupPause').addEventListener('click',()=>{if(game.mode!=='online'){toast('Xuất backup phòng cần đang ở trong phòng online (hoặc xuất từ menu chính).');return;}exportBackup();});
+$('#importBackupBtn').addEventListener('click',()=>input('#importBackupFile').click());
+input('#importBackupFile').addEventListener('change',()=>{const f=input('#importBackupFile').files?.[0];if(f)importBackupFile(f);input('#importBackupFile').value='';});
+input('#joinCode').addEventListener('input',refreshBackupHint);
+$('#forgetRoomPause').addEventListener('click',e=>{if(game.mode!=='online'){toast('Bạn đang chơi một mình, không có phòng để rời hẳn.');return;}armForget(e.currentTarget as HTMLElement);});
+refreshBackupHint();
+$('#quit').addEventListener('click',()=>{pause.classList.remove('open');quitToMenu();});
+// settings wiring
+select('#quality').value=game.save.settings.quality||'auto';select('#fpsCap').value=String(game.save.settings.fpsCap||0);
+input('#musicVol').value=game.save.settings.music;input('#sfxVol').value=game.save.settings.sfx;input('#sens').value=game.save.settings.sensitivity;input('#shake').checked=game.save.settings.cameraShake;
+input('#voiceVol').value=game.save.settings.voice??.85;game.voice.setVolume(Number(input('#voiceVol').value));
+select('#voiceMode').value=game.save.settings.voiceMode==='proximity'?'proximity':'party';game.voice.setMode(select('#voiceMode').value as any);
+input('#voicePtt').checked=!!game.save.settings.voicePtt;game.voice.setPttMode(input('#voicePtt').checked);syncVoiceUI();
+select('#quality').addEventListener('change',e=>game.setQuality((e.target as HTMLSelectElement).value));
+select('#fpsCap').addEventListener('change',e=>game.setFpsCap(Number((e.target as HTMLSelectElement).value)));
+const vol=()=>{game.audio.resume();game.audio.setVolumes(Number(input('#musicVol').value),Number(input('#sfxVol').value));game.voice.setVolume(Number(input('#voiceVol').value));
+ game.save.settings.music=Number(input('#musicVol').value);game.save.settings.sfx=Number(input('#sfxVol').value);game.save.settings.voice=Number(input('#voiceVol').value);game.persist();};
+select('#voiceMode').addEventListener('change',()=>{const m=select('#voiceMode').value as 'party'|'proximity';game.voice.setMode(m);game.save.settings.voiceMode=m;game.persist();
+ toast(m==='proximity'?'Voice theo khoảng cách: càng xa đồng đội càng nhỏ tiếng.':'Voice party: luôn nghe rõ đồng đội.');});
+input('#voicePtt').addEventListener('change',()=>{game.voice.setPttMode(input('#voicePtt').checked);game.save.settings.voicePtt=input('#voicePtt').checked;game.persist();syncVoiceUI();});
+select('#micDevice').addEventListener('change',async()=>{await game.voice.setDevice(select('#micDevice').value);syncVoiceUI();});
+select('#micDevice').addEventListener('focus',()=>{if(game.voice.enabled)refreshMicDevices();});
+['#musicVol','#sfxVol','#voiceVol'].forEach(s=>input(s).addEventListener('input',vol));
+input('#sens').addEventListener('input',()=>{game.save.settings.sensitivity=Number(input('#sens').value);game.persist();});
+input('#shake').addEventListener('change',()=>{game.save.settings.cameraShake=input('#shake').checked;game.persist();});
+$('#applyEnv').addEventListener('click',()=>{const t=Number(select('#timeSel').value);const w=t>22?'mưa lớn':select('#weatherSel').value;game.setTimeWeather(t,w);toast('Đã đổi thời gian/thời tiết.');});
+$('#benchmark').addEventListener('click',()=>{if(!game.playing){toast('Hãy vào thành phố trước, rồi chạy benchmark trong lúc di chuyển/lái xe để số liệu đúng cảnh chơi.');return;}returnToPause=null;closeModal(settings);game.benchmark();});
+$('#debugBtn').addEventListener('click',()=>toggleDebug());
+// Exposure theo giờ/thời tiết: trưa không cháy sáng, đêm không đen kịt.
+// Áp mượt trong vòng UI 240ms (kể cả ở menu, nơi cảnh 3D vẫn render nền).
+function applyExposure(){
+ // Menu gets a gentle exposure lift so the city backdrop reads warm and
+ // premium behind the glass panel; it eases back to the gameplay value
+ // through the same smoothing once the menu closes.
+ const menuLift=menu.classList.contains('hidden')?1:1.34;
+ const target=Math.min(1.52,exposureForTime(game.time,game.weather)*menuLift);
+ const cur=game.renderer.toneMappingExposure;
+ const next=cur+(target-cur)*.4;
+ game.renderer.toneMappingExposure=Math.abs(target-next)<.002?target:+next.toFixed(3);
+}
+const QUALITY_LABEL:Record<string,string>={potato:'Potato',verylow:'Very Low',low:'Low',medium:'Medium',high:'High',ultra:'Ultra',cinematic:'Cinematic',custom:'Tùy chỉnh'};
+let qualityInfoCache='';
+function updateQualityInfo(){
+ const q=game.quality.settings,pr=effectivePixelRatio(q,devicePixelRatio||1);
+ const mode=game.quality.mode==='auto'
+  ?`Tự động · đang ở ${QUALITY_LABEL[game.quality.level]}${game.quality.trim<1?' · scale ×'+game.quality.trim:''}`
+  :QUALITY_LABEL[game.quality.mode]||game.quality.mode;
+ const text=`${mode} — render ${Math.round(innerWidth*pr)}×${Math.round(innerHeight*pr)} (scale ${q.scale}×, pixel ratio ${pr.toFixed(2)}) · `+
+  `${q.post?`post + bloom ${q.bloom} + MSAA ${q.msaa||0}x`:'render trực tiếp, MSAA của renderer, không post'} · `+
+  `bóng ${q.shadow?`${q.shadow}px (phủ ±${Math.round(Math.min(q.shadowDist,Math.max(54,q.shadow*.04)))}m)`:'tắt'} · LOD ${q.lod}m · hạt ×${q.particles} · `+
+  `phơi sáng ${game.renderer.toneMappingExposure.toFixed(2)} (${fmtTime(game.time)} · ${game.weather})`;
+ if(text!==qualityInfoCache){qualityInfoCache=text;$('#qualityInfo').textContent=text;}
+}
+select('#quality').addEventListener('change',updateQualityInfo);
+addEventListener('resize',()=>{updateQualityInfo();lastMinimapDraw=0;});
+let benchmarkInfoCache='';
+function updateBenchmarkInfo(s:any){
+ const b=s?.benchmark;if(!b)return;
+ const text=`Benchmark gần nhất${b.interrupted?' (gián đoạn)':''}: TB ${b.avgFps} FPS · 1% low ${b.low1Fps} · 0,1% low ${b.low01Fps} · `+
+  `frame TB ${b.avgFrameMs}ms (p95 ${b.p95FrameMs}ms, p99 ${b.p99FrameMs}ms, xấu nhất ${b.worstFrameMs}ms) · ${b.frames} frame/${b.seconds}s · `+
+  `${b.avgDrawCalls} draw calls · ${Number(b.avgTriangles).toLocaleString('vi-VN')} tam giác · `+
+  `render ${b.resolution} · post ${b.post?'bật':'tắt'}${b.post?` MSAA ${b.msaa}x`:''} · chất lượng ${b.quality}/${b.qualityLevel}`+
+  `${b.fpsCap?` · giới hạn ${b.fpsCap} FPS (số liệu bị trần này chặn)`:''}. `+
+  `Sim ${b.avgSimMs}ms / render-submit ${b.avgRenderMs}ms là thời gian CPU, không phải GPU time.`+
+  (b.budget?` Budget ${b.qualityLevel}: ${b.budget.overBudget?'VƯỢT — '+b.budget.violations.join(', '):'trong budget'}.`:'');
+ if(text!==benchmarkInfoCache){benchmarkInfoCache=text;$('#benchmarkInfo').textContent=text;}
+}
+applyExposure();updateQualityInfo();
+function toggleDebug(){game.debug=!game.debug;$('#debug').style.display=game.debug?'block':'none';if(game.debug){$('#debugStats').textContent=JSON.stringify(game.state(),null,2);openModal(debugPanel);}}
+// customization
+function buildCustomize(){const a={...game.appearance};const grid=$('#customGrid');
+ const color=(k:keyof Appearance,label:string)=>`<label>${label}<input type="color" data-k="${k}" value="${a[k]}"></label>`;
+ const sel=(k:keyof Appearance,label:string,opts:string[])=>`<label>${label}<select data-k="${k}">${opts.map((o,i)=>`<option value="${i}" ${a[k]===i?'selected':''}>${o}</option>`).join('')}</select></label>`;
+ grid.innerHTML=[color('skin','Màu da'),color('hair','Màu tóc'),sel('hairStyle','Kiểu tóc',['Ngắn gọn','Mái lệch','Buộc đuôi','Vuốt dựng','Búi cao']),sel('face','Khuôn mặt',['Thân thiện','Điềm tĩnh','Cá tính']),
+ color('shirt','Áo'),color('pants','Quần'),color('shoes','Giày'),sel('hat','Mũ',['Không mũ','Mũ lưỡi trai','Mũ cói']),sel('glasses','Kính',['Không kính','Kính cận','Kính mát']),
+ sel('backpack','Balo',['Không balo','Balo đỏ','Balo xanh']),sel('accessory','Phụ kiện',['Không','Đồng hồ'])].join('');
+ grid.parentElement?.querySelector('.preset-row')?.remove();
+ const presets=document.createElement('div');presets.className='row preset-row';presets.style.marginTop='14px';
+ presets.innerHTML='<button class="secondary" data-preset="street">Trang phục phố</button><button class="secondary" data-preset="beach">Đi biển</button><button class="secondary" data-preset="rider">Lái xe</button><button class="secondary" data-preset="night">Đêm thành phố</button>';
+ grid.after(presets);presets.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{const k=(b as HTMLElement).dataset.preset;
+  const p:any={street:{shirt:'#e8e3d8',pants:'#26384f',hat:1,backpack:1},beach:{shirt:'#3a8ea5',pants:'#e8c98a',hat:2,glasses:2,backpack:0},rider:{shirt:'#2d3438',pants:'#1c2733',hat:0,glasses:2,backpack:2},night:{shirt:'#26384f',pants:'#141c26',hat:0,glasses:0,backpack:1}}[String(k)];
+  Object.assign(a,p);game.setAppearance(a);buildCustomize();}));
+ grid.querySelectorAll('[data-k]').forEach(inp=>inp.addEventListener('input',()=>{const k=(inp as HTMLElement).dataset.k as keyof Appearance;const v=(inp as HTMLInputElement).value;
+   (a as any)[k]=inp.tagName==='SELECT'?Number(v):v;game.setAppearance(a);}));}
+// garage
+function buildGarage(){const grid=$('#garageGrid');grid.innerHTML=Object.values(VEHICLES).map(v=>{const owned=game.save.ownedVehicles.includes(v.kind);
+ return `<div class="card"><h3>${v.name}</h3><p class="small">Tốc độ tối đa ${Math.round(v.maxSpeed*3.6)} km/h • ${v.seats} chỗ<br>${owned?'Đã sở hữu':'Giá '+v.price.toLocaleString('vi-VN')+' xu'}</p><button data-buy="${v.kind}">${owned?'Triệu hồi xe':'Mua xe'}</button></div>`;}).join('');
+ grid.querySelectorAll('[data-buy]').forEach(b=>b.addEventListener('click',()=>{if(game.buyVehicle((b as HTMLElement).dataset.buy as VehicleKind))closeModal(garage);}));
+ select('#garageKind').innerHTML=Object.values(VEHICLES).map(v=>`<option value="${v.kind}">${v.name}</option>`).join('');}
+$('#applyCar').addEventListener('click',()=>game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value));
+garage.querySelectorAll('[data-up]').forEach(b=>b.addEventListener('click',()=>game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value,(b as HTMLElement).dataset.up)));
+// ---- Nhà đất (vòng D): mua/thuê/vào nhà/mời bạn/trang trí nội thất ----
+const housingColor:Record<string,number>={};
+function renderHousing(body:HTMLElement){
+ const hs=game.housingState();const scroll=body.scrollTop;
+ const partnerOnline=game.mode==='online'&&game.state().players.some((p:any)=>p.id!==game.net.playerId&&p.connected);
+ let html=`<div class="app-hero"><span class="app-eyebrow">Nhà đất Vịnh Dương</span>
+  <h3>${hs.inside?esc(hs.homeName)+(hs.guest?' · nhà của '+esc(hs.ownerName):' · nhà của bạn'):'Chọn một mái nhà ở Vịnh Dương'}</h3>
+  <p>${hs.inside?(hs.guest?'Bạn là khách: xem được toàn bộ nội thất, chỉ chủ nhà mới sửa được.'
+    :`Nội thất ${hs.slotsUsed}/${hs.slotsMax} món. Đặt món mới bên dưới, hoặc R xoay · Z di chuyển · X bán lại món gần nhất trong nhà.`)
+   :'Mua đứt hoặc thuê 7 ngày. Tới cửa nhà bấm E để vào; online thì đi/lái tới cửa, không dịch chuyển tức thời.'}</p>
+  <div class="app-meta"><span>${game.money.toLocaleString('vi-VN')} xu</span><span>Cấp ${game.level}</span></div></div>`;
+ if(hs.pendingInvite)html+=`<div class="housing-banner"><b>${esc(hs.pendingInvite.ownerName)}</b> mời bạn vào ${esc(hs.pendingInvite.homeName)}.
+  <div class="home-actions"><button data-hact="accept-invite">Nhận lời mời</button>
+  <button class="ghost" data-hact="decline-invite">Từ chối</button></div></div>`;
+ if(hs.guestPass&&!hs.inside)html+=`<div class="housing-banner">Bạn có quyền vào ${esc(hs.guestPass.homeName)} của ${esc(hs.guestPass.ownerName)} (khách, chỉ xem). Tới cửa nhà rồi bấm E.</div>`;
+ html+='<p class="app-section">Nhà của bạn & nhà đang bán</p>';
+ for(const hd of HOMES){const acc=game.homeAccess(hd.id);
+  const dist=Math.round(Math.hypot(hd.x-game.pos.x,hd.z+2.4-game.pos.z));
+  const insideThis=hs.inside&&hs.homeId===hd.id;
+  const invitedHere=hs.invitedGuest?.homeId===hd.id;
+  html+=`<div class="home-card"><div class="home-head"><b>${esc(hd.name)}</b>
+   <span class="status-pill ${acc.access?'ok':acc.rentedUntil?'warn':''}">${esc(acc.label)}</span></div>
+   <small>${esc(hd.district)} · ${hd.w}×${hd.d} m · tối đa ${hd.slots} món · cách cửa ${dist} m<br>${esc(hd.desc)}</small>
+   <div class="home-actions">`;
+  if(insideThis)html+=`<button data-hact="exit">Ra ngoài (tới cửa bấm E)</button>`;
+  else if(acc.access)html+=`<button data-hact="enter" data-home="${hd.id}">Vào nhà</button>
+   <button class="secondary" data-hact="go" data-home="${hd.id}">${game.mode==='online'?'Đặt điểm đến cửa nhà':'Về cửa nhà'}</button>`;
+  else{const lvlOk=game.level>=hd.level;
+   html+=`<button data-hact="buy" data-home="${hd.id}" ${lvlOk&&game.money>=hd.price?'':'disabled'}>
+     Mua đứt ${hd.price.toLocaleString('vi-VN')} xu${lvlOk?'':' · cần cấp '+hd.level}</button>
+    <button class="secondary" data-hact="rent" data-home="${hd.id}" ${lvlOk&&game.money>=hd.rent?'':'disabled'}>
+     ${acc.rentedUntil?'Gia hạn thuê':'Thuê'} 7 ngày · ${hd.rent.toLocaleString('vi-VN')} xu</button>`;}
+  if(acc.access&&!hs.guest){
+   if(invitedHere)html+=`<button class="ghost" data-hact="revoke">Thu hồi lời mời khách</button>`;
+   else html+=`<button class="secondary" data-hact="invite" data-home="${hd.id}" ${partnerOnline?'':'disabled title="Cần đồng đội đang kết nối trong phòng online"'}>Mời bạn vào nhà</button>`;}
+  html+='</div></div>';}
+ if(hs.inside&&hs.canEdit){
+  html+=`<p class="app-section">Đặt nội thất mới · ${hs.slotsUsed}/${hs.slotsMax} món</p><div class="furn-grid">`;
+  for(const f of FURNITURE){const sel=housingColor[f.id]||0;
+   const can=game.level>=f.level&&game.money>=f.price&&hs.slotsUsed<hs.slotsMax;
+   html+=`<div class="furn-card"><b>${esc(f.name)}</b><small>${esc(f.cat)} · ${f.w}×${f.d} m<br>${esc(f.desc)}</small>
+    <div class="swatches">${f.colors.map((c,i)=>
+     `<button class="swatch ${i===sel?'sel':''}" data-swatch="${f.id}:${i}" style="background:${c.hex}" title="${esc(c.name)}" aria-label="Màu ${esc(c.name)}"></button>`).join('')}
+     <span>${esc(f.colors[sel].name)}</span></div>
+    <button data-hact="place" data-furn="${f.id}" ${can?'':'disabled'}>
+     ${game.level<f.level?'Cần cấp '+f.level:hs.slotsUsed>=hs.slotsMax?'Nhà đã đầy món':'Đặt · '+f.price.toLocaleString('vi-VN')+' xu'}</button></div>`;}
+  html+='</div>';
+  if(hs.decor.length){html+='<p class="app-section">Nội thất đã đặt</p>';
+   for(const it of hs.decor){const def=FURNITURE.find(f=>f.id===it.kind)!;
+    html+=`<div class="home-card"><div class="home-head"><b>${esc(it.name)}</b>
+     <span class="status-pill">${esc(def.colors[it.color]?.name||'')}</span></div>
+     <div class="home-actions">
+      <button class="secondary" data-hact="rotate" data-uid="${it.uid}">Xoay 45°</button>
+      <button class="secondary" data-hact="move" data-uid="${it.uid}">Di chuyển</button>
+      <button class="ghost" data-hact="sell" data-uid="${it.uid}">Bán lại ${Math.floor(def.price*.4).toLocaleString('vi-VN')} xu</button>
+     </div></div>`;}}
+ }else if(hs.inside&&hs.guest){
+  html+='<p class="app-section">Nội thất trong nhà (chỉ xem)</p>';
+  html+=hs.decor.length?hs.decor.map((it:any)=>{
+   const def=FURNITURE.find(f=>f.id===it.kind)!;
+   return `<div class="home-card"><div class="home-head"><b>${esc(it.name)}</b>
+    <span class="status-pill">${esc(def.colors[it.color]?.name||'')}</span></div></div>`;}).join('')
+   :'<p class="app-intro">Chủ nhà chưa đặt món nào.</p>';
+ }else{
+  html+='<p class="app-section">Nội thất (vào nhà của bạn để đặt)</p><div class="furn-grid">'
+   +FURNITURE.map(f=>`<div class="furn-card"><b>${esc(f.name)}</b>
+     <small>${esc(f.cat)} · ${f.w}×${f.d} m · cấp ${f.level}<br>${esc(f.desc)}</small>
+     <button disabled>${f.price.toLocaleString('vi-VN')} xu</button></div>`).join('')+'</div>';
+ }
+ body.innerHTML=html;body.scrollTop=scroll;
+ body.querySelectorAll('[data-swatch]').forEach(b=>b.addEventListener('click',()=>{
+  const [kind,idx]=String((b as HTMLElement).dataset.swatch).split(':');
+  housingColor[kind]=Number(idx);renderHousing(body);}));
+ body.querySelectorAll('[data-hact]').forEach(b=>b.addEventListener('click',()=>{
+  const act=String((b as HTMLElement).dataset.hact);
+  const homeId=String((b as HTMLElement).dataset.home||'');
+  const uid=String((b as HTMLElement).dataset.uid||'');
+  if(act==='buy')game.buyHome(homeId);
+  else if(act==='rent')game.rentHome(homeId);
+  else if(act==='go'){game.goHome(homeId);togglePhone(false);return;}
+  else if(act==='enter'){if(game.enterHome(homeId))togglePhone(false);else renderHousing(body);return;}
+  else if(act==='exit'){if(game.exitHome())togglePhone(false);return;}
+  else if(act==='invite')game.invitePartner(homeId);
+  else if(act==='revoke')game.revokeInvite();
+  else if(act==='accept-invite'){game.acceptInvite();togglePhone(false);return;}
+  else if(act==='decline-invite')game.declineInvite();
+  else if(act==='place'){const kind=String((b as HTMLElement).dataset.furn);
+   if(game.startPlacement(kind,housingColor[kind]||0))togglePhone(false);return;}
+  else if(act==='rotate')game.rotateFurniture(uid);
+  else if(act==='move'){if(game.moveFurniture(uid))togglePhone(false);return;}
+  else if(act==='sell')game.deleteFurniture(uid);
+  renderHousing(body);}));
+}
+// HUD trong nhà + modal lời mời vào nhà
+const housingHud=el(`<div id="housingHud" class="hidden" aria-live="polite"></div>`);app.appendChild(housingHud);
+const homeInviteModal=modal('homeInvite','Lời mời vào nhà',
+ `<p id="homeInviteText" style="font-size:16px;line-height:1.6"></p>
+  <div class="row" style="flex-wrap:wrap"><button id="homeInviteAccept">Nhận lời mời</button>
+  <button id="homeInviteDecline" class="ghost">Từ chối</button></div>`);
+let inviteShownFor='';
+$('#homeInviteAccept').addEventListener('click',()=>{
+ closeModal(homeInviteModal);game.acceptInvite();});
+$('#homeInviteDecline').addEventListener('click',()=>{
+ closeModal(homeInviteModal);game.declineInvite();});
+let housingHtmlCache='';
+function updateHousingUI(){const hs=game.housingState();
+ const show=game.playing&&(hs.inside||hs.placement);
+ housingHud.classList.toggle('hidden',!show);
+ const housingHtml=!show?'':hs.placement
+  ?`<b>Đặt ${esc(hs.placement.name)}</b><span>${hs.placement.valid?'Vị trí hợp lệ':'Vị trí vướng'} · đi tới chỗ đặt · <kbd>R</kbd> xoay · <kbd>E</kbd> đặt · <kbd>Q</kbd> hủy</span>`
+  :`<b>${esc(hs.homeName)}</b><span>${hs.guest?'Khách của '+esc(hs.ownerName)+' · chỉ xem nội thất'
+    :`Nhà của bạn · ${hs.slotsUsed}/${hs.slotsMax} món · <kbd>Tab</kbd> trang trí · <kbd>R</kbd> xoay · <kbd>Z</kbd> di chuyển · <kbd>X</kbd> bán lại`}</span>`;
+ if(housingHtml!==housingHtmlCache){housingHtmlCache=housingHtml;housingHud.innerHTML=housingHtml;}
+ const inv=hs.pendingInvite;
+ if(inv&&game.playing){const key=inv.homeId+inv.ownerName;
+  if(inviteShownFor!==key&&!homeInviteModal.classList.contains('open')){
+   inviteShownFor=key;
+   $('#homeInviteText').textContent=`${inv.ownerName} mời bạn vào ${inv.homeName}. Nhận lời mời để đặt điểm đến cửa nhà; tới nơi bấm E để vào xem nội thất (khách chỉ xem, chủ nhà mới sửa được).`;
+   openModal(homeInviteModal);}}
+ else if(!inv){inviteShownFor='';
+  if(homeInviteModal.classList.contains('open'))closeModal(homeInviteModal);}}
+
+// phone apps: every button performs a real action / shows real state
+phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',()=>{const appName=(b as HTMLElement).dataset.app!;const body=$('#phoneBody');const s=game.state();
+ if(appName!=='Gara'&&appName!=='Cài đặt'){$('#phoneAppTitle').textContent=appName;$('#phoneSheet').classList.add('open');body.scrollTop=0;}
+ if(appName==='Bản đồ'){body.innerHTML='<p class="app-intro">Chọn khu vực để đặt điểm đến trên bản đồ nhỏ.</p>'+DISTRICTS.map(d=>`<button class="app-row" data-district="${esc(d.name)}"><span class="app-row-main">${esc(d.name)}<small>${esc(d.desc)}</small></span><span class="app-row-side">${Math.round(Math.hypot(d.x-game.pos.x,d.z-game.pos.z))} m</span></button>`).join('');
+  body.querySelectorAll('[data-district]').forEach(x=>x.addEventListener('click',()=>{const d=DISTRICTS.find(d=>d.name===String((x as HTMLElement).dataset.district))!;game.setWaypoint(d.x,d.z,d.name);toast(game.mode==='online'?'Đã đặt và chia sẻ điểm đến: '+d.name:'Đã đặt điểm đến: '+d.name);togglePhone(false);}));}
+ else if(appName==='Nhiệm vụ'){const rv=game.runView();
+  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">${esc(s.district)}</span><h3>${esc(s.mission.title)}</h3><p>${esc(s.mission.objective)}</p>
+  <div class="bar"><i style="width:${s.mission.progress}%"></i></div><div class="app-meta"><span>Tiến độ chương</span><b>${s.mission.progress}%</b></div></div>`
+  +(rv?`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Đang thực hiện</span><h3>${esc(rv.title)}</h3>
+   <p>${esc(rv.objective)}</p><div class="app-meta"><span>${rv.score.toLocaleString('vi-VN')} điểm</span><span>Kỷ lục ${rv.best.toLocaleString('vi-VN')}</span></div>
+   <button id="abandonRun" class="ghost" style="margin-top:10px">Bỏ việc này (G)</button></div>`
+   :'<p class="app-intro" style="margin-top:10px">Chưa có việc nào đang chạy. Nhận việc ở app Công việc hoặc Hoạt động đôi.</p>')
+  +`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Cốt truyện: Tấm bản đồ mực xanh</span>
+   <p>${esc(s.story.chapterIntro)}</p>
+   <div class="app-meta"><span>Nợ chợ Vĩnh An</span><b>${s.story.debtPaid?'Đã trả':s.story.debt.toLocaleString('vi-VN')+' xu'}</b></div>
+   <div class="app-meta"><span>Manh mối</span><b>${s.story.clues.length}</b></div>
+   <div class="app-meta"><span>Kỷ vật</span><b>${s.story.keepsakes.length?esc(s.story.keepsakes.join(' • ')):'Chưa có'}</b></div>
+   ${Object.keys(s.story.rel).map(k=>`<div class="app-meta"><span>${esc(s.story.relNames[k as keyof typeof s.story.relNames])}</span><b>${s.story.rel[k as keyof typeof s.story.rel]>0?'+':''}${s.story.rel[k as keyof typeof s.story.rel]}</b></div>`).join('')}
+   ${s.story.clues.length?`<p class="app-note">Manh mối đã gom: ${esc(s.story.clues.join(' • '))}</p>`:''}
+   <p class="app-note">${esc(s.story.ending)} — ${esc(s.story.endingText)}</p></div>`
+  +s.story.epilogue.map((e:any)=>`<div class="app-row"><span class="app-row-main">${esc(e.title)}${e.done?' • xong':''}<small>${esc(e.desc)}</small></span></div>`).join('');
+  const ab=$('#abandonRun');if(ab)ab.addEventListener('click',()=>{game.abandonRun();togglePhone(false);});}
+ else if(appName==='Công việc'){body.innerHTML='<p class="app-intro">10 nghề, mỗi nghề có cấp độ, kỹ năng và bản chơi đôi.</p>'+JOBS.map(j=>`<button class="app-row" data-job="${j.id}"><span class="app-row-main">${esc(j.name)}<small>${esc(j.desc)}</small></span><span class="app-row-side">${j.reward.toLocaleString('vi-VN')} xu</span></button>`).join('');
+  body.innerHTML+='<p class="app-intro" style="margin-top:10px">Trang bị nghề (1.200 xu/nghề): giảm 40% hư hại hàng/khách khi làm nghề đó.</p>'
+   +JOBS.map(j=>`<button class="app-row" data-equip="${j.id}"><span class="app-row-main">Trang bị: ${esc(j.name)}<small>Kỹ năng ${esc(j.skill)}${s.life.equipment.includes(j.id)?' • đã có':''}</small></span><span class="app-row-side">${s.life.equipment.includes(j.id)?'Đã có':'1.200 xu'}</span></button>`).join('');
+  body.querySelectorAll('[data-job]').forEach(x=>x.addEventListener('click',()=>{game.startJob(String((x as HTMLElement).dataset.job));togglePhone(false);}));
+  body.querySelectorAll('[data-equip]').forEach(x=>x.addEventListener('click',()=>{game.buyJobEquipment(String((x as HTMLElement).dataset.equip));togglePhone(false);}));}
+ else if(appName==='Gara'){togglePhone(false,false);buildGarage();openModal(garage);}
+ else if(appName==='Nhà đất'){renderHousing(body);}
+ else if(appName==='Ví')body.innerHTML=`<div class="app-hero wallet-hero"><span class="app-eyebrow">Số dư hiện tại</span><div class="wallet-balance">${s.money.toLocaleString('vi-VN')}<small> xu</small></div>
+  <div class="app-meta"><span>Cấp ${s.level}</span><span>XP ${s.xp.toLocaleString('vi-VN')}</span></div>
+  ${s.life.dirtyMoney?`<div class="app-meta"><span>Tiền bẩn chưa rửa</span><b>${s.life.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
+  <p class="app-note">Rửa tiền tại đầu mối trong app Phi vụ (phí theo mức truy nã ${s.life.wanted}★).</p>`:''}
+  <p class="app-note">Tiền trong game, không dùng tiền thật.</p></div>`;
+ else if(appName==='Máy ảnh'){game.emote='photo';game.emoteTimer=2.4;body.innerHTML='<div class="app-hero"><h3>Đã tạo dáng chụp ảnh</h3><p>Nhân vật đang giữ dáng. Bấm phím H để ẩn HUD khi chụp màn hình.</p></div>';}
+ else if(appName==='Thời tiết')body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">${esc(s.district)}</span><div class="wallet-balance">${fmtTime(s.time)}</div><p>Trời ${esc(s.weather)} tại ${esc(s.district)}.</p></div>`;
+ else if(appName==='Thành tích')body.innerHTML=`<div class="stat-list">
+  <div><span>Cấp độ</span><b>${s.level}</b></div><div><span>Kinh nghiệm</span><b>${s.xp.toLocaleString('vi-VN')} XP</b></div>
+  <div><span>Xe sở hữu</span><b>${game.save.ownedVehicles.length}</b></div><div><span>Nhiệm vụ đã hoàn thành</span><b>${game.save.completed.length}</b></div>
+  <div><span>Nhà có quyền vào</span><b>${HOMES.filter(h=>game.homeAccess(h.id).access).length}</b></div><div><span>Nội thất đã đặt</span><b>${game.save.home.furniture.length}</b></div>
+  <div><span>Tủ đồ</span><b>${s.life.wardrobe.length}/${CLOTHING.length} món</b></div>
+  <div><span>Phi vụ hoàn thành</span><b>${s.life.heistDone} (lén lút sạch: ${s.life.heistGhost})</b></div>
+  <div><span>Hồi sức đồng đội</span><b>${s.life.revives} lần</b></div>
+  <div><span>Danh hiệu</span><b>${s.life.titles.length?esc(s.life.titles.join(' • ')):'Chưa có — chơi tiếp để mở'}</b></div></div>`;
+ else if(appName==='Mời bạn'){if(s.code){navigator.clipboard?.writeText(`${location.origin}${location.pathname}?room=${s.code}`).catch(()=>{});body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Mã phòng</span><div class="code">${esc(s.code)}</div><p>Đã sao chép link mời. Gửi cho người còn lại để vào cùng phòng.</p><p class="app-note">${s.persistent?'Phòng lưu dài hạn: mai cả hai nhập lại cùng mã để chơi tiếp.':'Phòng tạm.'}${s.restored?' Phòng này đã được khôi phục từ bản lưu.':''}</p></div>`;}
+  else body.innerHTML='<div class="app-hero"><h3>Chưa có phòng riêng</h3><p>Hãy tạo phòng riêng từ menu chính, rồi quay lại đây để sao chép link mời.</p></div>';}
+ else if(appName==='Hoạt động đôi'){body.innerHTML='<p class="app-intro">20 hoạt động cho hai người. Chọn một hoạt động để đặt điểm đến.</p>'+MINIGAMES.map(m=>`<button class="app-row" data-mini="${m.id}"><span class="app-row-main">${esc(m.name)}<small>${esc(m.rules)}</small></span><span class="app-row-side">${m.reward} xu</span></button>`).join('');
+  body.querySelectorAll('[data-mini]').forEach(x=>x.addEventListener('click',()=>{game.startMinigame(String((x as HTMLElement).dataset.mini));togglePhone(false);}));}
+ else if(appName==='Thời trang'){
+  const render=()=>{const lf=game.state().life;
+   body.innerHTML=`<p class="app-intro">${esc(CLOTHING_SHOP.name)} — mua bằng xu, mặc là đồng đội thấy ngay. Đồ kín đáo giúp cải trang khi phi vụ và giảm truy nã khi đổi đồ.</p>`
+   +CLOTHING.map(c=>{const owned=lf.wardrobe.includes(c.id),worn=lf.worn.includes(c.id);
+     return `<button class="app-row" data-cloth="${c.id}"><span class="app-row-main">${esc(c.name)}${worn?' • đang mặc':owned?' • đã có':''}<small>${esc(c.desc)}${c.disguise?' • cải trang +'+c.disguise:''}${game.level<c.level?' • cần cấp '+c.level:''}</small></span><span class="app-row-side">${owned?'Mặc':c.price.toLocaleString('vi-VN')+' xu'}</span></button>`;}).join('')
+   +`<div class="row" style="margin-top:10px"><button id="savePreset" class="secondary">Lưu bộ đang mặc thành preset</button></div>`
+   +(lf.presets.length?lf.presets.map((p:any)=>`<button class="app-row" data-preset="${esc(p.name)}"><span class="app-row-main">Preset: ${esc(p.name)}<small>${p.items.length} món</small></span><span class="app-row-side">Mặc</span></button>`).join(''):'');
+   body.querySelectorAll('[data-cloth]').forEach(x=>x.addEventListener('click',()=>{game.buyClothing(String((x as HTMLElement).dataset.cloth));render();}));
+   body.querySelectorAll('[data-preset]').forEach(x=>x.addEventListener('click',()=>{game.applyOutfitPreset(String((x as HTMLElement).dataset.preset));render();}));
+   const sp=$('#savePreset');if(sp)sp.addEventListener('click',()=>{game.saveOutfitPreset('Bộ '+(game.state().life.presets.length+1));render();});};
+  render();}
+ else if(appName==='Sức khỏe'){const lf=s.life;const cost=treatmentCost(lf.health,lf.injured);
+  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Sức khỏe</span><div class="wallet-balance">${lf.health}<small>/100</small></div>
+  <div class="bar"><i style="width:${lf.health}%"></i></div>
+  <div class="app-meta"><span>${lf.downed?'Đang ngất — chờ hồi sức/cấp cứu':lf.injured?'Đang chấn thương (đi chậm)':'Khỏe mạnh'}</span><span>Truy nã ${lf.wanted}★</span></div>
+  <p class="app-note">Ngã cao, va chạm xe mạnh, bị cảnh sát chặn đều trừ máu. Ngất thì đồng đội bấm E hồi sức, hoặc cấp cứu về bệnh viện (viện phí; truy nã cao còn bị tịch thu tiền bẩn).</p></div>`
+  +HOSPITALS.map(h=>`<button class="app-row" data-hosp="${h.id}"><span class="app-row-main">${esc(h.name)}<small>${Math.round(Math.hypot(h.x-game.pos.x,h.z-game.pos.z))} m • điều trị ${cost.toLocaleString('vi-VN')} xu</small></span><span class="app-row-side">Điểm đến</span></button>`).join('');
+  body.querySelectorAll('[data-hosp]').forEach(x=>x.addEventListener('click',()=>{const h=HOSPITALS.find(h=>h.id===String((x as HTMLElement).dataset.hosp))!;game.setWaypoint(h.x,h.z,h.name);togglePhone(false);}));}
+ else if(appName==='Phi vụ'){const lf=s.life;const q=launderQuote(lf.dirtyMoney,lf.wanted);
+  body.innerHTML=`<p class="app-intro">Phi vụ ngân hàng hư cấu co-op 2 người: trinh sát → chọn lén lút/ồn ào → cải trang → vô hiệu camera/báo động → mở két → lấy tiền → tẩu thoát khỏi cảnh sát. Thưởng là tiền bẩn, phải rửa mới tiêu được. Thua thì mất một phần tiền bẩn và tăng truy nã.</p>
+  <div class="app-hero"><div class="app-meta"><span>Tiền bẩn</span><b>${lf.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
+  <div class="app-meta"><span>Truy nã</span><b>${lf.wanted}★</b></div>
+  <div class="app-meta"><span>Đã hoàn thành</span><b>${lf.heistDone} vụ (sạch: ${lf.heistGhost})</b></div>
+  ${lf.dirtyMoney?`<button id="launderBtn" style="margin-top:8px" ${q.ok&&!lf.launderCooldownLeft?'':'disabled'}>Rửa tiền${q.ok?' — nhận '+q.clean.toLocaleString('vi-VN')+' xu (phí '+q.fee.toLocaleString('vi-VN')+')':''}</button>
+  <p class="app-note">${lf.launderCooldownLeft?'Đầu mối nghỉ '+Math.ceil(lf.launderCooldownLeft/60)+' phút nữa.':esc(q.reason||'Tới đầu mối gần nhất theo điểm đánh dấu của ngân hàng, hoặc rửa ngay tại đây khi đủ an toàn.')}</p>`:''}</div>`
+  +lf.banks.map((b:any)=>`<button class="app-row" data-heist="${b.id}"><span class="app-row-main">${esc(b.name)}<small>${esc(b.variant)} Bảo vệ: ${b.guards}. ${b.cooldownLeft?'An ninh tăng cường, chờ '+Math.ceil(b.cooldownLeft/60)+' phút.':''}</small></span><span class="app-row-side">~${b.payout.toLocaleString('vi-VN')} xu bẩn</span></button>`).join('');
+  body.innerHTML+=`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Tuyến truyện: nợ chợ Vĩnh An</span>
+   <p>${s.story.debtPaid?'Nợ chợ đã trả. Triều Dương mất đòn bẩy siết đất Phố Cũ.':'Chợ nợ Quỹ tín dụng Vĩnh An '+s.story.debt.toLocaleString('vi-VN')+' xu. Triều Dương chờ mua lại khoản nợ để siết đất. Trả bằng tiền sạch thì cả hẻm nể; trả bằng tiền bẩn thì nhanh nhưng bà Sáu sẽ biết.'}</p>
+   ${s.story.debtPaid?'':`<div class="row"><button id="debtClean">Trả nợ bằng xu sạch</button><button id="debtDirty" class="secondary">Trả bằng tiền bẩn</button></div>`}</div>`;
+  body.querySelectorAll('[data-heist]').forEach(x=>x.addEventListener('click',()=>{game.startHeist(String((x as HTMLElement).dataset.heist));togglePhone(false);}));
+  const lb=$('#launderBtn');if(lb)lb.addEventListener('click',()=>{game.launderMoney();togglePhone(false);});
+  const dc=$('#debtClean');if(dc)dc.addEventListener('click',()=>{game.payMarketDebt(false);togglePhone(false);});
+  const dd=$('#debtDirty');if(dd)dd.addEventListener('click',()=>{game.payMarketDebt(true);togglePhone(false);});}
+ else if(appName==='Cài đặt'){togglePhone(false,false);openModal(settings);}
+}));
+addEventListener('keyup',e=>{if(e.code==='KeyT')game.voice.setPtt(false);});
+addEventListener('keydown',e=>{
+ const t=e.target as HTMLElement|null;
+ if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
+ if(e.code==='Tab'&&game.playing&&!document.querySelector('.modal.open')){e.preventDefault();togglePhone();}
+ else if(e.code==='Escape'&&game.playing&&phone.classList.contains('open')){
+   if($('#phoneSheet').classList.contains('open'))$('#phoneSheet').classList.remove('open');else togglePhone(false);}
+ else if(e.code==='Escape'&&game.playing){
+   const open=document.querySelector('.modal.open') as HTMLElement|null;
+   if(!open)openModal(pause);
+   else if(open.id!=='choiceModal'&&open.id!=='homeInvite')closeModal(open);}
+ if(e.code==='F3'){e.preventDefault();toggleDebug();}
+ if(e.code==='KeyH')hud.classList.toggle('hidden');
+ if(e.code==='KeyV'&&game.playing&&!e.repeat)$('#micBtn').dispatchEvent(new Event('click'));if(e.code==='KeyT'&&game.playing)game.voice.setPtt(true);
+ if(e.code==='KeyM'&&game.playing&&!document.querySelector('.modal.open')){togglePhone(true);(phone.querySelector('[data-app="Bản đồ"]') as HTMLElement).click();}
+});
+function fmtTime(t:number){return `${String(Math.floor(t)%24).padStart(2,'0')}:${String(Math.floor((t%1)*60)).padStart(2,'0')}`;}
+function fmtDist(d:number){return d<1000?`${Math.round(d)} m`:`${(d/1000).toFixed(1).replace('.',',')} km`;}
+// Minimap vẽ ở tầng UI (canvas 2× cho nét): nhãn khu vực chỉ hiện khi đủ gần,
+// điểm đến kẹp ở vành khi ngoài tầm nhìn, bắc luôn ở trên.
+function drawMinimap(){const cv=$('#minimap') as HTMLCanvasElement;
+ // Backing store = CSS size x min(DPR,2): nét trên retina, không supersample
+ // 440px cố định cho ô ~152px như trước (tốn fill mỗi lần vẽ lại).
+ const cssSize=cv.clientWidth||152;
+ const want=Math.max(160,Math.round(cssSize*Math.min(2,devicePixelRatio||1)));
+ if(cv.width!==want){cv.width=want;cv.height=want;}
+ const c=cv.getContext('2d')!;const w=cv.width,cx=w/2,cy=w/2;
+ // u = tỉ lệ backing/hiển thị: mọi nét/chữ tính theo px CSS rồi nhân u để luôn nét và đủ lớn.
+ const u=w/Math.max(60,cv.clientWidth||w/2);
+ const viewR=185,scale=cx/viewR,px=game.pos.x,pz=game.pos.z;
+ const map=(x:number,z:number)=>[cx+(x-px)*scale,cy+(z-pz)*scale] as const;
+ c.clearRect(0,0,w,w);c.save();c.beginPath();c.arc(cx,cy,cx-2,0,Math.PI*2);c.clip();
+ const bg=c.createRadialGradient(cx,cy,30,cx,cy,cx);bg.addColorStop(0,'#232d28');bg.addColorStop(.65,'#171f1c');bg.addColorStop(1,'#101514');
+ c.fillStyle=bg;c.fillRect(0,0,w,w);
+ c.strokeStyle='rgba(236,233,224,.05)';c.lineWidth=Math.max(1,u*.6);
+ for(let gx=Math.floor((px-viewR)/50)*50;gx<px+viewR;gx+=50){const [x]=map(gx,pz);c.beginPath();c.moveTo(x,0);c.lineTo(x,w);c.stroke();}
+ for(let gz=Math.floor((pz-viewR)/50)*50;gz<pz+viewR;gz+=50){const [,y]=map(px,gz);c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
+ const short=(n:string)=>n.replace('Trung Tâm ','').replace('Phố Cũ ','').replace('Ngoại Ô ','').replace('Cảng Đông Thành','Đông Thành').replace('Đèo Hải Vân','Hải Vân');
+ const nearestDistrict=DISTRICTS.reduce((a,d)=>Math.hypot(d.x-px,d.z-pz)<Math.hypot(a.x-px,a.z-pz)?d:a,DISTRICTS[0]);
+ DISTRICTS.forEach((d,i)=>{const [x,y]=map(d.x,d.z);const r=d.radius*scale;
+  c.fillStyle=i%2?'rgba(157,184,148,.12)':'rgba(194,160,109,.11)';c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fill();
+  c.strokeStyle='rgba(236,233,224,.12)';c.lineWidth=Math.max(1,u*.7);c.stroke();
+  const distC=Math.hypot(d.x-px,d.z-pz);if(distC>viewR*.96)return;
+  // Only the district you are in / nearest gets a label, as bare tracked-out
+  // type with a shadow — six pill labels turned the minimap into a sticker.
+  if(d!==nearestDistrict)return;
+  const label=short(d.name).toUpperCase();
+  c.font=`700 ${Math.round(8.1*u)}px Inter,"Be Vietnam Pro",system-ui,sans-serif`;
+  const tracking=.85*u;
+  try{(c as any).letterSpacing=tracking+'px';}catch{/* older canvas */}
+  let ly=y;if(Math.hypot(x-cx,y-cy)<17*u)ly=y-17*u;
+  // measureText không tính letterSpacing: cộng tay, nếu không chữ bị vòng
+  // tròn cắt mép trái (ÁNH DƯƠNG ở screenshot rebuild-a).
+  const tw=c.measureText(label).width+tracking*Math.max(0,label.length-1);
+  const half=tw/2+7*u,rim=cx-4*u;
+  // Kéo ly về tâm cho tới khi dây cung tại ly chứa trọn nhãn.
+  const maxDy=Math.sqrt(Math.max(0,rim*rim-half*half));
+  ly=cy+Math.max(-maxDy,Math.min(maxDy,ly-cy));
+  const chord=Math.sqrt(Math.max(0,rim*rim-(ly-cy)**2));
+  const lx=Math.max(cx-chord+half,Math.min(cx+chord-half,x));
+  c.textAlign='center';c.textBaseline='middle';c.lineJoin='round';
+  c.strokeStyle='rgba(8,11,10,.82)';c.lineWidth=3.2*u;c.strokeText(label,lx,ly);
+  c.fillStyle='rgba(242,238,227,.96)';c.fillText(label,lx,ly);
+  try{(c as any).letterSpacing='0px';}catch{/* older canvas */}});
+ const target=game.waypoint||game.mission.target;
+ const tdx=target.x-px,tdz=target.z-pz,td=Math.hypot(tdx,tdz);
+ const clampK=td>viewR-26?(viewR-26)/td:1;const [tx,ty]=map(px+tdx*clampK,pz+tdz*clampK);
+ if(clampK===1){const pulse=(7.5+Math.sin(performance.now()*.005)*1.8)*u;c.strokeStyle='rgba(216,196,156,.6)';c.lineWidth=u;
+  c.beginPath();c.arc(tx,ty,pulse,0,Math.PI*2);c.stroke();}
+ c.save();c.translate(tx,ty);c.rotate(Math.PI/4);c.fillStyle='#e3cd9f';c.fillRect(-4.2*u,-4.2*u,8.4*u,8.4*u);
+ c.fillStyle='#14181a';c.fillRect(-1.9*u,-1.9*u,3.8*u,3.8*u);c.restore();
+ const rv=game.runView();
+ if(rv?.checkpoints)for(const cp of rv.checkpoints){const [x,y]=map(cp.x,cp.z);
+  if(Math.hypot(x-cx,y-cy)>cx-7*u)continue;
+  c.fillStyle=cp.done?'rgba(169,199,159,.85)':cp.next?'#e3cd9f':'rgba(236,233,224,.45)';
+  c.beginPath();c.arc(x,y,(cp.next?4.6:3.2)*u,0,Math.PI*2);c.fill();}
+ for(const r of game.remote.values()){if(rv?.hideRemote)continue;const [x,y]=map(r.char.group.position.x,r.char.group.position.z);
+  if(Math.hypot(x-cx,y-cy)>cx-7*u)continue;
+  c.fillStyle='#a9c79f';c.beginPath();c.arc(x,y,3.8*u,0,Math.PI*2);c.fill();c.strokeStyle='#101514';c.lineWidth=1.4*u;c.stroke();}
+ c.save();c.translate(cx,cy);c.rotate(-game.yaw);
+ c.fillStyle='#f4f0e4';c.strokeStyle='rgba(10,13,12,.9)';c.lineWidth=1.6*u;c.lineJoin='round';
+ c.beginPath();c.moveTo(0,-7.6*u);c.lineTo(4.7*u,5.8*u);c.lineTo(0,2.8*u);c.lineTo(-4.7*u,5.8*u);c.closePath();c.fill();c.stroke();c.restore();
+ c.restore();
+ c.strokeStyle='rgba(236,233,224,.26)';c.lineWidth=Math.max(1.5,u*.8);c.beginPath();c.arc(cx,cy,cx-3,0,Math.PI*2);c.stroke();
+ c.strokeStyle='rgba(194,160,109,.45)';c.lineWidth=2.2*u;c.beginPath();c.arc(cx,cy,cx-2.2*u,-Math.PI/2,-Math.PI/2+.5);c.stroke();}
+const htmlCache=new Map<string,string>();
+const setHTML=(sel:string,html:string)=>{if(htmlCache.get(sel)!==html){htmlCache.set(sel,html);$(sel).innerHTML=html;}};
+// Minimap mượt 30fps riêng (trước đây vẽ chung vòng 240ms = 4fps, giật rõ);
+// bỏ qua khi HUD ẩn / điện thoại / modal mở để không tốn fill vô ích.
+let lastMinimapDraw=0;
+function minimapLoop(t:number){requestAnimationFrame(minimapLoop);
+ if(t-lastMinimapDraw<50||!game.playing||document.hidden)return;
+ if(hud.classList.contains('hidden')||anyOverlayOpen())return;
+ lastMinimapDraw=t;drawMinimap();}
+requestAnimationFrame(minimapLoop);
+setInterval(()=>{const s=game.state();applyExposure();if(settings.classList.contains('open')){updateQualityInfo();updateBenchmarkInfo(s);}maybeShowOutro(s);if(!s.playing)return;
+ const target=game.waypoint||game.mission.target;
+ const dx=target.x-game.pos.x,dz=target.z-game.pos.z,dist=Math.hypot(dx,dz);
+ const bearing=Math.atan2(dx,-dz)*180/Math.PI;
+ const dirs=['Bắc','Đông Bắc','Đông','Đông Nam','Nam','Tây Nam','Tây','Tây Bắc'];
+ const dirLabel=dist<8?'Đã tới nơi':dirs[Math.round(((bearing+360)%360)/45)%8];
+ const act=s.activity;
+ setHTML('#mission',`<div class="mission-eyebrow"><span>${esc(s.district.replace(/^(Trung Tâm|Phố Cũ|Ngoại Ô) /,''))}</span><span class="mission-dist"><svg viewBox="0 0 24 24" style="transform:rotate(${Math.round(bearing)}deg)" aria-hidden="true">${ICONS.nav}</svg>${fmtDist(dist)} · ${dirLabel}</span></div>
+  <div class="mission-title">${esc(act?act.title:s.mission.title)}</div>
+  <div class="mission-obj">${esc(act?act.objective:s.mission.objective)}</div>
+  <div class="mission-foot">${act&&act.reward?`<span class="mission-reward">Thưởng ${Number(act.reward).toLocaleString('vi-VN')} xu</span>`
+   :`<div class="bar"><i style="width:${s.mission.progress}%"></i></div><span class="mission-pct">${s.mission.progress}%</span>`}</div>`);
+ setHTML('#stats',`<span class="stats-name">${esc(game.save.name)}</span><i class="stats-sep"></i><span>Cấp ${s.level}</span><i class="stats-sep"></i><span class="stats-money">${s.money.toLocaleString('vi-VN')} xu</span><i class="stats-sep"></i><span class="stats-clock">${fmtTime(s.time)}</span><i class="stats-sep"></i><span>Máu ${s.life.health}${s.life.injured?' • chấn thương':''}</span>${s.life.wanted?`<i class="stats-sep"></i><span>Truy nã ${'★'.repeat(s.life.wanted)}</span>`:''}${s.life.dirtyMoney?`<i class="stats-sep"></i><span>Bẩn ${s.life.dirtyMoney.toLocaleString('vi-VN')}</span>`:''}${s.code?`<span class="stats-room">Phòng ${esc(s.code)}${s.persistent?' · lưu dài hạn':''}${s.restored?' · đã khôi phục':''} · ${s.netStatus==='reconnecting'?'Đang nối lại…':'Ping '+s.ping+' ms'}</span>`:''}`);
+ const prompt=$('#prompt');if(s.interact){const key=/^(Lên|Xuống)/.test(s.interact)?'F':'E';setHTML('#prompt',`<kbd>${key}</kbd><span>${esc(s.interact)}</span>`);prompt.classList.remove('hidden');}else prompt.classList.add('hidden');
+ const speedEl=$('#speed');speedEl.classList.toggle('walk',!s.vehicle);
+ setHTML('#speed',`<div class="speed-num"><strong>${s.speed}</strong><span>km/h</span></div>
+  ${s.vehicle?`<div class="speed-meta">${esc(s.vehicle)} · Số ${s.gear}</div>`:''}
+  <div class="speed-bar"><i style="width:${Math.min(100,Math.round(s.speed/1.6))}%"></i></div>`);
+ setText('#phoneClock',fmtTime(s.time));setText('#phoneWidgetTime',fmtTime(s.time));
+ setText('#phoneWidgetMeta',`${s.weather} · ${s.district}`);
+ setText('#phoneWidgetWallet',`${s.money.toLocaleString('vi-VN')} xu`);
+ setText('#phoneWidgetMission',act?act.title:s.mission.title);
+ const badge=$('#badgeMission') as HTMLElement;badge.hidden=!(s.mission.progress>0&&s.mission.progress<100);badge.textContent=s.mission.progress+'%';
+ if(!lobby.classList.contains('hidden'))renderLobby();syncVoiceUI();updateHousingUI();
+ if(game.debug)$('#debug').textContent=`FPS ${s.profiler.fps} (1% low ${s.profiler.low1}, p95 ${s.profiler.p95FrameMs}ms, ${s.profiler.frameSamples} mẫu) frame ${s.profiler.frameMs}ms\nDraw calls ${s.profiler.drawCalls} (TB ${s.profiler.avgDrawCalls}) • Triangles ${s.profiler.triangles.toLocaleString()}\nSim ${s.profiler.simMs}ms Render ${s.profiler.renderMs}ms (CPU submit, không phải GPU time)\nRender ${game.renderer.domElement.width}×${game.renderer.domElement.height} @${game.renderer.getPixelRatio().toFixed(2)} post ${s.postReady?'bật':'tắt'} MSAA ${s.qualitySettings.msaa}x bóng ${s.qualitySettings.shadow}px LOD ${s.qualitySettings.lod}m\nPhơi sáng ${game.renderer.toneMappingExposure.toFixed(2)} (${fmtTime(s.time)} ${s.weather})\nChunks ${s.chunks} NPC ${s.npcCount} Traffic ${s.traffic}\nNetwork ${s.profiler.networkKB}KB/${s.profiler.networkMessages} msg Ping ${s.ping}ms\nQuality ${s.quality}/${s.qualityLevel}${s.autoQuality.ceiling?' trần '+s.autoQuality.ceiling:''} Pos ${s.pos.x},${s.pos.z} Memory ${s.profiler.memoryMB??'n/a'}MB`;
+},240);
+if(/^[A-HJ-NP-Z2-9]{6}$/.test(inviteCode))toast('Bạn được mời vào phòng '+inviteCode+'. Nhập tên rồi bấm Tham gia.');else if(params.get('room'))toast('Link mời có mã phòng không hợp lệ. Hãy xin lại link hoặc mã 6 ký tự.');
