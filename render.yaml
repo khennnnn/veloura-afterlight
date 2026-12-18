@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: veloura-afterlight
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: node dist-server/server/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # Supabase persistence (server-only). SUPABASE_URL is public;
+      # SUPABASE_SECRET_KEY is prompted in the Render dashboard (sync: false
+      # = value never stored in this repo). Never rename it VITE_*.
+      - key: SUPABASE_URL
+        value: https://wqybqtwhjdkkrmvbzinl.supabase.co
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      # Voice TURN, read at client build time and therefore PUBLIC in the
+      # shipped bundle: only short-lived/ephemeral TURN credentials here.
+      # Leave unset to ship STUN-only (strict NAT may fail voice).
+      - key: VITE_TURN_URL
+        sync: false
+      - key: VITE_TURN_USERNAME
+        sync: false
+      - key: VITE_TURN_CREDENTIAL
+        sync: false
