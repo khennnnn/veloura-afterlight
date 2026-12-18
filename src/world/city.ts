@@ -72,8 +72,8 @@ function facadeTexture(base:string,trim:string,seed:number){ const rnd=seededRan
 // Tile sizes tightened (pavement 21->14m etc.): at street distance the old
 // tiles read as one flat wash with stripe joints; denser detail + macro
 // vertex tint keeps repeat invisible while the surface gains real grain.
-export const GROUND_TILE:Record<string,number>={road:5.6,pavement:5.8,grass:3.8,sand:4.4,rice:9.2,ripe:9.2,
- concrete:3.8,dirt:4.0,stone:4.8,wood:2.1,plaster:4.0,corrugated:6.2,roller:4.4,container:4,woven:2.6,rooftile:2.0,rock:2.8,brick:3.0};
+export const GROUND_TILE:Record<string,number>={road:5.6,pavement:3.6,grass:3.8,sand:4.4,rice:9.2,ripe:9.2,
+ concrete:3.8,dirt:4.0,stone:4.2,wood:2.1,plaster:4.0,corrugated:6.2,roller:4.4,container:4,woven:2.6,rooftile:2.0,rock:2.8,brick:3.0};
 // CC0 PBR sets (ambientCG, see public/assets/city/provenance.json + LICENSES.md).
 // Self-hosted WebP, no runtime hotlink. Diffuse is sRGB; normal/roughness are
 // linear data. Texture objects load async into already-built materials, so
@@ -89,10 +89,14 @@ export function cc0Texture(file:string,srgb=false,rx=1,ry=1){
 // Aspect corrections: paving diffuse is 1:2, concrete/brick 2:1, so a repeat
 // axis restores real-world proportions inside the square world-UV tiles.
 const CC0_GROUND:Record<string,[string,number,number,number,[number,number,number],number,number]>={
- pavement:['pavement',2,1,.34,[.66,.64,.58],.97,.2],
- stone:['pavement',2,1,.38,[.5,.49,.45],.98,.18],
+ // 'pavement' deliberately NOT CC0 cobble: mossy 40cm setts across the modern
+ // plaza/sidewalks were the loudest kid tell in centre shots. Pavement is CC0
+ // concrete detail multiplied by a painted granite-slab joint overlay
+ // (patchSlabOverlay); cobble stays as 'stone' for old-town / fountain apron.
+ pavement:['concrete',1,2,.52,[.75,.71,.61],.9,.34], // light warm granite: the old .6 tint turned the whole plaza a dark grey field at sunset/Low
+ stone:['pavement',2,1,.3,[.64,.62,.57],.97,.2],
  road:['road',1,1,.7,[.92,.9,.85],.94,.3],
- concrete:['concrete',1,2,.68,[.45,.44,.41],.96,.28],
+ concrete:['concrete',1,2,.62,[.6,.59,.55],.95,.3],
  wood:['wood',1,1,.75,[.82,.76,.68],.95,.3], // weathered grey-brown, not orange decking
  sand:['sand',1,1,.72,[.7,.64,.52],1,.18],
  grass:['grass',1,1,0,[.6,.7,.55],1,.12],
@@ -161,34 +165,47 @@ function groundTexture(kind:string){ const hit=groundTexCache.get(kind); if(hit)
   blotch(16,10,52,['#7a6c4e','#6d6a52'],.07,.15); // damp / seaweed stains
   grain(310,['#5d4c34','#e2d6ba'],.16,2); // shell / grit speckle
  } else if(kind==='pavement'){
-  // Large-format granite (4.2 m rows on a 21 m tile) with irregular joint
-  // positions per row and broken hairline seams: no even stripe rhythm can
-  // form in perspective. Macro wear blotches cross every boundary.
-  const n=5,cell=w/n,rowOff=[0,.37,.71,.18,.55];
-  for(let j=0;j<n;j++)for(let i=-1;i<n;i++){const replaced=rnd()>.972;
-   const v=(rnd()-.5)*11+(replaced?-13:0),warm=(rnd()-.5)*6;
-   c.fillStyle=`rgb(${130+v+warm|0},${124+v|0},${111+v-warm*.7|0})`;
-   c.fillRect(i*cell+rowOff[j]*cell,j*cell,cell,cell);}
-  blotch(72,36,240,['#4a483f','#b8b09a','#59554b','#6b6558'],.1,.19);
-  blotch(20,14,70,['#45423a','#5d594e'],.06,.13); // damp / oil / gum fields
-  grain(4200,['#57544a','#b2ac98','#665f50','#948e7c'],.07,2); // aggregate speckle
-  grain(700,['#45423a','#cbc4ae'],.1,2);
-  c.strokeStyle='rgba(52,50,44,.16)';c.lineWidth=1.4; // broken joints: dashed, never a full line
-  for(let j=0;j<=n;j++){let x=-rnd()*90;
-   while(x<w){const len=70+rnd()*190;c.beginPath();c.moveTo(x,j*cell);c.lineTo(Math.min(w,x+len),j*cell);c.stroke();
-     x+=len+26+rnd()*80;}}
+  // Large-format granite slabs: 6x6 per 7.2 m tile = 1.2 m slabs, staggered
+  // joints per row, per-slab tone/bevel so each slab catches light slightly
+  // differently (flat fill + printed joints read as bathroom tile). Macro
+  // wear blotches and the dual-sample shader blend break the repeat.
+  const n=6,cell=w/n,rowOff=[0,.42,.17,.68,.31,.83];
+  for(let j=0;j<n;j++)for(let i=-1;i<n;i++){const replaced=rnd()>.978;
+   const v=(rnd()-.5)*15+(replaced?-13:0),warm=(rnd()-.5)*13; // quiet per-slab warm/cool drift, no checkerboard
+   const x=i*cell+rowOff[j]*cell,y=j*cell;
+   c.fillStyle=`rgb(${236+v+warm|0},${233+v|0},${224+v-warm*.7|0})`;
+   c.fillRect(x,y,cell,cell);
+   const sg=c.createLinearGradient(x,y,x+cell,y+cell); // honed sheen drift per slab
+   sg.addColorStop(0,'rgba(255,252,240,.035)');sg.addColorStop(.55,'rgba(255,252,240,0)');
+   sg.addColorStop(1,'rgba(30,30,26,.05)');c.fillStyle=sg;c.fillRect(x,y,cell,cell);
+   c.fillStyle='rgba(240,236,220,.07)';c.fillRect(x,y,cell,2);c.fillRect(x,y,2,cell); // bevel highlight
+   c.fillStyle='rgba(52,50,44,.22)';c.fillRect(x,y+cell-3,cell,3);c.fillRect(x+cell-3,y,3,cell); // joint shadow, sawn not grouted-black
+   if(rnd()>.78){c.fillStyle=`rgba(96,92,80,${.03+rnd()*.04})`; // faint traffic polish
+     c.beginPath();c.ellipse(x+rnd()*cell,y+rnd()*cell,18+rnd()*44,12+rnd()*28,rnd()*3,0,7);c.fill();}}
+  // Wear must stay below slab-tone contrast: the old .1-.2 blotches printed
+  // leopard ovals across the whole plaza at gameplay distance.
+  blotch(46,30,220,['#9a968a','#f4efe2','#a8a294'],.045,.09);
+  blotch(10,14,70,['#6e6a5e','#7d7868'],.03,.06); // damp fields, barely there
+  grain(6800,['#9a968a','#ffffff','#a8a294','#c8c2b2'],.1,2); // granite aggregate speckle
+  grain(1400,['#8a867a','#ffffff','#b2ac9c'],.12,2);
+  for(let i=0;i<260;i++){const x=rnd()*w,y=rnd()*h; // quartz flecks
+   c.fillStyle=rnd()>.5?'rgba(232,228,212,.2)':'rgba(52,50,44,.2)';c.fillRect(x,y,1.6,1.6);}
+  c.strokeStyle='rgba(52,50,44,.46)';c.lineWidth=2.6; // sawn joints, worn uneven
+  for(let j=0;j<=n;j++){let x=-rnd()*60;
+   while(x<w){const len=90+rnd()*220;c.beginPath();c.moveTo(x,j*cell);c.lineTo(Math.min(w,x+len),j*cell);c.stroke();
+     x+=len+18+rnd()*54;}}
   for(let j=0;j<n;j++)for(let i=0;i<=n;i++){const x=i*cell+rowOff[j]*cell;
-   let y=j*cell+rnd()*40;const yEnd=(j+1)*cell;
-   while(y<yEnd){const len=40+rnd()*110;c.beginPath();c.moveTo(x,y);c.lineTo(x,Math.min(yEnd,y+len));c.stroke();
-     y+=len+22+rnd()*60;}}
+   let y=j*cell+rnd()*30;const yEnd=(j+1)*cell;
+   while(y<yEnd){const len=50+rnd()*120;c.beginPath();c.moveTo(x,y);c.lineTo(x,Math.min(yEnd,y+len));c.stroke();
+     y+=len+14+rnd()*44;}}
   for(let i=0;i<10;i++){c.strokeStyle=`rgba(50,48,42,${.16+rnd()*.16})`;c.lineWidth=1.2; // cracks crossing slabs
    let x=rnd()*w,y=rnd()*h;c.beginPath();c.moveTo(x,y);
    for(let k=0;k<6;k++){x+=(rnd()-.5)*160;y+=(rnd()-.5)*160;c.lineTo(x,y);}c.stroke();}
-  blotch(40,24,170,['#4e4c44','#b2aa96','#5d594e'],.06,.13); // wear OVER joints: breaks the grid
-  grain(1860,['#57544a','#b2ac98','#665f50'],.06,2);
-  blotch(19,3,10,['#3a3830'],.1,.2); // gum spots
+  blotch(26,24,170,['#8a867a','#c2bca8'],.03,.06); // wear OVER joints: breaks the grid, no dark mats
+  grain(1860,['#7d7868','#c2bca8','#8a8272'],.05,2);
+  blotch(10,3,10,['#57544a'],.06,.12); // gum spots
   for(let i=0;i<14;i++){const x=rnd()*w,y=rnd()*h,r2=16+rnd()*46; // pale wear polish
-   const g2=c.createRadialGradient(x,y,2,x,y,r2);g2.addColorStop(0,'rgba(232,224,202,.1)');g2.addColorStop(1,'rgba(232,224,202,0)');
+   const g2=c.createRadialGradient(x,y,2,x,y,r2);g2.addColorStop(0,'rgba(238,232,214,.07)');g2.addColorStop(1,'rgba(238,232,214,0)');
    c.fillStyle=g2;wrap(x,y,r2,r2,(ox,oy)=>{c.beginPath();c.arc(x+ox,y+oy,r2,0,7);c.fill();});}
  } else if(kind==='concrete'){
   blotch(34,40,170,['#5e5d58','#98968c','#6e6c64'],.05,.11);
@@ -464,14 +481,14 @@ function sprayTexture(kind:'leaf'|'pine'){
  // and a dark under-layer so a card reads as dense spray, not stickers.
  return canvasTexture(512,512,(c,w,h)=>{const rnd=seededRandom(kind==='pine'?90210:42170);
   c.clearRect(0,0,w,h);
-  const tones=['#d8e0ca','#c6d2b6','#e4ead6','#b4c4a4','#cedabc','#a6ba96','#eaefdc'];
-  const darkTones=['#96ab88','#809572','#9fb28e'];
+  const tones=['#ccd8ba','#b8c8a6','#dde6cc','#a4b894','#c2d0ae','#96ac84','#e6ecd8'];
+  const darkTones=['#7e9470','#687e5c','#8a9e7a'];
   if(kind==='pine'){
-   for(let tw=0;tw<15;tw++){const a=-1.3+tw*.186+(rnd()-.5)*.14;
+   for(let tw=0;tw<21;tw++){const a=-1.3+tw*.13+(rnd()-.5)*.12;
      const ex=w/2+Math.sin(a)*236,ey=h-16-Math.cos(a)*392;
      c.strokeStyle='rgba(88,76,58,.92)';c.lineWidth=3.4;c.beginPath();
      c.moveTo(w/2,h-8);c.quadraticCurveTo(w/2+Math.sin(a)*104,h-192,ex,ey);c.stroke();
-     for(let i=0;i<80;i++){const t=Math.pow(rnd(),.72);
+     for(let i=0;i<104;i++){const t=Math.pow(rnd(),.72);
        const x=w/2+(ex-w/2)*t+(rnd()-.5)*13,y=(h-8)+(ey-h+8)*t+(rnd()-.5)*13;
        const na=a+(rnd()>.5?.88:-.88)+(rnd()-.5)*.42,nl=17+rnd()*20;
        c.strokeStyle=(rnd()>.72?darkTones:tones)[(rnd()*3)|0]||tones[0];
@@ -479,16 +496,21 @@ function sprayTexture(kind:'leaf'|'pine'){
        c.quadraticCurveTo(x+Math.sin(na)*nl*.55,y-Math.cos(na)*nl*.55+3,
          x+Math.sin(na)*nl,y-Math.cos(na)*nl+8);c.stroke();}}
    c.globalAlpha=1;return;}
-  for(let layer=0;layer<2;layer++)for(let tw=0;tw<34;tw++){
-    const a=-1.45+tw*.088+(rnd()-.5)*.2,reach=(layer?1:.82)*(.66+rnd()*.46);
+  for(let layer=0;layer<2;layer++)for(let tw=0;tw<46;tw++){
+    if(rnd()>.985)continue; // rare missing twig: gaps live between cards, not inside them
+    const a=-1.45+tw*.065+(rnd()-.5)*.2,reach=(layer?1:.84)*(.62+rnd()*.54);
     const ex=w/2+Math.sin(a)*240*reach,ey=h-52-Math.cos(a)*316*reach;
-    c.strokeStyle=layer?'rgba(88,74,56,.92)':'rgba(70,60,46,.85)';
-    c.lineWidth=layer?3.2:4;c.beginPath();
+    c.strokeStyle=layer?'rgba(88,74,56,.92)':'rgba(64,54,42,.85)';
+    c.lineWidth=layer?3:3.8;c.beginPath();
     c.moveTo(w/2,h-36);c.quadraticCurveTo(w/2+Math.sin(a)*108,h-184,ex,ey);c.stroke();
-    for(let i=0;i<72;i++){const t=.08+.92*Math.pow(rnd(),.85);
+    for(let i=0;i<92;i++){const t=.05+.95*Math.pow(rnd(),.8);
       const bx=w/2+(ex-w/2)*t,by=(h-36)+(ey-h+36)*t;
-      for(const sd of[-1,1]){if(rnd()>.74)continue;
-        const la=a+sd*(.55+rnd()*.85),ll=(11+rnd()*8)*(layer?1:.9),lw=ll*.19;
+      // ragged card silhouette: leaves thin out toward the card rim so the
+      // quad edge never reads as a cut-out plate against the sky
+      const rim=Math.hypot((bx-w/2)/248,(by-h*.52)/252);
+      if(rim>.86&&rnd()<(rim-.86)*2.4)continue;
+      for(const sd of[-1,1]){if(rnd()>.84)continue;
+        const la=a+sd*(.5+rnd()*.85),ll=(14+rnd()*10)*(layer?1:.9),lw=ll*.33;
         const tx=bx+Math.sin(la)*ll,ty=by-Math.cos(la)*ll;
         const px=Math.cos(la)*lw,py=Math.sin(la)*lw;
         c.fillStyle=rnd()>.965?'#c2b28c':(layer?tones:darkTones)[(rnd()*(layer?7:3))|0];
@@ -518,6 +540,34 @@ export function patchVcSRGB(m:THREE.MeshStandardMaterial,emissive=false){
    .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>'+
      (emissive?'\n\ttotalEmissiveRadiance *= pow(vColor, vec3(2.2));':''));};
  m.customProgramCacheKey=()=>'vc-srgb'+(emissive?'-em':'');return m;}
+// Anti-repeat ground blend: second sample of the same map, rotated ~37deg and
+// scaled 0.317x, mixed by a low-frequency field. One extra fetch on ground
+// pixels only; kills the visible tile period on plaza/sidewalk/road without
+// a second texture or geometry. Call AFTER patchVcSRGB (chains it).
+export function patchGroundBlend(m:THREE.MeshStandardMaterial,strength=.34){
+ const prev=m.onBeforeCompile;
+ m.onBeforeCompile=(sh,renderer)=>{prev?.call(m,sh,renderer);
+  sh.fragmentShader=sh.fragmentShader.replace('#include <map_fragment>',
+   `vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+    vec2 gbuv = mat2( .8, -.6, .6, .8 ) * vMapUv * .317 + vec2( .371, .733 );
+    float gbmix = .5 + .5 * sin( vMapUv.x * 2.13 + sin( vMapUv.y * 1.71 ) * 2.3 )
+                        * sin( vMapUv.y * 1.93 + 1.3 );
+    sampledDiffuseColor = mix( sampledDiffuseColor, texture2D( map, gbuv ),
+      ${strength.toFixed(2)} * ( .35 + .65 * gbmix ) );
+    diffuseColor *= sampledDiffuseColor;`);};
+ m.customProgramCacheKey=()=>'vc-srgb-groundblend'+strength;return m;}
+// Granite slab overlay for pavement: painted slab tone/joints (near-white
+// multiplier canvas) over CC0 concrete detail. Slab UV = raw geometry UV
+// (world metres / tile); concrete map transform repeats (1,2), hence the
+// vec2(1,.5) un-scale. Chains after patchGroundBlend.
+function patchSlabOverlay(m:THREE.MeshStandardMaterial,slab:THREE.Texture){
+ const prev=m.onBeforeCompile;
+ m.onBeforeCompile=(sh,renderer)=>{prev?.call(m,sh,renderer);
+  sh.uniforms.slabMap={value:slab};
+  sh.fragmentShader=('uniform sampler2D slabMap;\n'+sh.fragmentShader)
+   .replace('diffuseColor *= sampledDiffuseColor;',
+    'diffuseColor *= sampledDiffuseColor * texture2D( slabMap, vMapUv * vec2( 1.0, 0.5 ) ) * 1.12;');};
+ m.customProgramCacheKey=()=>'vc-srgb-groundblend-slab';return m;}
 // Foliage / rock tones are flat-shaded; palette is deliberately desaturated and deep
 // (stylized-realistic) — no candy greens, no macaron pinks anywhere in the world.
 const FLAT_COLORS=new Set(['#2e4a38','#38543f','#425f42','#4d6b45','#5a7350','#31493a','#3c5a44','#47634a',
@@ -603,27 +653,34 @@ export class CityBuilder {
          roughnessMap:cc0Texture(pre+'_roughness.webp',false,rx,ry)}:{}),
        roughness:rough,metalness:0,envMapIntensity:envI});
      m.color.setRGB(tint[0],tint[1],tint[2]);
-     patchVcSRGB(m);this.groundMats.set(kind,m);this.groundMatSet.add(m);
+     patchVcSRGB(m);
+     if(['stone','road','concrete','grass','sand','dirt','pavement'].includes(kind))patchGroundBlend(m,kind==='stone'?.4:kind==='pavement'?.22:.3);
+     if(kind==='pavement')patchSlabOverlay(m,groundTexture('pavement'));
+     this.groundMats.set(kind,m);this.groundMatSet.add(m);
      return m;}
    const tex=groundTexture(kind);
    const hard=['pavement','road','concrete','stone','wood','corrugated','container','rooftile'].includes(kind);
-   const dm=hard?derivedMaps(tex,kind==='corrugated'||kind==='container'?2.2:kind==='pavement'?1.15:1.5):null;
+   const dm=hard?derivedMaps(tex,kind==='corrugated'||kind==='container'?2.2:kind==='pavement'?1.1:1.5):null;
    const m=new THREE.MeshStandardMaterial({map:tex,vertexColors:true,
-     ...(dm?{normalMap:dm.normal,normalScale:new THREE.Vector2(kind==='pavement'?.22:.55,kind==='pavement'?.22:.55)}:{}),
+     ...(dm?{normalMap:dm.normal,normalScale:new THREE.Vector2(kind==='pavement'?.3:.55,kind==='pavement'?.3:.55)}:{}),
      roughness:kind==='road'?.82:kind==='sand'?.98:kind==='corrugated'?.6:
-       kind==='pavement'?.78:kind==='stone'?.84:kind==='concrete'?.88:.97,
+       kind==='pavement'?.87:kind==='stone'?.84:kind==='concrete'?.88:.97,
      metalness:kind==='road'?.03:kind==='corrugated'?.32:0,
-     envMapIntensity:kind==='pavement'||kind==='stone'?.55:.35});
-   patchVcSRGB(m);this.groundMats.set(kind,m);this.groundMatSet.add(m);}
+     envMapIntensity:kind==='pavement'?.34:kind==='stone'?.4:.35});
+   patchVcSRGB(m);
+   if(['pavement','rice','ripe'].includes(kind))patchGroundBlend(m,kind==='pavement'?.17:.36);
+   this.groundMats.set(kind,m);this.groundMatSet.add(m);}
    return this.groundMats.get(kind)!;}
  macroColor(geo:THREE.BufferGeometry,ox=0,oz=0){ // low-frequency warm/dry vs cool/damp drift
    const pos=geo.attributes.position as THREE.BufferAttribute,col=new Uint8Array(pos.count*3);
    for(let i=0;i<pos.count;i++){const wx=pos.getX(i)+ox,wz=pos.getZ(i)+oz;
      const m1=Math.sin(wx*.021+1.7)*Math.cos(wz*.017-.6)+Math.sin((wx-wz)*.008)*.7;
      const m2=Math.sin(wx*.007-2.2)*Math.cos(wz*.009+1.1);
-     const v=Math.max(.76,Math.min(1.1,.92+m1*.17+m2*.12+Math.sin(wx*.31+wz*.23)*.055+Math.sin(wx*.113+Math.sin(wz*.071)*2.4)*Math.sin(wz*.097+1.3)*.07));
-     col[i*3]=Math.min(255,v*(1+m2*.035)*255);col[i*3+1]=Math.min(255,v*255);
-     col[i*3+2]=Math.min(255,v*(1-m1*.03)*255);}
+     const v=Math.max(.84,Math.min(1.07,.94+m1*.09+m2*.07+Math.sin(wx*.31+wz*.23)*.03+Math.sin(wx*.113+Math.sin(wz*.071)*2.4)*Math.sin(wz*.097+1.3)*.045));
+     // sRGB-encode like groundDisc: raw v*255 decoded through pow(2.2) made
+     // ribbons/planes ~25% darker than discs of the same material.
+     const enc=(t:number)=>Math.min(255,255*Math.pow(Math.max(0,Math.min(1,t)),1/2.2));
+     col[i*3]=enc(v*(1+m2*.035));col[i*3+1]=enc(v);col[i*3+2]=enc(v*(1-m1*.03));}
    geo.setAttribute('color',new THREE.BufferAttribute(col,3,true));return geo;}
  uvScale(geo:THREE.BufferGeometry,su:number,sv:number){const uv=geo.attributes.uv as THREE.BufferAttribute;
    for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*su,uv.getY(i)*sv);return geo;}
@@ -781,13 +838,13 @@ export class CityBuilder {
  private sprayMats=new Map<string,THREE.Material>(); private sprayMatSet=new Set<THREE.Material>();
  sprayMat(kind:'leaf'|'pine'){let m=this.sprayMats.get(kind);
    if(!m){const tex=sprayTexture(kind);
-     m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.26,
+     m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.2,
        vertexColors:true,side:THREE.DoubleSide,roughness:.94,metalness:0,
-       envMapIntensity:.9,emissive:0xffffff,emissiveIntensity:.075}),true);
-     (m as THREE.MeshStandardMaterial).color.setRGB(1.26,1.34,1.14);
+       envMapIntensity:.55,emissive:0xffffff,emissiveIntensity:.035}),true);
+     (m as THREE.MeshStandardMaterial).color.setRGB(1.04,1.1,.98);
      this.sprayMats.set(kind,m);this.sprayMatSet.add(m);
      this.depthMats.set(m,new THREE.MeshDepthMaterial({
-       depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.26}));}
+       depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.22}));}
    return m;}
  leafCluster(x:number,y:number,z:number,r:number,_mat?:THREE.Material,sx=1,sy=.72,sz=1,kind:'leaf'|'pine'='leaf'){
    this.stats.leafClusters++;
@@ -796,36 +853,44 @@ export class CityBuilder {
    // Static LOD rebalance (perf round 2): near-district canopy gets DENSER and
    // bigger quads (round-5 centre trees read thin/twiggy), far canopy pays for
    // it — outer leaf was the single biggest triangle bucket in the city.
-   const near=d2<5625, lod=near?1.18:d2<16900?.1:d2<42025?.022:d2<108900?.0085:.0042;
-   // Leaf size is near-constant in metres (a real leaf does not grow with the
-   // clump); far clumps use bigger quads so silhouette mass survives the LOD cut.
-   // No solid core: ico facets read as a low-poly blob however dark (measured).
-   // Count cut ~15% near / ~18% far, paid back with ~14% larger leaf sprays
-   // (below) so canopy coverage holds while leaf tris/heap drop.
-   const quadScale=near?1.12:d2<16900?1.95:d2<42025?3.1:d2<108900?4.1:5.0;
-   const n=Math.max(flat?(near?9:4):(near?14:5),
-     Math.min(near?64:20,Math.round(28*Math.pow(r,1.2)*(flat?.34:1)*(kind==='pine'?.9:1)*lod)
+   // Near canopy denser with SMALLER cards (centre shots read sparse/twiggy:
+   // see-through crowns, bright plates); far canopy pays with fewer, bigger
+   // cards. Streaming LOD then thins earlier, so Low/Medium tri still falls.
+   const near=d2<5625, lod=near?1.33:d2<16900?.07:d2<42025?.016:d2<108900?.006:.003; // fewer, bigger cards: tri-neutral
+   // Same quad count, more coverage per quad: bigger/wider cards over a
+   // denser spray texture. Centre crowns read as bare twigs + sparse plates.
+   const quadScale=near?1.29:d2<16900?2.6:d2<42025?4.1:d2<108900?5.3:6.5;
+   const n=Math.max(flat?(near?11:4):(near?16:5),
+     Math.min(near?72:18,Math.round(28*Math.pow(r,1.2)*(flat?.36:1)*(kind==='pine'?.9:1)*lod)
        +(near?(flat?4:8):0)));
    this.stats.leafQuads+=n;
    // Palette as sRGB bytes (the stored vertex-colour encoding): lerp + shade in
    // byte space, no THREE.Color churn, pushGeo takes the uint8 fast path.
-   const dark=kind==='pine'?[62,94,70]:[66,100,72], mid=kind==='pine'?[88,128,92]:[96,140,94],
-     lite=kind==='pine'?[148,182,130]:[164,198,138], dry=[138,118,80], warm=[168,150,94]; // sRGB bytes: old 42..68 core decoded to near-black
-   const ns=12+((this.rnd()*5)|0),centers=new Float32Array(ns*3); // more sub-clumps = ragged, gappy silhouette
-   for(let i=0;i<ns;i++){const a=this.rnd()*Math.PI*2,rr=(.22+this.rnd()*.52)*r;
-     centers[i*3]=Math.cos(a)*rr*sx;centers[i*3+1]=(this.rnd()-.38)*r*sy*1.15;
+   const dark=kind==='pine'?[50,80,58]:[52,84,58], mid=kind==='pine'?[82,120,86]:[86,128,88],
+     lite=kind==='pine'?[132,164,118]:[142,176,122], dry=[126,108,74], warm=[148,134,84]; // deep desaturated greens, no lime plates
+   const ns=9+((this.rnd()*5)|0),centers=new Float32Array(ns*3); // fewer, wider lobes = clumpy crown with real gaps between
+   for(let i=0;i<ns;i++){const a=this.rnd()*Math.PI*2,rr=(.14+this.rnd()*.66)*r;
+     centers[i*3]=Math.cos(a)*rr*sx;centers[i*3+1]=(this.rnd()-.4)*r*sy*1.3;
      centers[i*3+2]=Math.sin(a)*rr*sz;}
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6),uv=new Float32Array(n*8);
-   const spread=near?.34:.5; // tighter clumps near: overlapping mass, no twiggy gaps
+   const spread=near?.4:.52;
    for(let i=0;i<n;i++){const ci=((this.rnd()*ns)|0)*3;
      const g3=()=>(this.rnd()+this.rnd()+this.rnd()-1.5)/1.5; // cheap gaussian
      let px=centers[ci]+g3()*r*spread*sx,py=centers[ci+1]+g3()*r*spread*sy,
        pz=centers[ci+2]+g3()*r*spread*sz;
      let en=Math.hypot(px/(r*sx),py/(r*Math.max(sy,.3)),pz/(r*sz));
      if(en>1){px/=en;py/=en;pz/=en;en=1;}
-     if(!flat&&en>.18){const shell=this.rnd()<.62?.78+this.rnd()*.22:.3+this.rnd()*.42;
-       const k=shell/en;px*=k;py*=k;pz*=k;en=shell;} // shell leaves + shaded core, not a uniform ball
+     // Three canopy layers: dark shaded core (small cards), mid mass, and a
+     // sunlit ragged rim that may overshoot the ellipsoid slightly. One shell
+     // read as a hollow ball of plates; layered depth reads as a real crown.
+     const layerR=this.rnd();
+     // Fewer hidden core cards, more mid/rim where the eye actually lands.
+     const layer=flat?1:layerR<.1?0:layerR<.66?1:2;
+     if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.28:layer===1?.58+this.rnd()*.28:.8+this.rnd()*.18;
+       const k=shell/en;px*=k;py*=k;pz*=k;en=Math.min(1,shell);}
+     const layerCard=layer===0?.78:layer===2?1.06:1;
+     const layerTone=layer===0?-.3:layer===2?.16:0;
      let ox=px/(sx*sx),oy=py/Math.max(sy,.3),oz=pz/(sz*sz);
      let ol=Math.hypot(ox,oy,oz);
      if(ol<.1){ox=this.rnd()-.5;oy=1;oz=this.rnd()-.5;ol=Math.hypot(ox,oy,oz);}
@@ -842,12 +907,19 @@ export class CityBuilder {
      let lx=(ty*nz-tz*ny)*k1+ox*k2,ly=(tz*nx-tx*nz)*k1+oy*k2+(kind==='pine'?-.38:.12),
        lz=(tx*ny-ty*nx)*k1+oz*k2;
      const ll=Math.hypot(lx,ly,lz)||1;lx/=ll;ly/=ll;lz/=ll;
-     // Spray card: 42-72cm fan of small leaves (alpha texture), trapezoid
-     // widening toward the tip, tip curled out of plane. The old single
-     // lanceolate quad read as one giant diamond leaf in the foreground.
-     const L=(kind==='pine'?.4+this.rnd()*.17:.27+Math.pow(this.rnd(),1.5)*.12)*(flat?.82:1)
-       *Math.min(1.05,Math.max(.4,r*1.02))*quadScale;
-     const W=L*(kind==='pine'?.6:.56+this.rnd()*.12),cx=x+px,cy=y+py,cz=z+pz,o=i*12;
+     // Random roll around the twig axis: cards used to all face tangentially
+     // outward, so a crown read as flat plates aimed at the camera. Rolled
+     // cards intersect at varied angles = volumetric mass from every side.
+     {const roll=(this.rnd()-.5)*(flat?.6:1.15),cr2=Math.cos(roll),sr2=Math.sin(roll);
+      const dot=tx*lx+ty*ly+tz*lz;
+      const cxr=ly*tz-lz*ty,cyr=lz*tx-lx*tz,czr=lx*ty-ly*tx;
+      tx=tx*cr2+cxr*sr2+lx*dot*(1-cr2);ty=ty*cr2+cyr*sr2+ly*dot*(1-cr2);
+      tz=tz*cr2+czr*sr2+lz*dot*(1-cr2);}
+     // Spray card fan of small leaves (alpha texture), trapezoid widening
+     // toward the tip, tip curled out of plane, rim cards droop a little.
+     const L=(kind==='pine'?.44+this.rnd()*.16:.33+Math.pow(this.rnd(),1.5)*.14)*(flat?.66:1)
+       *Math.min(1.05,Math.max(.4,r*1.02))*quadScale*layerCard;
+     const W=L*(kind==='pine'?.62:.56+this.rnd()*.16),cx=x+px,cy=y+py,cz=z+pz,o=i*12;
      const flip=this.rnd()>.5?1:-1,tw=(this.rnd()-.5)*W*.34;
      const bx=cx-lx*L/2,by=cy-ly*L/2,bz=cz-lz*L/2;
      const ex=cx+lx*L/2+nx*L*.16,ey=cy+ly*L/2+ny*L*.16,ez=cz+lz*L/2+nz*L*.16;
@@ -860,17 +932,18 @@ export class CityBuilder {
      uv[uo+4]=ub;uv[uo+5]=1;uv[uo+6]=ua;uv[uo+7]=1;
      const inx=Math.round(nx*127),iny=Math.round(ny*127),inz=Math.round(nz*127);
      for(let v=0;v<4;v++){nor[o+v*3]=inx;nor[o+v*3+1]=iny;nor[o+v*3+2]=inz;}
-     const sunT=Math.min(1,Math.max(0,.5+py/(r*Math.max(sy,.35))*.22+en*.18+(this.rnd()-.5)*.2));
-     const hueJ=(this.rnd()-.5)*.08; // per-card warm/cool drift
+     const sunT=Math.min(1,Math.max(0,.46+py/(r*Math.max(sy,.35))*.24+en*.16+layerTone+(this.rnd()-.5)*.26));
+     const hueJ=(this.rnd()-.5)*.15; // per-card warm/cool drift
+     const valJ=.88+this.rnd()*.24; // per-card value: no two sprays alike
      let cr:number,cg:number,cb:number;
-     if(this.rnd()>.982){cr=dry[0];cg=dry[1];cb=dry[2];}
+     if(this.rnd()>.974){cr=dry[0];cg=dry[1];cb=dry[2];}
      else if(sunT<.5){const t=sunT*2;cr=dark[0]+(mid[0]-dark[0])*t;cg=dark[1]+(mid[1]-dark[1])*t;cb=dark[2]+(mid[2]-dark[2])*t;}
      else{const t=(sunT-.5)*2;cr=mid[0]+(lite[0]-mid[0])*t;cg=mid[1]+(lite[1]-mid[1])*t;cb=mid[2]+(lite[2]-mid[2])*t;
        if(en>.82&&py>0){const w2=(en-.82)*1.6;cr+=(warm[0]-cr)*w2;cg+=(warm[1]-cg)*w2;cb+=(warm[2]-cb)*w2;}}
-     cr=Math.min(255,cr*(1+hueJ));cb=Math.min(255,cb*(1-hueJ*.8));
-     col[o]=cr*.88;col[o+1]=cg*.88;col[o+2]=cb*.88;
-     col[o+3]=cr;col[o+4]=cg;col[o+5]=cb;
-     col[o+6]=Math.min(255,cr*1.07);col[o+7]=Math.min(255,cg*1.07);col[o+8]=Math.min(255,cb*1.07);
+     cr=Math.min(255,cr*(1+hueJ)*valJ);cg=Math.min(255,cg*valJ);cb=Math.min(255,cb*(1-hueJ*.8)*valJ);
+     col[o]=cr*.8;col[o+1]=cg*.8;col[o+2]=cb*.8; // shaded twig base -> lit tip gradient
+     col[o+3]=cr*.92;col[o+4]=cg*.92;col[o+5]=cb*.92;
+     col[o+6]=Math.min(255,cr*1.1);col[o+7]=Math.min(255,cg*1.1);col[o+8]=Math.min(255,cb*1.1);
      col[o+9]=cr;col[o+10]=cg;col[o+11]=cb;
      const b4=i*4;idx.set([b4,b4+1,b4+2,b4,b4+2,b4+3],i*6);}
    const g=new THREE.BufferGeometry();
@@ -887,7 +960,7 @@ export class CityBuilder {
  frond(x:number,y:number,z:number,len:number,wid:number,a:number,droop:number,roll=0){
    this.stats.fronds++;
    let d2=1e18;for(const d of DISTRICTS){const dx=x-d.x,dz=z-d.z,dd=dx*dx+dz*dz;if(dd<d2)d2=dd;}
-   const pairs=d2<25600?30:11,n=pairs*2+3; // near palms: dense feather; far: silhouette only
+   const pairs=d2<25600?24:9,n=pairs*2+3; // near palms: dense feather (wider leaflets pay for fewer pairs); far: silhouette only
    this.stats.leafQuads+=n;
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6);
@@ -909,7 +982,7 @@ export class CityBuilder {
        const sweep=.62-t*.18; // leaflets angle toward the tip
        let dx=Math.sin(sweep),dy=-.1-t*.42,dz=sd*Math.cos(sweep);
        const dl=Math.hypot(dx,dy,dz);dx/=dl;dy/=dl;dz/=dl;
-       const wdt=.075+wid*.045,sx2=-dz*wdt,sz2=dx*wdt; // narrow leaflets, sky gaps between them
+       const wdt=.09+wid*.055,sx2=-dz*wdt,sz2=dx*wdt; // wider leaflets cover the fewer pairs, sky gaps remain
        const mix=Math.min(1,.25+t*.55+this.rnd()*.25),tc=t>.82?tipC:lite;
        quad([px,py,0, px+sx2,py+.02,sz2, px+dx*ll,py+dy*ll,dz*ll, px-sx2,py+.02,-sz2],
          0,.88,sd*.48,
@@ -1048,11 +1121,11 @@ export class CityBuilder {
    const gy=groundHeight(x,z);
    this.box(x,gy+.035,z,.34,.07,.34,this.mat('#34393e',.55,.5),this.rnd()*.6); // square base plate
    const body=new THREE.CylinderGeometry(.098,.122,.72,11);
-   this.addGeo(body,this.mat('#57534c',.9),x,gy+.43,z,0,this.rnd()*3,0); // granite tone; stone tile read as brickwork at this scale
-   this.cyl(x,gy+.24,z,.126,.13,.035,this.mat('#2e2c26',.92),11); // recessed groove rings
-   this.cyl(x,gy+.62,z,.104,.106,.03,this.mat('#2e2c26',.92),11);
-   this.cyl(x,gy+.7,z,.1,.1,.035,this.mat('#b8b096',.4,.3,.1),11); // reflective band
-   this.cyl(x,gy+.82,z,.055,.1,.09,this.mat('#4c4840',.88),11); // bevelled cap
+   this.addGeo(body,this.mat('#45413a',.92),x,gy+.43,z,0,this.rnd()*3,0); // dark granite; pale body read as a toy pawn
+   this.cyl(x,gy+.24,z,.126,.13,.035,this.mat('#26241f',.92),11); // recessed groove rings
+   this.cyl(x,gy+.62,z,.104,.106,.03,this.mat('#26241f',.92),11);
+   this.cyl(x,gy+.7,z,.1,.1,.035,this.mat('#9a927c',.42,.3,.06),11); // reflective band
+   this.cyl(x,gy+.82,z,.055,.1,.09,this.mat('#3c3831',.88),11); // bevelled cap
    this.contact(x,z,.42);}
  // Café set: stone-top table with metal rim, slatted chairs, cups left behind.
  cafeSet(x:number,z:number,i:number){
@@ -1071,23 +1144,36 @@ export class CityBuilder {
        this.tube(cx2+face*.22,gy+.02,z+dz,cx2+face*.2,gy+.46,z+dz,.026,this.mat('#3a4046',.45,.6),4);
        this.tube(cx2-face*.26,gy+.66,z+dz,cx2+face*.22,gy+.66,z+dz,.022,this.mat('#3a4046',.45,.6),4);}}
    this.contact(x,z,1.55,.8);this.collider(x,z,1.5,.72,gy+1.05);}
- // Concrete planter: rim, soil, irregular shrub clumps, sparse muted flowers. No macaron.
+ // Concrete planter: plinth feet, drainage slots, rim lip, recessed soil and
+ // a two-layer shrub (dark base mass + lighter top sprays) rooted below the
+ // rim. Centres stay inside the rim footprint; only alpha-card spill crosses
+ // the lip, so canopies never flood benches/cafe tables (clipping audit).
  planter(x:number,z:number,ry=0,s=1){const gy=groundHeight(x,z);
-   this.box(x,gy+.06*s,z,1.8*s,.12*s,.88*s,this.mat('#3e3a32',.95),ry); // dark plinth shadow line
-   this.texBox(x,gy+.3*s,z,1.7*s,.42*s,.78*s,'concrete',ry,.66); // weathered concrete (tint .16 decoded near-black)
-   this.box(x,gy+.16*s,z,1.74*s,.07*s,.82*s,this.mat('#5d594e',.94),ry); // shadow groove
-   this.texBox(x,gy+.54*s,z,1.84*s,.1*s,.92*s,'stone',ry,.62); // stone rim cap, real lip
-   this.texBox(x,gy+.52*s,z,1.58*s,.08*s,.66*s,'dirt',ry,.9); // recessed soil below rim, textured mulch
    const c=Math.cos(ry),sn=Math.sin(ry);
-   // Shrub mass stays INSIDE the rim footprint (half 0.85 x 0.39): cluster
-   // centres +-0.5 / +-0.07 with r<=0.38, so cards overhang the lip by a few
-   // cm of natural spill, never the old 0.5m flood over bench/cafe tables.
-   for(let i=0;i<8;i++){const lx=(-.56+i*.16+(this.rnd()-.5)*.05)*s,lz=(this.rnd()-.5)*.18*s;
-     this.leafCluster(x+lx*c+lz*sn,gy+(.72+this.rnd()*.1)*s,z-lx*sn+lz*c,(.3+this.rnd()*.07)*s,
-       this.mat(LEAF[i%LEAF.length],.97),1.3,.68,1.02);}
-   for(let i=0;i<3;i++){const lx=(this.rnd()-.5)*1.1*s,lz=(this.rnd()-.5)*.3*s;
-     this.sphere(x+lx*c+lz*sn,gy+.84*s,z-lx*sn+lz*c,.04*s,this.mat(['#b98a92','#c9b18a','#a8b09a'][i%3],.85));}
-   this.contact(x,z,1.05*s,.62,ry);this.collider(x,z,.95*s,.52*s,gy+.8*s);}
+   const L=(lx:number,lz:number)=>[x+lx*c+lz*sn,z-lx*sn+lz*c] as const;
+   for(const fx of[-.68,.68]){const [px2,pz2]=L(fx*s,0); // foot rails: grounded, shadow gap under body
+     this.box(px2,gy+.045*s,pz2,.3*s,.09*s,.8*s,this.mat('#3a362e',.95),ry);}
+   this.texBox(x,gy+.32*s,z,1.7*s,.44*s,.78*s,'concrete',ry,.62); // weathered concrete body
+   this.box(x,gy+.17*s,z,1.74*s,.06*s,.82*s,this.mat('#4c4840',.94),ry); // shadow groove
+   for(let i=-1;i<=1;i++){const [px2,pz2]=L(i*.5*s,.4*s); // drainage slots on the long faces
+     this.box(px2,gy+.24*s,pz2,.2*s,.045*s,.03*s,this.mat('#2c2a24',.96),ry,false);
+     const [qx,qz]=L(i*.5*s,-.4*s);
+     this.box(qx,gy+.24*s,qz,.2*s,.045*s,.03*s,this.mat('#2c2a24',.96),ry,false);}
+   this.texBox(x,gy+.57*s,z,1.86*s,.1*s,.94*s,'stone',ry,.58); // stone rim cap, real lip overhang
+   this.box(x,gy+.52*s,z,1.66*s,.05*s,.74*s,this.mat('#33302a',.97),ry); // inner shadow reveal
+   this.texBox(x,gy+.53*s,z,1.56*s,.07*s,.64*s,'dirt',ry,.85); // recessed soil/mulch below rim
+   for(let i=0;i<6;i++){const lx=(-.62+i*.25+(this.rnd()-.5)*.07)*s,lz=(this.rnd()-.5)*.16*s;
+     const [px2,pz2]=L(lx,lz); // base mass: centres +-0.62, bottom below soil line
+     this.leafCluster(px2,gy+(.74+this.rnd()*.12)*s,pz2,(.4+this.rnd()*.1)*s,
+       this.mat(LEAF[i%LEAF.length],.97),1.32,.7,1.0);}
+   for(let i=0;i<4;i++){const lx=(-.5+i*.33+(this.rnd()-.5)*.1)*s,lz=(this.rnd()-.5)*.24*s;
+     const [px2,pz2]=L(lx,lz); // lighter top sprays break the single-row ball read
+     this.leafCluster(px2,gy+(.94+this.rnd()*.14)*s,pz2,(.25+this.rnd()*.07)*s,
+       undefined,1.25,.66,.95);}
+   for(let i=0;i<5;i++){const lx=(this.rnd()-.5)*1.15*s,lz=(this.rnd()-.5)*.34*s;
+     const [px2,pz2]=L(lx,lz);
+     this.sphere(px2,gy+(.92+this.rnd()*.16)*s,pz2,.035*s,this.mat(['#b98a92','#c9b18a','#a8b09a'][i%3],.85));}
+   this.contact(x,z,1.08*s,.62,ry);this.collider(x,z,.95*s,.52*s,gy+.85*s);}
  // Cylinder stretched between two world points: wires, rails, bike frames, crane cables.
  private tubeA=new THREE.Vector3(); private tubeB=new THREE.Vector3();
  private tubeQ=new THREE.Quaternion(); private static UP=new THREE.Vector3(0,1,0);
@@ -1215,7 +1301,7 @@ export class CityBuilder {
    this.addGeo(a.g,a.mat,x+nx*.055,y,z+nz*.055,0,ry,0,w,h,1,false);
    const b=this.signGeo(text,bg,w,h);
    this.addGeo(b.g,b.mat,x-nx*.055,y,z-nz*.055,0,ry+Math.PI,0,w,h,1,false);}
- private facadeTexs:THREE.Texture[]=[];
+ private facadeTexs:THREE.Texture[]=[]; private facadeNormalTexs:THREE.Texture[]=[];
  private facadeMat(style:number,x:number,z:number){
    // Vietnamese street palette: mint, ochre, terracotta, cream, dusty blue,
    // sage, rose clay — hue-diverse but weathered, never candy or macaron.
@@ -1229,7 +1315,7 @@ export class CityBuilder {
    if(!this.facadeMats.has(k)){
      const col=new THREE.Color(palettes[pi][0]);
      col.r=Math.min(1,col.r*1.02);col.g=Math.min(1,col.g*1.03);col.b=Math.min(1,col.b*1.05); // compensate neutral base, keep hue
-     {const g=(col.r+col.g+col.b)/3;col.r=(col.r+(g-col.r)*.38)*.94;col.g=(col.g+(g-col.g)*.38)*.94;col.b=(col.b+(g-col.b)*.38)*.94;} // weathered, not candy
+     {const g=(col.r+col.g+col.b)/3;col.r=(col.r+(g-col.r)*.46)*.99;col.g=(col.g+(g-col.g)*.46)*.99;col.b=(col.b+(g-col.b)*.46)*.99;} // weathered stone/plaster, never a flat orange slab
      if(variant===0||variant===2){const pre=variant===2?'brick':'plaster';
        // Brick keeps more of its own fired-clay hue: palette tint is softened
        // toward white so mint/blue buildings do not turn muddy brown.
@@ -1238,20 +1324,24 @@ export class CityBuilder {
          map:cc0Texture(pre+'_diffuse.webp',true),
          normalMap:cc0Texture(pre+'_normal.webp'),normalScale:variant===2?.8:.5,
          roughnessMap:cc0Texture(pre+'_roughness.webp')})));}
-     else{if(!this.facadeTexs[variant])this.facadeTexs[variant]=facadeTexture('#c9c5ba','#7d7264',100+variant);
+     else{if(!this.facadeTexs[variant]){this.facadeTexs[variant]=facadeTexture('#c9c5ba','#7d7264',100+variant);
+         // derived normal so panel seams / stone courses / stains catch raking
+         // sun instead of reading as printed wallpaper on a flat slab
+         this.facadeNormalTexs[variant]=derivedMaps(this.facadeTexs[variant],1.35).normal;}
        this.facadeMats.set(k,this.vcProxy(col,
-         this.sharedMat({rough:.88,metal:.02,map:this.facadeTexs[variant]})));}}
+         this.sharedMat({rough:.9,metal:.02,map:this.facadeTexs[variant],
+           normalMap:this.facadeNormalTexs[variant],normalScale:.38})));}}
    return {mat:this.facadeMats.get(k)!,trim:palettes[pi][1],variant};}
  private glassMats:THREE.Material[]|null=null; private shopGlassMat:THREE.Material|null=null;
  private glassMat(v:number){if(!this.glassMats){
    const mk=(color:string,rough:number,metal:number,emissive=0)=>
      this.vcProxy(new THREE.Color(color),this.sharedMat({rough,metal,emissive}));
-   this.glassMats=[mk('#33505e',.12,.3),          // sky-reflective, never black
-     mk('#5f7f8e',.14,.26),                       // sky-washed
-     mk('#222e36',.28,.12),                       // unlit interior with depth
-     mk('#a29880',.94,0),                         // curtain / blind
+   this.glassMats=[mk('#46697a',.12,.3),          // sky-reflective, never black
+     mk('#7d9aa8',.14,.26),                       // sky-washed
+     mk('#2b3a42',.28,.12),                       // unlit interior with depth
+     mk('#a89e88',.94,0),                         // curtain / blind
      mk('#c99a54',.42,.05,.4),                    // lit warm (rare)
-     mk('#38606c',.12,.3)];}                      // teal glass
+     mk('#44707e',.12,.3)];}                      // teal glass
    return this.glassMats[v%this.glassMats.length];}
  // Real recessed windows on all faces: proud frame, glass set back behind it,
  // mullions, sill, and per-window variation (curtain/lit/AC/shutters/balcony).
@@ -1269,15 +1359,17 @@ export class CityBuilder {
    for(const f of faces){
      if(simple&&f.axis==='x')continue;
      const front=f.axis==='z'&&f.side>0,back=f.axis==='z'&&f.side<0;
-     const cols=Math.max(2,Math.round(f.len/(simple?4.8:front?3.15:3.9))),spacing=f.len/cols;
+     // Tall slabs get a denser bay rhythm (they dominated the centre skyline
+     // as near-blank walls); layer cuts below pay the triangle bill.
+     const cols=Math.max(2,Math.round(f.len/(simple?4.8:front?(h>26?2.72:3.15):(h>26?3.3:3.9)))),spacing=f.len/cols;
      const faceRy=ry+(f.axis==='z'?(f.side>0?0:Math.PI):(f.side>0?Math.PI/2:-Math.PI/2));
-     const rowStep=(simple||h>34)?3.45:3.05;
+     const rowStep=simple?3.45:h>34?3.18:3.05;
      for(let row=0;;row++){const wy=yStart+row*rowStep;if(wy>h-1.15)break;
        for(let col=0;col<cols;col++){
          const u=-f.len/2+spacing*(col+.5);
          const wh2=Math.abs(Math.sin(hash*91.7+row*17.3+col*29.1+(f.axis==='x'?7.7:0)+f.side*3.3)*43758.5)%1;
          if(wh2>.965)continue; // the odd blank bay / bricked-up window
-         const ww2=Math.min(2.05,spacing*(wh2>.86?.68:wh2>.6?.52:.6)),wh=wh2>.9?2.3:wh2>.45?1.92:1.58;
+         const ww2=Math.min(2.2,spacing*(wh2>.86?.74:wh2>.6?.6:.68)),wh=wh2>.9?2.34:wh2>.45?2.02:1.72;
          const lx=f.axis==='z'?u:f.side*f.off,lz=f.axis==='z'?f.side*f.off:u;
          const nx=f.axis==='z'?0:f.side,nz=f.axis==='z'?f.side:0;
          const put=(off:number,dy:number,bw:number,bh:number,bd:number,mat:THREE.Material,du=0)=>{
@@ -1296,7 +1388,9 @@ export class CityBuilder {
          // (The old glass plane sat inside the frame box and was never visible;
          // glass now sits in front of the frame layer and actually reads.)
          const hero=front&&!simple&&wy<17;
-         if(!simple&&!back&&wy<20)putPlane(.02,0,ww2+.3,wh+.3,this.mat('#2c2822',.96)); // deep reveal shadow gap
+         // Reveal shadow only where it can be read; upper windows keep a
+         // dark frame plane + inset glass (same depth read, 2 tri saved each).
+         if(!simple&&!back&&wy<14)putPlane(.02,0,ww2+.3,wh+.3,this.mat('#2c2822',.96));
          // Frame front sits proud of the glass: glass is RECESSED behind it
          // (the old glass plane sat in front of the frame = black sticker).
          if(hero)put(.055,0,ww2+.16,wh+.16,.15,wh2>.72?frameMat:frameMat2);
@@ -1312,11 +1406,11 @@ export class CityBuilder {
            putPlane(.06,-wh*.12,ww2*.2,wh*.76,this.mat('#3a4248',.9),ww2*.34);}
          // Mullion/transom/sill only where a player can actually read them:
          // hero front + low front. Upper/side windows = frame + glass planes.
-         if(hero||(front&&wy<20)||(!back&&wy<14))putPlane(hero?.1:.068,0,.055,wh,frameMat2);
+         if(hero||(front&&wy<17))putPlane(hero?.1:.068,0,.055,wh,frameMat2);
          if(hero&&wh2>.42)putPlane(.1,wh*.22,ww2,.05,frameMat2);        // transom
          if(!simple&&front&&wy<17)putPlane(hero?.13:.05,wh/2+.17,ww2+.42,.17,frameMat); // lintel cap casts a shadow line
          if(hero)put(.1,-wh/2-.09,ww2+.4,.14,.36,sillMat);              // deep sill box
-         else if(!back&&wy<20)putPlane(.07,-wh/2-.09,ww2+.34,.13,sillMat);
+         else if(!back&&wy<15)putPlane(.07,-wh/2-.09,ww2+.34,.13,sillMat);
          if(!simple&&front&&wy<14&&wh2>.58&&wh2<.68)putPlane(.045,-wh/2-.42,ww2*.8,.5,this.mat('#3a362e',.95)); // damp stain under sill
          if(front&&!simple){
            if(wy<16&&wh2>.74&&wh2<.9){ // AC unit under the sill + fan disc + grime streak
@@ -1356,17 +1450,32 @@ export class CityBuilder {
    let dMin=1e9;for(const dd of DISTRICTS)dMin=Math.min(dMin,Math.hypot(x-dd.x,z-dd.z));
    const far=dMin>270&&!enterable;
    const hash=Math.abs(Math.sin(x*12.9898+z*78.233)*43758.5453)%1;
+   // Vertical vertex gradient on wall boxes: grime-dark foot -> sunlit crown,
+   // plus a per-building warm/cool drift. Zero extra geometry; kills the
+   // flat single-tone slab read at street distance.
+   const shadeWall=(g:THREE.BufferGeometry)=>{
+     const pos=g.attributes.position as THREE.BufferAttribute;
+     const col=new Float32Array(pos.count*3);
+     const warm=.97+hash*.06;
+     for(let i=0;i<pos.count;i++){const t=pos.getY(i)+.5; // unit box local y
+       const v=.78+.3*Math.pow(t,1.4);
+       col[i*3]=v*warm;col[i*3+1]=v;col[i*3+2]=v*(2-warm)*.99;}
+     g.setAttribute('color',new THREE.BufferAttribute(col,3));return g;};
    const wall=(ww:number,hh:number,dd:number,wx:number,wy:number,wz:number)=>{
      const tu=variant===2?2.15:variant===0?3.6:6.4,tv=variant===2?1.65:variant===0?3.6:6.4; // brick courses at real scale, not toy blocks
-     const g=this.uvScale(this.unitBox.clone(),Math.max(.6,ww/tu),Math.max(.6,hh/tv));
+     const g=shadeWall(this.uvScale(this.unitBox.clone(),Math.max(.6,ww/tu),Math.max(.6,hh/tv)));
      const uv=g.attributes.uv as THREE.BufferAttribute; // per-building stain offset
      for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)+hash*2.7,uv.getY(i)+hash*1.3);
      this.addGeo(g,mat,wx,wy,wz,0,ry,0,ww,hh,dd);};
    if(!enterable){ wall(w,h,d,x,gy+h/2,z); this.collider(x,z,w/2+.25,d/2+.25,gy+h); }
    else { const t=.45;
-     wall(w,h,t,x,gy+h/2,z-d/2); wall(t,h,d,x-w/2,gy+h/2,z); wall(t,h,d,x+w/2,gy+h/2,z);
-     const seg=(w-2.4)/2; wall(seg,h,t,x-(1.2+seg/2),gy+h/2,z+d/2); wall(seg,h,t,x+(1.2+seg/2),gy+h/2,z+d/2);
-     wall(2.4,h-3,t,x,gy+3+(h-3)/2,z+d/2);
+     // Perimeter walls sit INSIDE the footprint (outer face flush with
+     // w/2, d/2 like a solid building). Centring them on the perimeter
+     // pushed the face .225m out and buried every window/shopfront plane
+     // behind it — enterable towers read as blank orange slabs.
+     wall(w,h,t,x,gy+h/2,z-d/2+t/2); wall(t,h,d,x-w/2+t/2,gy+h/2,z); wall(t,h,d,x+w/2-t/2,gy+h/2,z);
+     const seg=(w-2.4)/2; wall(seg,h,t,x-(1.2+seg/2),gy+h/2,z+d/2-t/2); wall(seg,h,t,x+(1.2+seg/2),gy+h/2,z+d/2-t/2);
+     wall(2.4,h-3,t,x,gy+3+(h-3)/2,z+d/2-t/2);
      this.collider(x,z-d/2,w/2,.4,gy+h);this.collider(x-w/2,z,.4,d/2,gy+h);this.collider(x+w/2,z,.4,d/2,gy+h);
      this.collider(x-(1.2+seg/2),z+d/2,seg/2,.4,gy+h);this.collider(x+(1.2+seg/2),z+d/2,seg/2,.4,gy+h);
      this.plane(x,gy+.06,z,w-1,d-1,this.mat('#8a6a4e',.65)); this.furniture(x,z,style);
@@ -1378,13 +1487,13 @@ export class CityBuilder {
      this.box(x,gy+.98,z+d/2+.06,w,.16,.14,this.mat(trim,.88),ry,false);}
    if(!far&&!simple&&h>12&&hash>.22){ // corner bay tower: breaks the slab silhouette
      const bx=x+(hash>.65?1:-1)*w*.31,bw2=w*.32;
-     const bg=this.uvScale(this.unitBox.clone(),
+     const bg=shadeWall(this.uvScale(this.unitBox.clone(),
        Math.max(.6,bw2/(variant===2?2.15:variant===0?3.6:6.4)),
-       Math.max(.6,h/(variant===2?1.65:variant===0?3.6:6.4)));
+       Math.max(.6,h/(variant===2?1.65:variant===0?3.6:6.4))));
      this.addGeo(bg,mat,bx,gy+h/2,z+d/2+.21,0,ry,0,bw2,h,.42);
      this.box(bx,gy+h-.1,z+d/2+.24,bw2+.3,.34,.62,this.mat(trim,.85),ry,false);
      for(const sd of[-1,1])this.box(bx+sd*(bw2/2-.14),gy+h/2,z+d/2+.44,.28,h,.1,this.mat(trim,.88),ry,false);
-     const bStep2=h>34?3.45:3.05,bBase2=(sign||enterable)?5.05:2.75;
+     const bStep2=h>34?3.18:3.05,bBase2=(sign||enterable)?5.05:2.75;
      for(let wy2=bBase2;wy2<h-1.2;wy2+=bStep2){ // bay window column
        this.addGeo(this.unitPlane.clone(),this.mat('#2c2822',.96),bx,gy+wy2,z+d/2+.435,0,ry,0,1.5,2.05,1,false);
        this.addGeo(this.unitPlane.clone(),this.glassMat(hash>.6?1:0),bx,gy+wy2,z+d/2+.45,0,ry,0,1.32,1.88,1,false);
@@ -1397,7 +1506,7 @@ export class CityBuilder {
        this.box(x+sx2*(w/2-.3),gy+h/2,z+sz2*(d/2+.05),.6,h,.16,this.mat(trim,.88),ry,false);
      for(const sd of[-1,1])this.box(x+sd*(w/2+.05),gy+h/2,z,.16,h,.6,this.mat(trim,.88),ry,false);
    // wrapping string courses every 2 floors: a thin shell reads from every side
-   {const bStep=(simple||h>34)?3.45:3.05,bBase=(sign||enterable)?5.05:2.75;
+   {const bStep=simple?3.45:h>34?3.18:3.05,bBase=(sign||enterable)?5.05:2.75;
     for(let f=2;f<Math.floor(h/bStep);f+=2) // centred between window rows, never across glass
       this.box(x,gy+bBase+f*bStep-bStep/2,z,w+.22,.24,d+.22,this.mat(trim,.86),ry,false);}
    if(h>=20&&!simple){const bays=Math.max(3,Math.round(w/3.15)); // vertical fins: tall slabs stop being flat
@@ -1564,15 +1673,16 @@ export class CityBuilder {
          this.taperedTube([[ex,ey-.3*scale,ez],
            [ex+Math.cos(ta)*.55*scale,ey+(.2+k*.18)*scale,ez+Math.sin(ta)*.55*scale]],
            [.018*scale,.007*scale],this.barkMat(),3);}
-       this.leafCluster(ex,ey,ez,(1.08+this.rnd()*.38)*scale,undefined,1.36,.82,1.18);
-       if(!far)this.leafCluster(ex+Math.cos(a+.7)*.66*scale,ey+(.32+this.rnd()*.42)*scale,ez+Math.sin(a+.7)*.66*scale,
-         (.76+this.rnd()*.32)*scale,undefined,1.24,.76,1.05);
-       if(!far)this.leafCluster(mx+Math.cos(a)*.42*scale,my+.78*scale,mz+Math.sin(a)*.42*scale,
-         (.56+this.rnd()*.22)*scale,undefined,1.24,.72,1);}
-     if(!far)for(let i=0;i<3;i++){const a=this.rnd()*6.28,rr=(1.5+this.rnd()*.9)*scale;
-       this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.55+this.rnd()*.5)*scale,forkZ+Math.sin(a)*rr,
-         (.52+this.rnd()*.22)*scale,undefined,1.24,.62,1.05);} // low skirt: canopy reaches down, no lollipop gap
-     this.leafCluster(forkX,forkY+2.25*scale,forkZ,1.34*scale,undefined,1.36,.86,1.22);
+       this.leafCluster(ex,ey,ez,(1.18+this.rnd()*.4)*scale,undefined,1.42,.86,1.24);
+       if(!far)this.leafCluster(ex+Math.cos(a+.7)*.66*scale,ey+(.3+this.rnd()*.4)*scale,ez+Math.sin(a+.7)*.66*scale,
+         (.84+this.rnd()*.34)*scale,undefined,1.3,.8,1.1);
+       if(!far)this.leafCluster(mx+Math.cos(a)*.42*scale,my+.72*scale,mz+Math.sin(a)*.42*scale,
+         (.64+this.rnd()*.24)*scale,undefined,1.3,.76,1.05);}
+     if(!far)for(let i=0;i<4;i++){const a=i/4*6.28+this.rnd()*.9,rr=(1.3+this.rnd()*.95)*scale;
+       this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.28+this.rnd()*.6)*scale,forkZ+Math.sin(a)*rr,
+         (.58+this.rnd()*.26)*scale,undefined,1.34,.64,1.14);} // low skirt ring: canopy reaches down, no lollipop gap
+     if(!far)this.leafCluster(forkX,forkY+.8*scale,forkZ,.94*scale,undefined,1.36,.7,1.18); // shaded heart under the fork
+     this.leafCluster(forkX,forkY+2.18*scale,forkZ,1.44*scale,undefined,1.42,.9,1.28);
      if(!far)this.leafCluster(forkX+bx*.72*scale,forkY+2.68*scale,forkZ+bz*.72*scale,.68*scale,undefined,1.14,.72,.98);
      // weathered tree pit: stone ring segments + soil (near trees only)
      if(!far){for(let i=0;i<6;i++){const a=i/6*Math.PI*2;
@@ -1832,7 +1942,8 @@ export class CityBuilder {
        const m1=Math.sin(wx*.021+1.7)*Math.cos(wz*.017-.6)+Math.sin((wx-wz)*.008)*.7;
        const m2=Math.sin(wx*.007-2.2)*Math.cos(wz*.009+1.1);
        const m3=Math.sin(wx*.113+Math.sin(wz*.071)*2.4)*Math.sin(wz*.097+1.3)+Math.sin(wx*.31+wz*.23)*.45;
-       const v=Math.max(.74,Math.min(1.1,.91+m1*.15+m2*.11+m3*.1)),enc=(t:number)=>Math.min(255,255*Math.pow(Math.max(0,t),1/2.2));
+       // Gentle drift only: stronger fields printed dark oval mats on the plaza.
+       const v=Math.max(.82,Math.min(1.08,.94+m1*.09+m2*.07+m3*.045)),enc=(t:number)=>Math.min(255,255*Math.pow(Math.max(0,t),1/2.2));
        col[i*3]=enc(v*(1+m2*.035));col[i*3+1]=enc(v);col[i*3+2]=enc(v*(1-m1*.03));}
      g.setAttribute('color',new THREE.BufferAttribute(col,3,true));
      if(sloped)g.computeVertexNormals();
@@ -1978,9 +2089,9 @@ export class CityBuilder {
      // Bigger merged cells: draw calls were the CPU bottleneck (1.6k city
      // meshes); frustum culling still bites at these sizes and the shadow
      // camera only ever sees the central ~170m.
-     const target=b.tier===2?20000:b.tier===1?30000:34000; // draw calls were the CPU bottleneck
+     const target=b.tier===2?19000:b.tier===1?26000:32000; // draw calls were the CPU bottleneck
      const raw=Math.sqrt(target/Math.max(density,1e-6));
-     const maxCell=b.tier===2?120:b.tier===1?240:240;
+     const maxCell=b.tier===2?120:b.tier===1?180:240;
      let cell=maxCell;
      for(const c of[40,60,90,120,180,240])if(c>=raw){cell=Math.min(c,maxCell);break;}
      const cells=new Map<string,{geos:THREE.BufferGeometry[];kx:number;kz:number}>();
@@ -2018,12 +2129,14 @@ export class CityBuilder {
    const scale=Math.min(2.1,Math.max(.45,viewDist/220)); // medium = 1
    // Detail props (mullions, rails, small clutter) are unreadable past ~54m
    // at medium; leaf canopy thins earlier too — both were pure draw/tri cost.
-   const coreDist=viewDist+(viewDist<140?-16:25),detailDist=Math.max(12,26*scale);
-   const leafHalf=30*scale,leafQuarter=60*scale; // canopy full-density through reading distance, then thins
-   // Shadow pass was ~270 draws/242k tri at centre Low: casters past the
-   // shadow frustum (54m half-span at Low) still drew into it via big merged
-   // cells. Cast only near cells; contact shadows carry the far read.
-   const castDist=viewDist<140?26:viewDist<220?56:96;
+   const coreDist=viewDist+(viewDist<140?-16:25),detailDist=Math.max(12,24*scale);
+   // Near cards are denser now, so canopy can thin earlier without going
+   // twiggy: full to ~20m at Medium, half to ~41m, quarter beyond.
+   const leafHalf=22*scale,leafQuarter=44*scale;
+   // Casters only inside the shadow frustum (half-span ~30m Low / 40m Medium
+   // / 80m High after setShadow): cells beyond it paid shadow draws for
+   // shadows that could never land in the map. Contact shadows carry far.
+   const castDist=viewDist<140?24:viewDist<220?40:82;
    const leafMin=viewDist<140?1:0; // Low canopy at half quad density, bigger cards
    for(const e of this.lodMeshes){
      const dx=Math.max(e.x0-x,0,x-e.x1),dz=Math.max(e.z0-z,0,z-e.z1);
@@ -2100,11 +2213,14 @@ export function buildCity(){
  b.path([[-78,58],[0,58],[78,58]],9);b.path([[-58,-52],[0,-42],[62,-58]],9);
  // --- Trung Tâm Ánh Dương ---
  // landmark tower with tapered shaft, ring and spire
- b.cyl(34,31,-34,7,10,62,b.mat('#687a84',.55,.24),18);
+ b.cyl(34,31,-34,7,10,62,b.mat('#5a6e7a',.52,.26),18);
  for(let i=0;i<14;i++){const a=i/14*Math.PI*2;b.tube(34+Math.cos(a)*9.7,2,-34+Math.sin(a)*9.7,34+Math.cos(a)*7.25,58,-34+Math.sin(a)*7.25,.2,b.mat('#3e4c56',.45,.4),5);}
- for(let lvl=0;lvl<6;lvl++)for(let i=0;i<14;i++){const a=i/14*Math.PI*2,wy=8+lvl*8.4,wr=9.55-wy*.042;
-   if((i+lvl)%5===3)continue; // dark / unlit bays break the grid
-   b.box(34+Math.cos(a)*wr,wy,-34+Math.sin(a)*wr,1.5,3.4,.16,b.mat((i*7+lvl)%4?'#2e424e':'#546a72',.18,.32),-a+Math.PI/2);}
+ // Shaft radius at height wy is 10-wy*.048; window centres must sit on it
+ // (the old 9.55-wy*.042 buried every pane inside the shaft = blank slab).
+ for(let lvl=0;lvl<10;lvl++)for(let i=0;i<14;i++){const a=i/14*Math.PI*2,wy=6.5+lvl*5.4,wr=10.02-wy*.048;
+   if((i+lvl*3)%7===3)continue; // dark / unlit bays break the grid
+   b.box(34+Math.cos(a)*wr,wy,-34+Math.sin(a)*wr,1.85,3.1,.18,b.mat((i*7+lvl)%4?'#33505e':'#6d8a96',.16,.32),-a+Math.PI/2);
+   b.box(34+Math.cos(a)*(wr+.06),wy+1.72,-34+Math.sin(a)*(wr+.06),2.05,.22,.2,b.mat('#3e4c56',.45,.4),-a+Math.PI/2);} // spandrel shadow line per floor
  for(const ty of[16,30,44])b.cyl(34,ty,-34,9.3-ty*.045,9.3-ty*.045,.55,b.mat('#7d94a2',.3,.35),18);
  for(const ty of[23,37,51])b.cyl(34,ty,-34,8.9-ty*.045,8.9-ty*.045,2.6,b.mat('#33505e',.16,.3),18);b.cyl(34,64,-34,10.5,8,6,b.mat('#b98f56',.42,.5),16);b.cone(34,76,-34,3.2,18,b.mat('#3a5064',.4,.45));
  b.sign('THÁP ÁNH DƯƠNG',34,12,-23.4,10.5,0,'#173f4f');b.collider(34,-34,10,10,80);
@@ -2143,7 +2259,7 @@ export function buildCity(){
  for(let i=0;i<14;i++){const a=i/14*Math.PI*2;
    b.bollard(Math.cos(a)*21,24+Math.sin(a)*21);
    if(i%2===0)b.planter(Math.cos(a)*16.5,24+Math.sin(a)*16.5,-a,1);}
- for(let i=0;i<7;i++)b.plane(-18+i*6,.09,12.5,3.1,7.5,b.mat(i%2?'#a8a08c':'#b4ac96',.85));
+ for(let i=0;i<7;i++)b.plane(-18+i*6,.09,12.5,3.1,7.5,b.mat(i%2?'#8f8874':'#9c9480',.85));
  b.wire(-28,6.1,16,28,6.1,16,1.3,.016);
  for(let i=0;i<15;i++){const [x,y,z]=b.wirePoint(-28,6.1,16,28,6.1,16,1.3,(i+.5)/15);b.lantern(x,y-.42,z,['#a85a4c','#b98f56','#5d7d84'][i%3],.8);}
  // overhead wires, traffic lights and hanging shop signs for street density
@@ -2181,13 +2297,13 @@ export function buildCity(){
     const g=new THREE.RingGeometry(rIn,rOut,56);g.rotateX(-Math.PI/2);
     b.uvScale(g,rOut/4.5,rOut/4.5);b.macroColor(g,0,24);
     b.addGeo(g,b.groundMat(kind),0,y,24,0,0,0,1,1,1,false);};
-  ring(6.9,7.7,.062,'stone');ring(11.6,12.5,.06,'stone');
-  ring(19.7,20.6,.058,'stone');ring(27.8,29.1,.056,'stone');
+  ring(6.9,7.7,.062,'stone');ring(11.6,12.5,.06,'pavement');
+  ring(19.7,20.6,.058,'pavement');ring(27.8,29.1,.056,'pavement');
   ring(7.7,9.3,.052,'stone'); // wet sheen apron around the fountain
-  for(let i=0;i<12;i++){const a=i/12*Math.PI*2+Math.PI/12; // radial granite bands, subtle
-    b.plane(Math.cos(a)*16.2,.054,24+Math.sin(a)*16.2,7.4,.3,b.mat('#7a7568',.9),-a);}
-  b.cyl(0,.11,24,8.3,8.6,.22,b.mat('#6e6a5e',.9),28); // fountain steps
-  b.cyl(0,.26,24,7.15,7.4,.3,b.mat('#7a7568',.88),28);
+  for(let i=0;i<12;i++){const a=i/12*Math.PI*2+Math.PI/12; // radial warm-granite bands, subtle
+    b.plane(Math.cos(a)*16.2,.054,24+Math.sin(a)*16.2,7.4,.3,b.mat('#a08e72',.88),-a);}
+  b.cyl(0,.11,24,8.3,8.6,.22,b.mat('#8d8676',.9),28); // fountain steps
+  b.cyl(0,.26,24,7.15,7.4,.3,b.mat('#9c9584',.88),28);
   for(let i=0;i<22;i++){const a=i/22*Math.PI*2+((i*37)%10)*.05; // broken foam flecks, not a torus
     b.sphere(Math.cos(a)*(4.35+((i*53)%10)*.035),.95,24+Math.sin(a)*(4.35+((i*53)%10)*.035),
       .13+((i*29)%10)*.012,b.mat('#cfdcd6',.5),1.7,.32,1,0);}
@@ -2238,7 +2354,7 @@ export function buildCity(){
  b.bike(-43,51.2,.12,'#9a5a48');b.bike(-40.8,51.2,-.08,'#4d6b62');b.bike(-38.6,51.2,.2,'#a8895a');b.bike(-36.4,51.2,0,'#4a6274');
  b.scooter(38,51.5,.05,'#9a5a48');b.scooter(40.6,51.5,-.06,'#ddd6c6');b.scooter(43.2,51.5,.1,'#4a6274');b.scooter(45.8,51.5,0,'#3f5a4a');
  for(const [px2,pz2,pw,pd] of [[41,49.9,13,.24],[41,53.1,13,.24],[34.6,51.5,.24,3.4],[47.4,51.5,.24,3.4]] as [number,number,number,number][])
-   b.plane(px2,.075,pz2,pw,pd,b.mat('#a8a08c',.85)); // parking bay outline, worn paint
+   b.plane(px2,.075,pz2,pw,pd,b.mat('#8f8874',.85)); // parking bay outline, worn paint
  // bins, hydrant, manholes, bollard row, flag banners
  for(const [x,z] of [[-18,33],[18,33],[-24,47],[24,47],[-12,15],[12,15]] as [number,number][]){
    b.cyl(x,.48,z,.36,.3,.96,b.mat('#2f4f3c',.6,.35),10);b.cyl(x,.99,z,.39,.39,.09,b.mat('#243d2f',.6,.35),10);}
@@ -2255,8 +2371,8 @@ export function buildCity(){
    if(i%2===1)b.planter(x,50.5,0,.9);}
  b.bike(-31,47.8,.15,'#8a5a4e');b.bike(-29.2,47.8,-.06,'#4d6b62');b.scooter(31,47.6,.08,'#ddd6c6');
  // second crosswalk + stop lines on the east-west road
- for(let i=0;i<6;i++)b.plane(52,.085,7+i*2.2,7.5,1.15,b.mat(i%2?'#a8a08c':'#b4ac96',.85));
- b.plane(-24,.085,12,.9,11,b.mat('#a8a08c',.85));
+ for(let i=0;i<6;i++)b.plane(52,.085,7+i*2.2,7.5,1.15,b.mat(i%2?'#8f8874':'#9c9480',.85));
+ b.plane(-24,.085,12,.9,11,b.mat('#8f8874',.85));
  // river promenade + bridge
  b.box(92,.35,58,105,.7,7,b.mat('#918b7e',.9));for(let i=0;i<12;i++)b.lamp(48+i*8,61.5);
  b.box(112,3.2,22,7,.8,58,b.mat('#8a6a4e',.75));for(const dx of[-3.2,3.2])b.box(112+dx,4.3,22,.25,1.5,58,b.mat('#4a6274',.45,.5));
@@ -2791,9 +2907,9 @@ export function buildCity(){
  for(let i=0;i<6;i++)b.plane(210,.075,-134.5+i*13,118,.28,b.mat('#bdb5a2',.8));
  for(let x=150;x<272;x+=6.1){if((x/6.1|0)%9===4)continue; // worn green walkway, scuffed through
    b.plane(x+3,.07,-56.5,5.7,1.9,b.mat((x/6.1|0)%3?'#6d7268':'#787c72',.94));}
- for(let x=150;x<=270;x+=4)b.plane(x,.085,-56.5,1.9,.3,b.mat('#a8a08c',.85));
+ for(let x=150;x<=270;x+=4)b.plane(x,.085,-56.5,1.9,.3,b.mat('#8f8874',.85));
  for(let i=0;i<7;i++)b.signPlane('BÃI 0'+(i+1),'#2d3438',168+i*15,.09,-68.5,6.4,1.45,-Math.PI/2,0);
- for(let i=0;i<6;i++)b.plane(205,.085,-44+i*2.1,5.5,1.1,b.mat(i%2?'#a8a08c':'#b4ac96',.85));
+ for(let i=0;i<6;i++)b.plane(205,.085,-44+i*2.1,5.5,1.1,b.mat(i%2?'#8f8874':'#9c9480',.85));
  // forklifts (mast, forks, cage, counterweight, beacon) + pallet/barrel/tyre clusters
  const forklift=(x:number,z:number,ry:number,color:string)=>{const c=Math.cos(ry),sn=Math.sin(ry);
    const L=(lx:number,ly:number,lz:number)=>[x+lx*c+lz*sn,ly,z-lx*sn+lz*c] as const;

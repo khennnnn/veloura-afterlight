@@ -279,9 +279,12 @@ export class Environment {
 
  applyPreset(p:LightPreset){this.preset=p;
   const conf={
-   dawn:{top:'#466a96',mid:'#9c8f7e',bot:'#f2cd9c',sun:'#ffd09a',sunI:3.8,hemiSky:'#b4cadd',hemiGnd:'#625a4c',hemi:.56,fog:'#b2a28a',fogNear:245,fogFar:880,cloud:'#eed9b8',farFar:'#a89e8c',farMid:'#86999c',farNear:'#68808e',city:'#5a6e7c',env:.42,cloudOp:.95},
-   noon:{top:'#2c5a8e',mid:'#7a9cb4',bot:'#c2cfba',sun:'#fff1d8',sunI:3.95,hemiSky:'#b8d0e4',hemiGnd:'#5d6650',hemi:.62,fog:'#a4b4ac',fogNear:340,fogFar:1080,cloud:'#f6f7f2',farFar:'#aebcb2',farMid:'#90a6ac',farNear:'#6f8a96',city:'#5f7884',env:.48,cloudOp:.9},
-   sunset:{top:'#2a4a74',mid:'#7d8fa0',bot:'#eec088',sun:'#eda96e',sunI:3.6,hemiSky:'#9ab6cc',hemiGnd:'#66584a',hemi:.72,fog:'#a3947c',fogNear:260,fogFar:930,cloud:'#f0cda0',farFar:'#a89c84',farMid:'#7d8f8c',farNear:'#5a6e6a',city:'#5d6e72',env:.52,cloudOp:.95},
+   dawn:{top:'#466a96',mid:'#9c8f7e',bot:'#f2cd9c',sun:'#ffd09a',sunI:4.0,hemiSky:'#b4cadd',hemiGnd:'#625a4c',hemi:.5,fog:'#b2a28a',fogNear:245,fogFar:880,cloud:'#eed9b8',farFar:'#a89e8c',farMid:'#86999c',farNear:'#68808e',city:'#5a6e7c',env:.38,cloudOp:.95},
+   noon:{top:'#2c5a8e',mid:'#7a9cb4',bot:'#c2cfba',sun:'#fff1d8',sunI:4.15,hemiSky:'#b8d0e4',hemiGnd:'#5d6650',hemi:.55,fog:'#a4b4ac',fogNear:340,fogFar:1080,cloud:'#f6f7f2',farFar:'#aebcb2',farMid:'#90a6ac',farNear:'#6f8a96',city:'#5f7884',env:.42,cloudOp:.9},
+   // Sunset contrast: stronger key sun, weaker hemisphere/IBL fill. The old
+   // hemi .72 + env .52 washed every surface to the same value (flat/kid);
+   // shaded sides now actually fall off and raking light models relief.
+   sunset:{top:'#2a4a74',mid:'#7d8fa0',bot:'#eec088',sun:'#eda96e',sunI:3.95,hemiSky:'#9ab6cc',hemiGnd:'#5d5044',hemi:.58,fog:'#a3947c',fogNear:260,fogFar:930,cloud:'#f0cda0',farFar:'#a89c84',farMid:'#7d8f8c',farNear:'#5a6e6a',city:'#5d6e72',env:.44,cloudOp:.95},
    rain:{top:'#5d6d7a',mid:'#85929a',bot:'#a8a89c',sun:'#c8cdd0',sunI:1.55,hemiSky:'#93a5b0',hemiGnd:'#4c5044',hemi:.66,fog:'#929c98',fogNear:60,fogFar:380,cloud:'#78858e',farFar:'#8b979c',farMid:'#75868c',farNear:'#5f727c',city:'#54666e',env:.18,cloudOp:1.5},
    night:{top:'#0c1a2c',mid:'#203850',bot:'#38506a',sun:'#b4cce8',sunI:1.08,hemiSky:'#46637e',hemiGnd:'#2a332c',hemi:.63,fog:'#1e3246',fogNear:95,fogFar:540,cloud:'#42586e',farFar:'#364e64',farMid:'#2c4258',farNear:'#243a4e',city:'#203446',env:.18,cloudOp:.5},
    rainNight:{top:'#070f1a',mid:'#142634',bot:'#223a4c',sun:'#93b2cf',sunI:.6,hemiSky:'#2e4456',hemiGnd:'#1e2622',hemi:.38,fog:'#12222f',fogNear:55,fogFar:340,cloud:'#2e4254',farFar:'#263c50',farMid:'#1e3244',farNear:'#1a2c3e',city:'#162636',env:.06,cloudOp:.7}}[p];
@@ -361,7 +364,7 @@ export class Environment {
   // constant (~8cm) instead of medium 1536px stretching over the same 168m
   // as ultra 3072px. Distant shadows beyond the frustum are carried by fog +
   // baked contact shadows; near contact shadows stay crisp.
-  const d=Math.min(dist,Math.max(34,size*.04)); // Low 640px: 34m half-span = sharper texels + fewer shadow casters
+  const d=Math.min(dist,Math.max(30,size*.039)); // Low 640px: 30m half-span (~9.4cm texel), Medium 1024px: 40m (~7.8cm); tighter = sharper contact + fewer casters in frustum
   const c=this.sun.shadow.camera;
   c.left=-d;c.right=d;c.top=d;c.bottom=-d;c.near=55;c.far=360;c.updateProjectionMatrix();}
 }

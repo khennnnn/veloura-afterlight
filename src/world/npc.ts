@@ -146,11 +146,14 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
     // brow: straight, slightly angled — adult, not arched-cartoon
     c.strokeStyle = dark; c.lineWidth = female ? 4.5 : 6; c.lineCap = 'round';
     c.beginPath(); c.moveTo(ex - s * 15, 106); c.quadraticCurveTo(ex, 100, ex + s * 15, 104); c.stroke();
-    // eye: small almond, dark iris, upper lid line
-    c.fillStyle = 'rgba(245,240,235,0.95)';
+    // eye: small almond, iris partly under the upper lid (a full round
+    // iris + white ring is the painted-doll stare), lid shadow on top
+    c.fillStyle = 'rgba(238,230,220,0.95)';
     c.beginPath(); c.ellipse(ex, 121, 11, 4.6, 0, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#2a1a12'; c.beginPath(); c.arc(ex, 121, 4.4, 0, Math.PI * 2); c.fill();
-    c.fillStyle = 'rgba(255,255,255,0.85)'; c.beginPath(); c.arc(ex + 1.6, 119.4, 1.3, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#2a1a12'; c.beginPath(); c.arc(ex, 122, 3.9, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 120.4, 1.1, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(90,58,40,0.35)';
+    c.beginPath(); c.ellipse(ex, 117.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
     c.strokeStyle = dark; c.lineWidth = 2.6;
     c.beginPath(); c.ellipse(ex, 121, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
     if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 119); c.lineTo(ex + s * 15, 116); c.stroke(); }
@@ -229,6 +232,7 @@ class LightNPC {
   private legHip: THREE.Group[] = []; private knee: THREE.Group[] = [];
   private lodMeshes: THREE.Object3D[][] = [[], [], []];
   private torsoMeshes: THREE.Mesh[] = [];
+  private eyelids: THREE.Mesh[] = [];
   private tag: THREE.Sprite;
   lod = -1;
   look!: Look; skinTone = '#c98d64'; shirtTone = '#888888';
@@ -438,6 +442,16 @@ class LightNPC {
           head.scale.set(0.089, 0.114, 0.099); head.position.y = 0.135; head.castShadow = true;
           add(head, this.headPivot);
           add(mesh(hairParts(0, 0), clothMat), this.headPivot);
+          // Blink eyelids (near LOD only): skin patches over the painted
+          // eyes, scaled open in update(). Painted eyes that never blink
+          // are the foreground-NPC doll stare; 2 tiny meshes, no texture.
+          for (const s of [-1, 1]) {
+            const lid = mesh([P(sph(8, 6), shade(skin, 0.97),
+              M(s * 0.028, 0.146, 0.0915, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
+            lid.scale.y = 0.12;
+            this.eyelids.push(lid);
+            add(lid, this.headPivot);
+          }
         } else {
           const headHair = mesh([P(sph(12, 9), skin, M(0, 0.135, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(1, 0)], clothMat, cast);
           add(headHair, this.headPivot);
@@ -488,10 +502,30 @@ class LightNPC {
       sw * 0.035 * w + (Math.sin(this.t * 0.6) * 0.012 + this.idleShift * 0.55) * (1 - w)); // weight on one hip
     const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.009 * (1 - w);
     for (const m of this.torsoMeshes) m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
+    // Blink (near LOD eyelids): per-NPC phase from the seeded clock,
+    // fast close / slower open, occasional double-blink.
+    if (this.eyelids.length && this.lod === 0) {
+      const bt = (this.t % 3.9) - ((Math.sin(Math.floor(this.t / 3.9) * 127.1) * 43758.5453) % 1 + 1) % 1 * 1.7;
+      const blinkAt = (x: number) => x < 0 || x > 0.26 ? 0 : x < 0.09 ? x / 0.09 : 1 - (x - 0.09) / 0.17;
+      const lid = Math.max(blinkAt(bt), Math.floor(this.t / 3.9) % 4 === 2 ? blinkAt(bt - 0.38) : 0);
+      for (const m of this.eyelids) m.scale.y = 0.12 + lid * 0.95;
+    }
+    // Head: stepped glances (hold, then turn) instead of sine drift,
+    // plus stride counter-bob while walking.
+    const glanceSeg = Math.floor(this.t / 2.6);
+    const glanceHash = (n: number) => {
+      const x = Math.sin(n * 127.1 + this.phase * 311.7) * 43758.5453;
+      return (x - Math.floor(x)) * 2 - 1;
+    };
+    const glanceT = Math.min(1, (this.t % 2.6) / 0.45);
+    const glanceEase = glanceT * glanceT * (3 - 2 * glanceT);
+    const glance = glanceHash(glanceSeg - 1)
+      + (glanceHash(glanceSeg) - glanceHash(glanceSeg - 1)) * glanceEase;
     this.headPivot.rotation.set(
-      sl * 0.44 + sit * 0.10 + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.04,
-      (Math.sin(this.t * 0.23) + Math.sin(this.t * 0.117)) * 0.20 * (1 - w) * (1 - sl),
-      Math.sin(this.t * 0.5) * 0.02 * (1 - w));
+      sl * 0.44 + sit * 0.10 + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.04
+        + Math.sin(this.phase * 2) * 0.014 * w,
+      glance * 0.34 * (1 - w) * (1 - sl) + sw * 0.03 * w,
+      Math.sin(this.t * 0.5) * 0.02 * (1 - w) + Math.cos(this.phase) * 0.016 * w);
     const swings = [sw, sw2];
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1, s = swings[i];
@@ -2183,7 +2217,9 @@ export class NPCSystem {
     const pick = (arr: string[]) => arr[bucket % arr.length];
     if (a.reactTimer > 0) return pick(['wave', 'phone', 'idle']);
     if (a.curAnim === 'work') return pick(['idle', 'phone', 'idle', 'crouch', 'idle']);
-    return pick(['idle', 'wave', 'phone', 'idle', 'photo', 'idle']);
+    // Mostly idle/phone: foreground NPCs waving/photographing at nobody
+    // on a 13 s rotation read as stiff mannequin theatre.
+    return pick(['idle', 'idle', 'phone', 'idle', 'idle', 'photo']);
   }
   private updateHeroPool(dt: number, playerPos: THREE.Vector3, quality: number) {
     if (typeof document === 'undefined') return; // headless sim/tests: LightNPC only
