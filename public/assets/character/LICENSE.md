@@ -2,7 +2,7 @@
 
 `minh.glb` (male), `vy.glb` (female) and their `-lod.glb` variants are
 original hero characters for VELOURA: AFTERLIGHT, rebuilt locally on
-2026-12-18 with the hero pipeline in `tools/character/` (see its
+2026-12-18, iteration 5 hairline/ankle/shoe pass 2026-12-19 with the hero pipeline in `tools/character/` (see its
 README for the full process and the Blender Studio Human Base Meshes
 CC0 evaluation — inspected as a sculpt base, not shipped, because it
 has no rig/clothes/hair/textures).
@@ -35,10 +35,11 @@ phone prop primitives removed; materials renamed to the runtime
 contract (Shirt/Pants/Blouse/Shoes, accent hardware keeps its own
 material); garment/shoe textures neutralised to light grayscale
 shading so appearance colours tint them; hair strand contrast lifted with dark
-base-colour factor restored, alpha cutoff 0.3; morph targets trimmed to the 20 facial shapes on
+base-colour factor restored, alpha cutoff 0.22; morph targets trimmed to the 20 facial shapes on
 body primitives (visemes dropped) with resting weights blink 0.05 /
 smile 0.10 / press 0.05; animation resample, dedup/prune/sparse,
-textures WebP ≤1024 (LOD ≤512, simplify ratio 0.42), meshopt
+ textures WebP ≤1024 (LOD ≤512, simplify ratio 0.42, teeth/tongue/
+makeup-overlay prims dropped in LOD only), meshopt
 compression.
 
 Clips baked in: idle, crouch, walk, run, jump_air, fall, wave,
@@ -48,10 +49,10 @@ dance_groove, take_picture, ladder_up, cheer, look_around,
 talk_gestures.
 
 SHA-256 of shipped files:
-- minh.glb `b2f9b1fbf553995bb18d5ea78c3f72e806c2919a4d5b58eb23cfc26f1afe62b9`
-- minh-lod.glb `e337d3349e6015c5189a1bfb1318e8c49011965d6c6ea8af214bc11336faf56a`
-- vy.glb `7985c44f1a4e90435a753969667068ebe3f0114ffc6bc6ed9395da424a17bc63`
-- vy-lod.glb `83a9a549efa63729a7b6c88fce376f23e8d2f3acac7f2e800c1a8f284cdaca08`
+- minh.glb `5e47aa9f3dad0a46c4f869c8550691f0c8888402f6793171202014f93e676aa2`
+- minh-lod.glb `962b1d41818683654be8cf368f0de47862e9c940ebc151aeffa3cee6cf5836cf`
+- vy.glb `3246aac8886451702ab0ad0cfdf360cea312f6f9cdaaa0a859424a94d9d67440`
+- vy-lod.glb `d759ecd74f66a0ce57448ce02cbcf0813928dd4478cb68c37f67affde1c87ea2`
 
 ## Licences
 
