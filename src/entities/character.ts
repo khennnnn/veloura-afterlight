@@ -393,13 +393,13 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       m.roughness = 1.0;
       m.roughnessMap = cloneTex(skinRoughTexture(), 14, 14) ?? m.roughnessMap;
       m.bumpMap = cloneTex(skinBumpTexture(), 20, 20) ?? null;
-      m.bumpScale = src.name === 'Skin' ? 0.32 : 0.16;
-      m.envMapIntensity = 0.1;
+      m.bumpScale = src.name === 'Skin' ? 0.15 : 0.08;
+      m.envMapIntensity = 0.17;
       // Low specular/clearcoat/sheen: the previous values are what made
       // the close-up read as glossy plastic under a studio key.
-      pm.specularIntensity = 0.24;
+      pm.specularIntensity = 0.34;
       pm.clearcoat = 0.02; pm.clearcoatRoughness = 0.78;
-      pm.sheen = 0.08; pm.sheenRoughness = 0.85;
+      pm.sheen = 0.14; pm.sheenRoughness = 0.8;
       pm.sheenColor = new THREE.Color(0x9a5a44);
       m.onBeforeCompile = sh => {
         sh.fragmentShader = sh.fragmentShader
@@ -410,7 +410,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
                 + velNoise(vMapUv * 760.0) * 0.15;
               float blood = velNoise(vMapUv * 46.0 + 7.3);
               float pore = velNoise(vMapUv * 1150.0 + 3.1);
-              diffuseColor.rgb *= 0.9 + mottle * 0.17;
+              diffuseColor.rgb *= 0.88 + mottle * 0.21;
               diffuseColor.rgb *= 0.97 + pore * 0.055;
               diffuseColor.rgb = mix(diffuseColor.rgb,
                 diffuseColor.rgb * vec3(1.06, 0.94, 0.9), smoothstep(0.5, 0.85, blood) * 0.26);
@@ -429,35 +429,30 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       break;
     }
     case 'Hair': {
-      // Strand-density cards (iteration 4, baked in the GLB): 5-9 mm
-      // cards whose texture has real alpha gaps between strand
-      // columns, so alphaTest 0.3 separates strands instead of
-      // cutting a solid slab into icicles; alpha-to-coverage (MSAA)
-      // feathers the surviving strand edges. Per-card vertex-colour
-      // shade + scalp-following baked normals keep it continuous.
-      // Vy is a sleek ponytail, Minh a fade + textured sweep: no
-      // fringe/curtain geometry exists to read chopped any more.
-      m.roughness = 0.74; // iter6c: sheen patches on Vy crown at 0.66
+      // Cross-ribbon locks (iteration 7, baked in the GLB): two ribbons
+      // crossing around each guide-curve spine, strand-bundle atlas
+      // (4 variants x 7 bundles) with real alpha gaps between bundles.
+      // MASK + alpha-to-coverage + depthWrite is the sorting strategy:
+      // opaque-queue depth resolves lock overlap per fragment, so no
+      // transparent sorting artifacts; cutoff 0.28 keeps bundle gaps
+      // open instead of merging locks into a helmet slab (the old
+      // 0.12 cutoff + smoothstep(0.02, 0.27) remap filled every gap).
+      m.roughness = 0.68;
       m.bumpMap = cloneTex(strandTexture(), 2, 1.5) ?? null;
-      m.bumpScale = 0.04; // iter6d: bump patchwork on crown
-      // Lower cutoff + soft alpha remap below: at 0.3 with the old
-      // smoothstep(0.16,0.6) the strand gaps were discarded into hard
-      // rectangular card edges and crown holes (gate 37/38), while the
-      // surviving core read as one solid helmet slab. Keeping the
-      // mid-alpha strands and letting alpha-to-coverage feather them
-      // separates strands without punching through to the scalp.
-      m.alphaTest = src.map ? 0.12 : 0; // iter6: root-band alpha ramp feathers the hairline
+      m.bumpScale = 0.015;
+      m.alphaTest = src.map ? 0.28 : 0;
       m.alphaToCoverage = true;
       m.depthWrite = true;
+      m.transparent = false;
       if (m.map) m.map.anisotropy = 8;
-      m.envMapIntensity = 0.14;
-      pm.sheen = 0.2; pm.sheenRoughness = 0.55;
-      pm.sheenColor = new THREE.Color(0x6a4a34);
-      pm.specularIntensity = 0.2;
-      pm.anisotropy = 0.35;
+      m.envMapIntensity = 0.2;
+      pm.sheen = 0.32; pm.sheenRoughness = 0.48;
+      pm.sheenColor = new THREE.Color(0x7a5638);
+      pm.specularIntensity = 0.32;
+      pm.anisotropy = 0.45;
       // Secondary hair motion: tips lag/sway in the vertex shader
-      // (cards are rigidly skinned to Head, so without this the hair
-      // is a helmet glued to the skull during gait/turns).
+      // (locks are rigidly skinned to Head, so without this the hair
+      // is glued to the skull during gait/turns).
       const hairU = {
         uHairTime: { value: 0 },
         uHairSway: { value: new THREE.Vector2(0, 0) },
@@ -480,42 +475,39 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
           .replace('#include <common>', `#include <common>\n${NOISE_GLSL}`)
           .replace('#include <map_fragment>', `#include <map_fragment>
             {
-              // card UVs (shipped glTF): v=1 root -> v=0 tip (iter5 asset
-      // fix; previously reversed, strand tips sat at the hairline).
-      // u across one clump; keep the
-              // breakup at clump scale, not per-pixel speckle
-              float strand = velNoise(vec2(vMapUv.x * 96.0, vMapUv.y * 7.0));
-              float strand2 = velNoise(vec2(vMapUv.x * 210.0 + 13.0, vMapUv.y * 16.0));
-              float clump = velNoise(vMapUv * vec2(5.0, 2.5));
-              // v=1 root (darker, blends into underlay) -> v~0 tip;
-              // warm highlight band mid-shaft so cards stop reading flat
-              float rootShade = 0.85 + 0.15 * smoothstep(1.0, 0.62, vMapUv.y); // iter6: no black root band
-              float shaft = smoothstep(0.25, 0.55, vMapUv.y)
-                * smoothstep(0.95, 0.6, vMapUv.y);
-              diffuseColor.rgb *= (0.72 + strand * 0.3 + strand2 * 0.14
-                + clump * 0.14) * rootShade;
-              diffuseColor.rgb += diffuseColor.rgb * vec3(0.35, 0.2, 0.1)
+              // card UVs (shipped glTF): v=1 root -> v=0 tip; u spans one
+              // atlas variant (4 across), so fract(u*4) is bundle space.
+              float bu = fract(vMapUv.x * 4.0);
+              float strand = velNoise(vec2(bu * 24.0, vMapUv.y * 5.0));
+              float clump = velNoise(vec2(bu * 6.0, vMapUv.y * 2.5));
+              float rootShade = 0.82 + 0.18 * smoothstep(1.0, 0.6, vMapUv.y);
+              float shaft = smoothstep(0.22, 0.55, vMapUv.y)
+                * smoothstep(0.96, 0.62, vMapUv.y);
+              diffuseColor.rgb *= (0.9 + strand * 0.1 + clump * 0.08)
+                * rootShade;
+              diffuseColor.rgb += diffuseColor.rgb * vec3(0.32, 0.19, 0.1)
                 * shaft * strand;
-              diffuseColor.a = smoothstep(0.02, 0.27, diffuseColor.a);
+              // soften only the bundle edge for alpha-to-coverage;
+              // gaps (alpha ~0) stay discarded at the 0.28 cutoff
+              diffuseColor.a = smoothstep(0.1, 0.58, diffuseColor.a);
             }`);
       };
-      m.customProgramCacheKey = () => 'vel-hair';
+      m.customProgramCacheKey = () => 'vel-hair7';
       break;
     }
     case 'HairUnder': {
-      // Sculpted-volume underlay with painted flow streaks baked in
-      // (iteration 4): fills strand gaps with directional hair
-      // shadow and carries Minh's fade gradient / Vy's sleek sides.
-      // Moderate sheen so it shades like hair mass between cards,
-      // not a matte helmet; vertex colours darken the hairline edge.
-      m.roughness = 0.86;
+      // Tight scalp-shadow underlay with painted flow streaks
+      // (iteration 7): no dome volume -- locks carry the silhouette,
+      // gaps between them shade as hair shadow, never skin or a
+      // helmet rim. Matte, vertex colours darken the hairline edge.
+      m.roughness = 0.82;
       m.bumpMap = cloneTex(strandTexture(), 14, 4) ?? null;
-      m.bumpScale = 0.16;
+      m.bumpScale = 0.1;
       if (m.map) m.map.anisotropy = 8;
-      m.envMapIntensity = 0.18;
-      pm.sheen = 0.22; pm.sheenRoughness = 0.62;
+      m.envMapIntensity = 0.1;
+      pm.sheen = 0.26; pm.sheenRoughness = 0.58;
       pm.sheenColor = new THREE.Color(0x4a3424);
-      pm.specularIntensity = 0.18;
+      pm.specularIntensity = 0.12;
       break;
     }
     case 'Eyes': {
@@ -1441,6 +1433,10 @@ export class Character {
       // hair cards must not cast: alpha-tested depth leaves black
       // fragment dots on the forehead; body shadow grounds the figure
       m.castShadow = !mats.some(x => x.name === 'Hair' || x.name === 'HairUnder');
+      // MASK hair after opaque body: alpha-to-coverage edges composite
+      // against skin instead of the clear colour; depth still resolves
+      // lock-vs-lock overlap (no transparent sorting needed)
+      if (mats.some(x => x.name === 'Hair')) m.renderOrder = 1;
       const cloned = mats.map(src => {
         const c = upgradeGlbMaterial(src);
         if (c.name === 'Hair' && c.userData.hairU)
@@ -1519,8 +1515,8 @@ export class Character {
         case 'Skin': case 'Mouth':
           m.color.copy(skinCorrect(base.clone().multiply(ratio(a.skin, '#c98d64', 0.45, 1.35)))); break;
         // stock hair factor is near-black; lift it so strands/sheen can read
-        case 'Hair': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(1.18); break; // iter6 lift
-        case 'HairUnder': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(0.96); break; // iter6 lift
+        case 'Hair': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(1.12); break;
+        case 'HairUnder': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(1.18); break;
         case 'Eyebrows': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 3)).multiplyScalar(1.1); break;
         case 'Eyes': m.color.setRGB(0.93, 0.91, 0.89); break;
         default: m.color.copy(base);
@@ -1605,9 +1601,10 @@ export class Character {
       return new THREE.Vector3(x, cy + ry * Math.cos(t), z);
     };
     const shellMat = M(new THREE.MeshPhysicalMaterial({
-      color: hairCol, roughness: 0.8, side: THREE.DoubleSide,
-      sheen: 0.7, sheenRoughness: 0.4, sheenColor: new THREE.Color(0x5a4030),
-      specularIntensity: 0.6, envMapIntensity: 0.4, vertexColors: true,
+      color: hairCol, roughness: 0.72, side: THREE.DoubleSide,
+      sheen: 0.35, sheenRoughness: 0.5, sheenColor: new THREE.Color(0x5a4030),
+      specularIntensity: 0.35, envMapIntensity: 0.22, vertexColors: true,
+      alphaTest: 0.14, alphaToCoverage: true,
     }));
     const strand = strandTexture();
     if (strand) {
