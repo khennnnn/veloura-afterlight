@@ -121,7 +121,7 @@ const clothTex = (() => { // original procedural weave: grain + seams, multiplie
     c.beginPath(); c.ellipse(rnd() * 256, rnd() * 256, 14 + rnd() * 42, 8 + rnd() * 22, rnd() * 3, 0, 7); c.fill(); }
   const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
-const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
+const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, bumpMap: clothTex ?? null, bumpScale: 0.6, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
 const paintMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.22 });
 const wheelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.3 });
 const glassMat = new THREE.MeshStandardMaterial({ color: '#243845', roughness: 0.14, metalness: 0.3 });
@@ -141,6 +141,27 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
   grad.addColorStop(0, 'rgba(255,255,255,0.10)'); grad.addColorStop(0.55, 'rgba(0,0,0,0)');
   grad.addColorStop(1, 'rgba(60,30,15,0.20)'); // jaw/neck shading
   c.fillStyle = grad; c.fillRect(0, 0, 512, 256);
+  // Skin mottle + plane shading (temples, cheek hollows, jaw shadow):
+  // a flat fill with painted features is the doll/clay read at 2-4 m.
+  let fseed = female ? 987654 : 123987;
+  const frnd = () => { fseed = (fseed * 16807) % 2147483647; return fseed / 2147483647; };
+  for (let i = 0; i < 900; i++) {
+    const x = frnd() * 512, y = frnd() * 256, r = 2 + frnd() * 9;
+    c.fillStyle = frnd() < 0.5 ? `rgba(255,225,200,${0.02 + frnd() * 0.05})` : `rgba(90,50,30,${0.02 + frnd() * 0.05})`;
+    c.beginPath(); c.ellipse(x, y, r, r * 0.6, frnd() * 3, 0, 7); c.fill();
+  }
+  for (const sd of [-1, 1]) {
+    const sh = (x: number, y: number, rx: number, ry: number, a: number) => {
+      const g = c.createRadialGradient(x, y, 0, x, y, rx);
+      g.addColorStop(0, `rgba(80,44,26,${a})`); g.addColorStop(1, 'rgba(80,44,26,0)');
+      c.save(); c.translate(x, y); c.scale(1, ry / rx); c.translate(-x, -y);
+      c.fillStyle = g; c.beginPath(); c.arc(x, y, rx, 0, 7); c.fill(); c.restore();
+    };
+    sh(cx + sd * 52, 96, 26, 34, 0.20);   // temple hollow
+    sh(cx + sd * 40, 138, 24, 20, 0.16);  // cheek hollow under cheekbone
+    sh(cx + sd * 34, 178, 30, 26, 0.12);  // jaw shadow
+    sh(cx + sd * 28, 104, 20, 12, 0.18);  // eye socket
+  }
   const dark = 'rgba(38,24,18,0.92)', soft = 'rgba(70,42,28,0.55)';
   for (const s of [-1, 1]) {
     const ex = cx + s * 28;
@@ -149,9 +170,10 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
     c.beginPath(); c.moveTo(ex - s * 15, 98); c.quadraticCurveTo(ex, 92, ex + s * 15, 96); c.stroke();
     // eye: small almond, iris partly under the upper lid (a full round
     // iris + white ring is the painted-doll stare), lid shadow on top
-    c.fillStyle = 'rgba(238,230,220,0.95)';
-    c.beginPath(); c.ellipse(ex, 113, 11, 4.6, 0, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#2a1a12'; c.beginPath(); c.arc(ex, 114, 3.9, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(214,202,188,0.92)';
+    c.beginPath(); c.ellipse(ex, 113, 10, 4.0, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#33200f'; c.beginPath(); c.arc(ex, 113.6, 4.4, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#120b06'; c.beginPath(); c.arc(ex, 113.6, 2.1, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 112.4, 1.1, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(90,58,40,0.35)';
     c.beginPath(); c.ellipse(ex, 109.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
@@ -165,6 +187,10 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
   // nose: soft bridge shadow + nostrils, no outline cartoon
   c.strokeStyle = soft; c.lineWidth = 3;
   c.beginPath(); c.moveTo(cx - 4, 120); c.quadraticCurveTo(cx - 6, 134, cx - 5, 140); c.stroke();
+  c.strokeStyle = 'rgba(255,230,205,0.35)'; c.lineWidth = 4;
+  c.beginPath(); c.moveTo(cx + 1, 118); c.quadraticCurveTo(cx + 1, 132, cx, 139); c.stroke();
+  c.fillStyle = 'rgba(90,50,32,0.28)';
+  c.beginPath(); c.ellipse(cx, 146, 10, 4, 0, 0, Math.PI * 2); c.fill(); // under-nose shadow
   c.fillStyle = soft;
   for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * 6, 143, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
   // mouth: muted lips, closed, slight width
@@ -174,9 +200,32 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
   c.beginPath(); c.moveTo(cx - 14, 159); c.quadraticCurveTo(cx, 161, cx + 14, 159); c.stroke();
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-  mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72, metalness: 0 });
+  mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.58, metalness: 0 });
+  mat.envMapIntensity = 0.35;
   faceMatCache.set(key, mat);
   return mat;
+}
+// Adult head shape baked into the shared sphere (UVs untouched, so the
+// painted face stays registered): jaw narrows to a chin, cheeks keep
+// width, crown slightly flattened. A plain ellipsoid + painted face is
+// the mannequin head in every crowd close-up.
+function headGeometry(w: number, h: number): THREE.BufferGeometry {
+  return cached(`head${w},${h}`, () => {
+    const g = new THREE.SphereGeometry(1, w, h);
+    const pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const jaw = Math.max(0, Math.min(1, (-y - 0.08) / 0.72)); // 0 cheek -> 1 chin
+      x *= 1 - 0.30 * jaw * jaw;
+      z *= 1 - 0.16 * jaw * jaw;
+      if (z > 0) z += 0.05 * Math.exp(-((y + 0.86) ** 2) / 0.02) * Math.exp(-(x * x) / 0.08); // chin
+      if (z > 0) z -= 0.035 * Math.exp(-((y - 0.30) ** 2) / 0.03); // brow plane settle
+      if (y > 0.55) y = 0.55 + (y - 0.55) * 0.94; // crown not a dome
+      pos.setXYZ(i, x, y, z);
+    }
+    g.computeVertexNormals();
+    return g;
+  });
 }
 function nameTag(name: string): THREE.Sprite {
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 56;
@@ -299,8 +348,8 @@ class LightNPC {
     };
     const look = LOOKS[def.id] ?? ambientLook();
     this.look = look;
-    const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = def.color, shirtDark = shade(shirt, 0.74);
-    this.skinTone = skin; this.shirtTone = shirt;
+    const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = mix(def.color, '#6b6259', 0.34), shirtDark = shade(shirt, 0.72);
+    this.skinTone = skin; this.shirtTone = def.color;
     const pants = look.pants, hairC = look.hairColor, shoeC = look.shoes ?? (idx % 2 ? '#4a3626' : '#33302c');
     const f = !!look.female;
     this.group.scale.set(look.build, look.height, look.build);
@@ -325,17 +374,20 @@ class LightNPC {
       const hemY = look.dress ? 0.02 : look.untucked || look.shorts ? -0.105 : -0.018;
       const hemR = look.untucked || look.shorts ? 0.170 : 0.154;
       const prof: [number, number][] = f
-        ? [[hemR, hemY], [0.156, 0.06], [0.128, 0.20], [0.156, 0.34], [0.160, 0.44], [0.134, 0.53], [0.066, 0.585]]
-        : [[hemR - 0.004, hemY], [0.150, 0.06], [0.144, 0.20], [0.170, 0.34], [0.176, 0.44], [0.150, 0.53], [0.068, 0.585]];
+        ? [[hemR, hemY], [0.158, 0.06], [0.126, 0.20], [0.140, 0.30], [0.158, 0.40], [0.152, 0.47], [0.122, 0.54], [0.066, 0.585]]
+        : [[hemR - 0.004, hemY], [0.152, 0.06], [0.140, 0.20], [0.158, 0.31], [0.178, 0.42], [0.168, 0.48], [0.136, 0.54], [0.068, 0.585]];
       const parts: Part[] = [
         P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, (f ? 1.02 : 1.08) * broad, 1, 0.72)),
         P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, look.shorts ? -0.05 : -0.02, 0, 0, 0, 0, f ? 0.166 : 0.162, look.shorts ? 0.11 : 0.085, 0.105)),
-        P(cyl(0.046, 0.054, 0.11, rad), skin, M(0, 0.60, 0)), // neck
+        P(cyl(0.050, 0.060, 0.11, rad), skin, M(0, 0.60, 0, 0, 0, 0, 1, 1, 0.92)), // neck + traps below
       ];
       // Sloped shoulder caps, elongated down the arm — the old 0.074 balls
       // read as balloon sleeves / doll deltoids in every lineup shot.
+      // Deltoid cap must bridge torso->arm pivot (0.208*broad) and cover
+      // the top of the upper arm: the old small cap left a bare skin ball
+      // (cold-shoulder) in every lineup shot.
       for (const sd of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt,
-        M(sd * 0.188 * broad, 0.494, 0, 0, 0, sd * -0.42, 0.047, 0.052, 0.054)));
+        M(sd * 0.190 * broad, 0.474, 0, 0, 0, sd * -0.30, 0.050, 0.076, 0.054)));
       if (look.dress) {
         const hem = look.longSkirt ? -0.52 : -0.32;
         const skirt: [number, number][] = [[look.longSkirt ? 0.205 : 0.222, hem],
@@ -416,6 +468,18 @@ class LightNPC {
       }
       if (look.hair === 'bob' && level < 2) for (const sd of [-1, 1])
         parts.push(P(cap(0.027, 0.13, 6), hairC, M(sd * 0.089, dy + 0.045, -0.002, 0.03, 0, sd * 0.05, 1, 1, 0.75)));
+      if (level < 2) {
+        // Swept top clumps in two shades + sideburns: one smooth cap in
+        // one flat colour is the helmet. Deterministic per look (no rng
+        // here: hairParts runs per LOD and must match across levels).
+        const hc2 = shade(hairC, 1.35), hc3 = shade(hairC, 0.72);
+        const sweep = look.hair === 'sidepart' || look.hair === 'fringe' ? 0.030 : 0.012;
+        parts.push(P(sph(8, 5), hc2, M(sweep, dy + 0.208, 0.030, -0.38, 0, -0.22, 0.070, 0.030, 0.058)));
+        parts.push(P(sph(8, 5), hc3, M(-sweep * 0.7, dy + 0.214, -0.034, 0.22, 0, 0.16, 0.074, 0.028, 0.062)));
+        if (look.hair !== 'long' && look.hair !== 'bob')
+          for (const sd of [-1, 1]) parts.push(P(cap(0.013, 0.045, 6), hairC,
+            M(sd * 0.088, dy + 0.118, 0.038, 0.06, 0, sd * 0.05, 1, 1, 0.7))); // sideburns
+      }
       if (look.hair === 'sidepart' && level === 0) parts.push(P(sph(10, 7), hairC, M(0.022, dy + 0.216, 0.050, -0.25, 0, -0.14, 0.080, 0.040, 0.050)));
       if (look.hair === 'fringe' && level < 2) // swept fringe across the forehead
         parts.push(P(sph(11, 6, Math.PI / 2 - 0.85, 1.7, 0.72, 0.62), hairC,
@@ -441,15 +505,20 @@ class LightNPC {
     };
     // Tapered limb profiles (lathe): uniform capsules read as wooden
     // mannequin sticks with a pinch at every joint.
-    const armUpperProf: [number, number][] = [[0.034, -0.30], [0.044, -0.20], [0.052, -0.08], [0.055, 0.0], [0.042, 0.045], [0.001, 0.06]];
-    const armForeProf: [number, number][] = [[0.026, -0.26], [0.034, -0.16], [0.042, -0.05], [0.040, 0.01], [0.001, 0.03]];
-    const sleeveProf: [number, number][] = [[0.053, -0.17], [0.057, -0.08], [0.054, 0.0], [0.040, 0.045], [0.001, 0.06]];
+    const armUpperProf: [number, number][] = [[0.038, -0.30], [0.050, -0.20], [0.058, -0.08], [0.060, 0.0], [0.048, 0.045], [0.001, 0.065]];
+    const armForeProf: [number, number][] = [[0.028, -0.26], [0.038, -0.16], [0.046, -0.05], [0.044, 0.01], [0.001, 0.03]];
+    // Sleeve strictly outside the skin profile at every height (the old
+    // sleeve was thinner than the arm at the top -> skin ball poked out).
+    const sleeveProf: [number, number][] = [[0.056, -0.175], [0.062, -0.08], [0.064, 0.0], [0.054, 0.05], [0.001, 0.075]];
     const armParts = (level: number, whole: boolean): { upper: Part[]; fore: Part[] } => {
       const rad = [9, 7, 6][level];
       const sleeve = look.sleeve ?? (look.longSleeve ? 1 : 0);
       const hand = (dy: number): Part[] => [
-        P(sph(8, 6), skin, M(0, dy, 0.002, 0.08, 0, 0, 0.034, 0.072, 0.021)),
-        ...(level < 2 ? [P(sph(6, 5), skin, M(0.030, dy + 0.035, 0.014, 0, 0, -0.5, 0.013, 0.032, 0.014))] : []), // thumb
+        // palm + merged finger block (tapered, slightly curled forward)
+        // instead of one mitten oval
+        P(sph(8, 6), skin, M(0, dy + 0.028, 0.002, 0.10, 0, 0, 0.036, 0.048, 0.020)),
+        P(sph(7, 5), skin, M(0, dy - 0.026, 0.010, 0.28, 0, 0, 0.032, 0.044, 0.016)),
+        ...(level < 2 ? [P(sph(6, 5), skin, M(0.030, dy + 0.030, 0.016, 0.2, 0, -0.55, 0.013, 0.034, 0.014))] : []), // thumb
       ];
       if (whole) return { upper: [
         P(lathe(sleeveProf, rad), shirt),
@@ -470,33 +539,42 @@ class LightNPC {
                ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.037, 0.037, 0.028, 10, true), '#2c2c30', M(0, -0.235, 0))] : [])],
       };
     };
-    const thighProf: [number, number][] = [[0.053, -0.42], [0.064, -0.30], [0.079, -0.12], [0.085, -0.02], [0.064, 0.045], [0.001, 0.06]];
-    const shinProf: [number, number][] = [[0.034, -0.42], [0.043, -0.28], [0.058, -0.13], [0.056, -0.03], [0.042, 0.02], [0.001, 0.035]];
+    const thighProf: [number, number][] = [[0.056, -0.42], [0.068, -0.30], [0.083, -0.12], [0.089, -0.02], [0.066, 0.045], [0.001, 0.06]];
+    const shinProf: [number, number][] = [[0.037, -0.42], [0.046, -0.28], [0.061, -0.13], [0.059, -0.03], [0.044, 0.02], [0.001, 0.035]];
+    // Trousers sit proud of the leg with a straight fall + hem break;
+    // same profile as skin read as leggings/clay.
+    const pantsThigh: [number, number][] = [[0.066, -0.42], [0.076, -0.30], [0.091, -0.12], [0.096, -0.02], [0.072, 0.045], [0.001, 0.06]];
+    const pantsShin: [number, number][] = [[0.052, -0.425], [0.054, -0.34], [0.056, -0.20], [0.066, -0.08], [0.064, -0.02], [0.048, 0.02], [0.001, 0.035]];
     const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[] } => {
       const rad = [9, 7, 6][level];
       const bare = look.dress || look.shorts;
+      const sy = whole ? -0.42 : 0; // shin-local shoe origin offset
       const shoe: Part[] = [
-        P(box(), shoeC, M(0, whole ? -0.862 : -0.444, 0.034, 0, 0, 0, 0.086, 0.044, 0.205)),
-        P(sph(8, 6), shoeC, M(0, whole ? -0.868 : -0.450, 0.128, 0, 0, 0, 0.042, 0.023, 0.040)),
-        ...(level < 2 ? [P(box(), '#242220', M(0, whole ? -0.888 : -0.470, 0.042, 0, 0, 0, 0.092, 0.018, 0.232))] : []),
+        // heel counter + sloping vamp + almond toe; narrow sole. The old
+        // 92mm-wide flat box+sole was the plank/'chan be' read.
+        P(sph(8, 6), shoeC, M(0, sy - 0.438, -0.018, 0, 0, 0, 0.038, 0.034, 0.052)),
+        P(box(), shoeC, M(0, sy - 0.448, 0.045, -0.16, 0, 0, 0.072, 0.034, 0.150)),
+        P(sph(8, 6), shade(shoeC, 0.92), M(0, sy - 0.456, 0.118, 0, 0, 0, 0.034, 0.018, 0.042)),
+        ...(level < 2 ? [P(box(), '#2a2724', M(0, sy - 0.472, 0.040, 0, 0, 0, 0.078, 0.014, 0.220)),
+          P(box(), '#2a2724', M(0, sy - 0.468, -0.040, 0, 0, 0, 0.070, 0.026, 0.050))] : []), // sole + heel
       ];
       if (whole) {
         const upper: Part[] = look.shorts || look.dress
           ? [P(lathe(thighProf, rad), look.dress ? skin : pants),
              P(lathe(shinProf.map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), skin)]
-          : [P(lathe(thighProf, rad), pants),
-             P(lathe(shinProf.map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), look.capri ? skin : pants)];
+          : [P(lathe(pantsThigh, rad), pants),
+             P(lathe((look.capri ? shinProf : pantsShin).map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), look.capri ? skin : pants)];
         return { thigh: [...upper, ...shoe], shin: [] };
       }
       return {
         thigh: look.shorts
           ? [P(lathe([[0.074, -0.24], [0.086, -0.10], [0.088, -0.02], [0.064, 0.045], [0.001, 0.06]], rad), pants),
              P(lathe(thighProf, rad), skin)]
-          : [P(lathe(thighProf, rad), bare ? skin : pants)],
+          : [P(lathe(bare ? thighProf : pantsThigh, rad), bare ? skin : pants)],
         shin: look.capri && !bare
           ? [P(lathe([[0.058, -0.20], [0.064, -0.10], [0.062, -0.03], [0.046, 0.02], [0.001, 0.035]], rad), pants),
              P(lathe(shinProf, rad), skin), ...shoe]
-          : [P(lathe(shinProf, rad), bare ? skin : pants), ...shoe],
+          : [P(lathe(bare ? shinProf : pantsShin, rad), bare ? skin : pants), ...shoe],
       };
     };
 
@@ -505,7 +583,7 @@ class LightNPC {
       const add = (m: THREE.Object3D, parent: THREE.Object3D) => { parent.add(m); this.lodMeshes[level].push(m); return m; };
       if (level === 2) {
         // Far: torso+head merged into the hips, one-piece limbs.
-        const headParts = [P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)), ...hairParts(2, 0.585)];
+        const headParts = [P(headGeometry(9, 7), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)), ...hairParts(2, 0.585)];
         add(mesh([...torsoParts(2), ...headParts], clothMat), this.hips);
       } else {
         const torso = mesh(torsoParts(level), clothMat, cast);
@@ -515,9 +593,8 @@ class LightNPC {
         // blank skin sphere at conversational distance was the strongest
         // mannequin/clone read in the crowd.
         {
-          const head = new THREE.Mesh(level === 0
-            ? cached('headGeo', () => new THREE.SphereGeometry(1, 17, 12))
-            : cached('headGeoMid', () => new THREE.SphereGeometry(1, 13, 10)), faceMaterial(skin, f));
+          const head = new THREE.Mesh(level === 0 ? headGeometry(17, 12) : headGeometry(13, 10),
+            faceMaterial(skin, f));
           head.scale.set(0.093, 0.110, 0.100); head.position.y = 0.128;
           head.castShadow = level === 0;
           add(head, this.headPivot);
@@ -555,7 +632,7 @@ class LightNPC {
     {
       const arm = armParts(2, true), leg = legParts(2, true);
       const parts: Part[] = [...torsoParts(2),
-        P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)),
+        P(headGeometry(9, 7), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)),
         ...hairParts(2, 0.585)];
       for (const sd of [-1, 1]) {
         for (const pt of arm.upper)
@@ -674,7 +751,7 @@ class LightNPC {
         side * (0.065 + sit * 0.10 + ex * (0.22 + exRaise * 1.85)) + idleAmt * side * (poseZ - 0.07)
           + Math.sin(this.t * 1.3 + i * 2) * 0.014 * (1 - w));
       this.elbow[i].rotation.x = -(0.16 + idleAmt * poseElbow + gesture * (i === 1 ? 0.7 : 0.15)
-        + Math.max(0, s) * 0.38 * w + sit * 0.42
+        + (0.22 + Math.max(0, s) * 0.55) * w + sit * 0.42
         + wk * (i === 1 ? 0.55 + 0.28 * Math.sin(workPhase + 0.8) : 0.48 + 0.24 * Math.sin(workPhase + 2.9))
         + ex * (0.22 + (1 - exRaise) * 0.35) + sl * 0.1);
     }
