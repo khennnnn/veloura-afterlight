@@ -13,8 +13,8 @@
    refines this once loaded; keep values in sync. */
 html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:Inter,"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;color:#ece9e0}
 #app{position:relative;width:100%;height:100%;height:100dvh}
-#menuBackdrop{position:absolute;inset:0;z-index:1;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#1b2733,#4a3a2e 72%,#14100e);opacity:1;transition:opacity 1.05s ease}
-#menuBackdrop.ready{opacity:0}
+#menuBackdrop{position:absolute;inset:0;z-index:1;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#1b2733,#4a3a2e 72%,#14100e);opacity:1}
+#menuBackdrop.hidden{display:none}
 .menu-backdrop-art{position:absolute;inset:-2.5%;width:105%;height:105%;object-fit:cover;object-position:center 38%;display:block;animation:menuBackdropDrift 26s ease-in-out infinite alternate;will-change:transform}
 @keyframes menuBackdropDrift{from{transform:scale(1.015) translate3d(-.35%,0,0)}to{transform:scale(1.045) translate3d(.35%,-.6%,0)}}
 .menu-backdrop-vignette{position:absolute;inset:0;background:linear-gradient(90deg,rgba(5,8,10,.34),transparent 46%,rgba(5,8,10,.18)),linear-gradient(0deg,rgba(5,7,8,.5),transparent 34%),linear-gradient(180deg,rgba(5,8,10,.3),transparent 24%),radial-gradient(90% 78% at 50% 46%,transparent 62%,rgba(4,6,8,.38) 100%)}
