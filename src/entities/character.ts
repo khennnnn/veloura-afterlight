@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../core/assetVersion';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -1093,7 +1094,7 @@ function loadCharAsset(variant: CharVariant, lod = false): Promise<CharAsset> {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
     const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
-    hit = loader.loadAsync(`${base}assets/character/${key}.glb`)
+    hit = loader.loadAsync(assetUrl(`${base}assets/character/${key}.glb`))
       .then(g => ({ scene: g.scene as THREE.Group, animations: g.animations }));
     // A failed load must not poison the cache for the next character.
     hit.catch(() => assetCache.delete(key));
@@ -2000,8 +2001,8 @@ export class Character {
       }
       // Blend weights from speed alone (anim label lags the physics):
       // idle -> walk -> run with wide overlaps, no pop at thresholds.
-      const wRun = sstep(2.3, 3.8, speed);
-      const wIdle = 1 - sstep(0.12, 0.9, speed);
+      const wRun = anim==='idle'?0:sstep(2.3, 3.8, speed);
+      const wIdle = anim==='idle'?1:1 - sstep(0.12, 0.9, speed); // idle label wins over stale speed
       const wWalk = Math.max(0, 1 - wRun - wIdle);
       const sum = Math.max(1e-4, wIdle + wWalk + wRun);
       const k = snap ? 1 : 1 - Math.exp(-dt * 6.5);

@@ -1420,9 +1420,13 @@ const http = createServer(async (req, res) => {
     // stable URL across deploys, so a 1-year immutable cache would pin
     // returning players to the old character/textures after an update.
     const hashedBundle = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(pathname);
-    const cache = pathname === '/index.html' ? 'no-cache'
-      : hashedBundle ? 'public,max-age=31536000,immutable'
-      : 'public,max-age=3600,must-revalidate';
+    // Versioned public assets (?v=<content-hash>, see vite.config.ts) are
+    // immutable-safe: new art ships under a new URL. Unversioned stable
+    // URLs stay short-lived so a stray old reference revalidates quickly.
+    const versioned = url.searchParams.has('v');
+    const cache = pathname === '/index.html' ? 'no-cache,must-revalidate'
+      : hashedBundle || versioned ? 'public,max-age=31536000,immutable'
+      : 'public,max-age=300,must-revalidate';
     res.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream', 'cache-control': cache });
     res.end(req.method === 'HEAD' ? undefined : data);
   } catch {

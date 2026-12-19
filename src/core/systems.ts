@@ -307,8 +307,8 @@ export const QUALITY:Record<PresetName,QualitySettings>={
  // Medium: composer + tight-threshold bloom + 2x MSAA target, no SSAO.
  // 2x (not 4x) halves the HalfFloat resolve fill on weak iGPUs — edges stay
  // clean at native resolution, nothing is downscaled or smeared.
- low:      {scale:1.0,maxPixelRatio:1.15,shadow:640, shadowDist:58, lod:118,particles:.35,post:false,bloom:0,   bloomRadius:.3,bloomThreshold:.95,msaa:0,ao:false,reflection:false,vegetation:.50,aa:false},
- medium:   {scale:1.0,maxPixelRatio:1.25,shadow:1024,shadowDist:90, lod:180,particles:.65,post:true, bloom:.10,bloomRadius:.32,bloomThreshold:.92,msaa:2,ao:false,reflection:true, vegetation:.80,aa:false},
+ low:      {scale:1.0,maxPixelRatio:1.0,shadow:640, shadowDist:58, lod:118,particles:.35,post:false,bloom:0,   bloomRadius:.3,bloomThreshold:.95,msaa:0,ao:false,reflection:false,vegetation:.50,aa:false},
+ medium:   {scale:1.0,maxPixelRatio:1.1,shadow:1024,shadowDist:90, lod:180,particles:.65,post:true, bloom:.10,bloomRadius:.32,bloomThreshold:.92,msaa:2,ao:false,reflection:true, vegetation:.80,aa:false},
  high:     {scale:1.0,maxPixelRatio:1.50,shadow:2048,shadowDist:150,lod:300,particles:1.0,post:true, bloom:.20,bloomRadius:.34,bloomThreshold:.90,msaa:4,ao:true, reflection:true, vegetation:1.0,aa:false},
  ultra:    {scale:1.15,maxPixelRatio:2.00,shadow:3072,shadowDist:190,lod:380,particles:1.25,post:true,bloom:.24,bloomRadius:.36,bloomThreshold:.88,msaa:4,ao:true, reflection:true, vegetation:1.15,aa:false},
  cinematic:{scale:1.35,maxPixelRatio:2.50,shadow:4096,shadowDist:230,lod:460,particles:1.50,post:true,bloom:.28,bloomRadius:.38,bloomThreshold:.86,msaa:8,ao:true, reflection:true, vegetation:1.30,aa:false}};

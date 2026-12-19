@@ -1,4 +1,5 @@
 import './style.css';
+import { assetUrl } from './core/assetVersion';
 import { Game } from './game/Game';
 import { VEHICLES, type VehicleKind } from './entities/vehicle';
 import { JOBS, MINIGAMES, HOMES, FURNITURE } from './game/content';
@@ -17,7 +18,7 @@ const el=(html:string)=>{const d=document.createElement('div');d.innerHTML=html;
 // on weak machines. Game skips 3D render/sim while in menu; the
 // backdrop hides on entry and returns when back at the menu.
 const menuBackdrop=document.getElementById('menuBackdrop')||el(
- `<div id="menuBackdrop" aria-hidden="true"><img class="menu-backdrop-art" src="/assets/menu-backdrop.webp" alt=""/><div class="menu-backdrop-vignette"></div></div>`);
+ `<div id="menuBackdrop" aria-hidden="true"><img class="menu-backdrop-art" src="${assetUrl('/assets/menu-backdrop.webp')}" alt=""/><div class="menu-backdrop-vignette"></div></div>`);
 if(!menuBackdrop.isConnected)app.appendChild(menuBackdrop);
 const game=new Game(app);(window as any).veloura=game;
 // No crossfade: backdrop stays for the whole menu session.
@@ -867,7 +868,12 @@ function closeModal(m:HTMLElement){
 game.events.on('state',(st:any)=>{
  if(st?.pointerUnlocked&&game.playing&&!anyOverlayOpen()&&lobby.classList.contains('hidden'))
   openModal(pause);});
-$('#settingsBtn').addEventListener('click',()=>openModal(settings));$('#hudSettingsBtn').addEventListener('click',()=>openModal(settings));$('#customizeBtn').addEventListener('click',()=>{buildCustomize();openModal(customize);});
+$('#settingsBtn').addEventListener('click',()=>openModal(settings));
+// Replay a menu click made before the bundle/handlers were ready.
+(window as any).__velouraReady=true;
+{const pending=(window as any).__pendingMenuClick as string|null;
+ if(pending){(window as any).__pendingMenuClick=null;
+  document.getElementById(pending)?.dispatchEvent(new Event('click'));}}$('#hudSettingsBtn').addEventListener('click',()=>openModal(settings));$('#customizeBtn').addEventListener('click',()=>{buildCustomize();openModal(customize);});
 $('#garageBtn').addEventListener('click',()=>{buildGarage();openModal(garage);});$('#pauseBtn').addEventListener('click',()=>openModal(pause));
 $('#phoneBtn').addEventListener('click',()=>togglePhone());$('#phoneClose').addEventListener('click',()=>togglePhone(false));
 $('#phoneBack').addEventListener('click',()=>$('#phoneSheet').classList.remove('open'));
@@ -1251,10 +1257,10 @@ addEventListener('keydown',e=>{
  if(e.code==='Tab'&&game.playing&&!document.querySelector('.modal.open')){e.preventDefault();togglePhone();}
  else if(e.code==='Escape'&&game.playing&&phone.classList.contains('open')){
    if($('#phoneSheet').classList.contains('open'))$('#phoneSheet').classList.remove('open');else togglePhone(false);}
- else if(e.code==='Escape'&&game.playing){
+ else if(e.code==='Escape'){
    const open=document.querySelector('.modal.open') as HTMLElement|null;
-   if(!open){refreshPauseAbandon();openModal(pause);}
-   else if(open.id!=='choiceModal'&&open.id!=='homeInvite')closeModal(open);}
+   if(open){if(open.id!=='choiceModal'&&open.id!=='homeInvite')closeModal(open);}
+   else if(game.playing){refreshPauseAbandon();openModal(pause);}} // Esc closes Settings/Customize in menu too, else modal blocks every menu button
  if(e.code==='F3'){e.preventDefault();toggleDebug();}
  if(e.code==='KeyH')hud.classList.toggle('hidden');
  if(e.code==='KeyV'&&game.playing&&!e.repeat)$('#micBtn').dispatchEvent(new Event('click'));if(e.code==='KeyT'&&game.playing)game.voice.setPtt(true);

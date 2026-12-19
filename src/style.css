@@ -104,12 +104,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 #menuBackdrop{position:absolute;inset:0;z-index:1;overflow:hidden;pointer-events:none;
   background:#1a222b;opacity:1}
 #menuBackdrop.hidden{display:none}
-.menu-backdrop-art{position:absolute;inset:-2.5%;width:105%;height:105%;display:block;
+.menu-backdrop-art{pointer-events:none;position:absolute;inset:-2.5%;width:105%;height:105%;display:block;
   object-fit:cover;object-position:center 38%;
   animation:menuBackdropDrift 26s ease-in-out infinite alternate;will-change:transform}
 @keyframes menuBackdropDrift{from{transform:scale(1.015) translate3d(-.35%,0,0)}
   to{transform:scale(1.045) translate3d(.35%,-.6%,0)}}
-.menu-backdrop-vignette{position:absolute;inset:0;
+.menu-backdrop-vignette{pointer-events:none;position:absolute;inset:0;
   background:linear-gradient(90deg,rgba(5,8,10,.34),transparent 46%,rgba(5,8,10,.18)),
     linear-gradient(0deg,rgba(5,7,8,.5),transparent 34%),
     linear-gradient(180deg,rgba(5,8,10,.3),transparent 24%),
