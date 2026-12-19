@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { buildCitySteps, CityBuilder, districtAt, groundHeight, DISTRICTS } from '../world/city';
+import { buildCitySteps, CityBuilder, districtAt, groundHeight, surfaceHeight, stepVisualY, MAX_STEP_UP, VEHICLE_STEP_UP, DISTRICTS } from '../world/city';
 import { Environment } from '../world/environment';
 import { NPCSystem } from '../world/npc';
 import { Character } from '../entities/character';
@@ -36,7 +36,7 @@ export class Game {
  private bootPromiseGuard=this.worldReadyPromise.catch(()=>{});
  input=new InputManager(); saveSys=new SaveSystem(); save:SaveData; quality:QualityManager; profiler=new Profiler(); audio=new AudioManager();
  net=new NetClient(); voice:VoiceChat; events=new EventBus<GameEvents>(); ecs=new ECS(); assets=new AssetManager();
- player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; private displayYaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
+ player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); private visualY=0; yaw=Math.PI; private displayYaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
  vehicles=new Map<string,Vehicle>(); vehicleState=new Map<string,any>(); currentVehicle:string|null=null; seat=0;
  remote=new Map<string,{char:Character;target:THREE.Vector3;vel:THREE.Vector3;lastAt:number;yaw:number;anim:string;speed:number;vehicleId:string|null;seat:number;name:string;hidden:boolean;connected:boolean}>();
  vehicleTargets=new Map<string,{pos:THREE.Vector3;yaw:number;speed:number;steer:number;at:number}>();
@@ -355,7 +355,7 @@ export class Game {
    import('three/addons/postprocessing/SSAOPass.js').catch(()=>{});};
   if(typeof idle==='function')idle(preload,{timeout:4000});else setTimeout(preload,1500);}
  private *createLocalVehiclesSteps():Generator<string,void,void>{yield 'vehicles';const defs:[string,VehicleKind,number,number,string][]=[['veh-0','motorbike',14,58,'#b64f3d'],['veh-1','sedan',-14,58,'#315d7d'],['veh-2','scooter',-176,44,'#e8e3d8'],['veh-3','suv',196,76,'#3f5a4a'],['veh-4','boat',238,197,'#e8e3d8'],['veh-5','pickup',225,-78,'#8a8f94'],['veh-6','hatchback',30,58,'#d29a3a'],['veh-7','sportscar',-1,-192,'#b64f3d'],['veh-8','boat',-188,213,'#d8e2e8']] /* parked on streets/bays, never in pedestrian plaza/cafe */;
-  for(const [id,kind,x,z,color] of defs){const v=new Vehicle(kind,color);v.group.position.set(x,groundHeight(x,z),z);v.group.rotation.y=.6;v.group.visible=!this.inMenu;this.env.scene.add(v.group);this.vehicles.set(id,v);
+  for(const [id,kind,x,z,color] of defs){const v=new Vehicle(kind,color);v.group.position.set(x,surfaceHeight(x,z,undefined,VEHICLE_STEP_UP,true),z);v.group.rotation.y=.6;v.group.visible=!this.inMenu;this.env.scene.add(v.group);this.vehicles.set(id,v);
    this.vehicleState.set(id,{id,kind,pos:{x,y:0,z},yaw:.6,speed:0,steer:0,driver:null,passenger:null,color,plate:v.plate});
    yield 'vehicles';}
   this.restoreStolenVehicles();}
@@ -555,12 +555,13 @@ export class Game {
   const snapshotVehicleIds=new Set(s.vehicles.map(v=>v.id));
   for(const vs of s.vehicles){this.vehicleState.set(vs.id,vs);
    const vt=this.vehicleTargets.get(vs.id);
-   if(vt){vt.pos.set(vs.pos.x,groundHeight(vs.pos.x,vs.pos.z),vs.pos.z);vt.yaw=vs.yaw;vt.speed=vs.speed;vt.steer=vs.steer;vt.at=now;}
-   else this.vehicleTargets.set(vs.id,{pos:V3(vs.pos.x,groundHeight(vs.pos.x,vs.pos.z),vs.pos.z),yaw:vs.yaw,speed:vs.speed,steer:vs.steer,at:now});
+   const vy=vs.pos.y>0?vs.pos.y:surfaceHeight(vs.pos.x,vs.pos.z,undefined,VEHICLE_STEP_UP,true);
+   if(vt){vt.pos.set(vs.pos.x,vy,vs.pos.z);vt.yaw=vs.yaw;vt.speed=vs.speed;vt.steer=vs.steer;vt.at=now;}
+   else this.vehicleTargets.set(vs.id,{pos:V3(vs.pos.x,vy,vs.pos.z),yaw:vs.yaw,speed:vs.speed,steer:vs.steer,at:now});
    let v=this.vehicles.get(vs.id);
    if(!v&&VEHICLES[vs.kind as VehicleKind]){
     v=new Vehicle(vs.kind as VehicleKind,vs.color);v.plate=vs.plate;
-    v.group.position.set(vs.pos.x,groundHeight(vs.pos.x,vs.pos.z),vs.pos.z);
+    v.group.position.set(vs.pos.x,vs.pos.y>0?vs.pos.y:surfaceHeight(vs.pos.x,vs.pos.z,undefined,VEHICLE_STEP_UP,true),vs.pos.z);
     v.group.rotation.y=vs.yaw;this.env.scene.add(v.group);this.vehicles.set(vs.id,v);}
    if(!v)continue;
    v.group.visible=!this.inMenu&&!(vs.soldUntil&&vs.soldUntil>Date.now());
@@ -713,7 +714,7 @@ export class Game {
   this.profiler.reset();this.applyQuality();this.persist();return applied;}
  setFpsCap(v:number){const cap=Number.isFinite(v)?Math.min(240,Math.max(0,Math.round(v))):0;
   this.fpsCap=cap;this.save.settings.fpsCap=cap;this.pacer.reset();this.profiler.reset();this.persist();}
- teleport(x:number,z:number){if(this.inside)this.exitHome(true);this.currentVehicle=null;this.lockpick=null;this.pendingTheft=null;this.pos.set(x,groundHeight(x,z),z);this.vel.set(0,0,0);this.toast(this.mode==='online'?'Dịch chuyển debug: máy chủ chống teleport sẽ kéo bạn về vị trí cũ.':`Đã dịch chuyển đến ${districtAt(x,z).name}`);}
+ teleport(x:number,z:number){if(this.inside)this.exitHome(true);this.currentVehicle=null;this.lockpick=null;this.pendingTheft=null;this.pos.set(x,surfaceHeight(x,z),z);this.visualY=this.pos.y;this.vel.set(0,0,0);this.toast(this.mode==='online'?'Dịch chuyển debug: máy chủ chống teleport sẽ kéo bạn về vị trí cũ.':`Đã dịch chuyển đến ${districtAt(x,z).name}`);}
  setTimeWeather(time:number,weather:string){this.time=time;this.weather=weather;if(this.mode==='online')this.net.send({type:'interact',target:'world',action:'time',data:{time}}),this.net.send({type:'interact',target:'world',action:'weather',data:{weather}});}
  private npcProgress(){return {completed:this.save.completed,campaignMission:this.save.campaign?.mission||0,level:this.level};}
  nearestInteract(){const rp=this.runPrompt();if(rp)return rp;
@@ -857,7 +858,7 @@ story(){const raw=(this.save as any).story;
   this.save.vehicleConfig=sanitizeVehicleConfig(s.vehicles.config);
   for(const vs of s.vehicles.states){const v=this.vehicles.get(vs.id);if(!v)continue;
    if(this.currentVehicle===vs.id||this.isHotVehicle(vs.id)||this.isVehicleSold(vs.id))continue;
-   v.group.position.set(vs.x,groundHeight(vs.x,vs.z),vs.z);v.group.rotation.y=vs.yaw;v.speed=0;
+   v.group.position.set(vs.x,surfaceHeight(vs.x,vs.z,undefined,VEHICLE_STEP_UP,true),vs.z);v.group.rotation.y=vs.yaw;v.speed=0;
    if(vs.color)v.setColor(vs.color);
    const st=this.vehicleState.get(vs.id);
    if(st){st.pos={x:vs.x,y:0,z:vs.z};st.yaw=vs.yaw;st.speed=0;}}
@@ -910,7 +911,7 @@ story(){const raw=(this.save as any).story;
   let v=this.vehicles.get(rec.id);
   if(!v){v=new Vehicle(rec.kind,rec.color);v.plate=rec.plate;
    this.env.scene.add(v.group);this.vehicles.set(rec.id,v);}
-  v.group.position.set(rec.x,groundHeight(rec.x,rec.z),rec.z);
+  v.group.position.set(rec.x,surfaceHeight(rec.x,rec.z,undefined,VEHICLE_STEP_UP,true),rec.z);
   v.group.rotation.y=rec.yaw;v.speed=0;v.group.visible=!this.inMenu;
   if(v.color!==rec.color)v.setColor(rec.color);
   if(v.plate!==rec.plate)v.setPlate(rec.plate);
@@ -1121,7 +1122,7 @@ story(){const raw=(this.save as any).story;
   if(this.currentVehicle===id){
    const side=new THREE.Vector3(1.8,0,0).applyAxisAngle(UP,v?.group.rotation.y||0);
    if(v)this.pos.copy(v.group.position).add(side);
-   this.pos.y=groundHeight(this.pos.x,this.pos.z);
+   this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;
    this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);
    if(this.mode==='online')this.pendingSeat={vehicleId:null,seat:0,
     seq:this.sendInput(true),until:performance.now()+6000};}
@@ -1165,7 +1166,7 @@ story(){const raw=(this.save as any).story;
   const ang=this.yaw+Math.PI+(i-1)*.55;
   const dist=58+i*13;
   unit.veh.group.position.set(this.pos.x+Math.sin(ang)*dist,0,this.pos.z+Math.cos(ang)*dist);
-  unit.veh.group.position.y=groundHeight(unit.veh.group.position.x,unit.veh.group.position.z);
+  unit.veh.group.position.y=surfaceHeight(unit.veh.group.position.x,unit.veh.group.position.z,undefined,VEHICLE_STEP_UP,true);
   resolveVehicleColliders(unit.veh.group.position,unit.veh.group.rotation.y,
    unit.veh.spec.length,unit.veh.spec.width,
    this.colliders.queryInto(this.colliderScratch,unit.veh.group.position.x,unit.veh.group.position.z,this.colliderQueryR),
@@ -1198,7 +1199,7 @@ story(){const raw=(this.save as any).story;
   const v=id?this.vehicles.get(id):null;
   if(v&&this.currentVehicle===id){
    const side=new THREE.Vector3(1.8,0,0).applyAxisAngle(UP,v.group.rotation.y);
-   this.pos.copy(v.group.position).add(side);this.pos.y=groundHeight(this.pos.x,this.pos.z);}
+   this.pos.copy(v.group.position).add(side);this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;}
   const r=applyPoliceBust(this.life(),this.money,Date.now(),id);
   this.money=r.money;
   if(id)this.impoundStolenVehicle(id,true);
@@ -1245,7 +1246,7 @@ story(){const raw=(this.save as any).story;
    p.x+=Math.sin(unit.veh.group.rotation.y)*unit.speed*dt;
    p.z+=Math.cos(unit.veh.group.rotation.y)*unit.speed*dt;
    p.x=THREE.MathUtils.clamp(p.x,-1150,1150);p.z=THREE.MathUtils.clamp(p.z,-1150,1150);
-   p.y=groundHeight(p.x,p.z);
+   p.y=stepVisualY(p.y,surfaceHeight(p.x,p.z,p.y,VEHICLE_STEP_UP,true),dt);
    if(resolveVehicleColliders(p,unit.veh.group.rotation.y,unit.veh.spec.length,
       unit.veh.spec.width,this.colliders.queryInto(this.colliderScratch,p.x,p.z,this.colliderQueryR),p.y)){
     if(Math.hypot(p.x-before.x,p.z-before.z)<unit.speed*dt*.25)unit.speed*=.45;}
@@ -1313,7 +1314,7 @@ story(){const raw=(this.save as any).story;
   if(r.custody)this.toast(`Bị giữ tại bệnh viện: tịch thu ${r.confiscated.toLocaleString('vi-VN')} xu bẩn, phạt truy nã.`);
   const paid=r.paid;
   this.downed=false;this.downedT=0;this.downedConfiscated=false;this.inside=null;this.clearInterior();
-  this.pos.set(h.x,groundHeight(h.x,h.z),h.z);this.vel.set(0,0,0);this.grounded=true;
+  this.pos.set(h.x,surfaceHeight(h.x,h.z),h.z);this.visualY=this.pos.y;this.vel.set(0,0,0);this.grounded=true;
   this.camera.position.set(this.pos.x,this.pos.y+3.2,this.pos.z+7);
   this.toast(`Tỉnh dậy tại ${h.name}. Viện phí ${paid.toLocaleString('vi-VN')} xu. Máu 70%, còn chấn thương — điều trị tiếp để hồi hẳn.`);
   this.syncMech('revive','benh-vien');this.persist();this.syncHealth();}
@@ -1508,7 +1509,7 @@ story(){const raw=(this.save as any).story;
   if(this.mode==='online')this.pendingSeat={vehicleId:id,seat,seq:this.sendInput(true),until:performance.now()+Math.max(6000,this.net.ping*4+2500)};}
  exitVehicle(){if(!this.currentVehicle)return;const v=this.vehicles.get(this.currentVehicle);if(!v){this.currentVehicle=null;return;}if(Math.abs(v.speed)>7){this.toast('Hãy giảm tốc trước khi xuống xe.');return;}
   this.syncStolenPositions();
-  const side=new THREE.Vector3(1.6,0,0).applyAxisAngle(UP,v.group.rotation.y);this.pos.copy(v.group.position).add(side);this.pos.y=groundHeight(this.pos.x,this.pos.z);
+  const side=new THREE.Vector3(1.6,0,0).applyAxisAngle(UP,v.group.rotation.y);this.pos.copy(v.group.position).add(side);this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;
   const state=this.vehicleState.get(this.currentVehicle);
   if(state){if(state.driver===this.net.playerId)state.driver=null;if(state.passenger===this.net.playerId)state.passenger=null;}
   this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);this.audio.door(false);
@@ -1544,7 +1545,7 @@ story(){const raw=(this.save as any).story;
   let entry=this.vehicles.has('owned-'+kind)
    ?['owned-'+kind,this.vehicles.get('owned-'+kind)!] as [string,Vehicle]:undefined;
   if(!entry){const id='owned-'+kind;const v=new Vehicle(kind);this.env.scene.add(v.group);this.vehicles.set(id,v);entry=[id,v];}
-  const [id,v]=entry;const ahead=V3(Math.sin(this.yaw)*7,0,Math.cos(this.yaw)*7);v.group.position.copy(this.pos).add(ahead);v.group.position.y=groundHeight(v.group.position.x,v.group.position.z);
+  const [id,v]=entry;const ahead=V3(Math.sin(this.yaw)*7,0,Math.cos(this.yaw)*7);v.group.position.copy(this.pos).add(ahead);v.group.position.y=surfaceHeight(v.group.position.x,v.group.position.z,undefined,VEHICLE_STEP_UP,true);
   v.group.rotation.y=this.yaw;v.speed=0;const cfg=sanitizeVehicleConfig(this.save.vehicleConfig)[kind];if(cfg){if(cfg.color)v.setColor(cfg.color);if(cfg.plate)v.plate=cfg.plate;v.upgrades=cfg.upgrades;}
   this.toast(this.mode==='online'&&id.startsWith('owned-')?`${v.spec.name} chưa đồng bộ online (máy chủ chưa có xe này), đồng đội sẽ không thấy xe.`:`${v.spec.name} đã sẵn sàng gần bạn.`);return id;}
  customizeVehicle(kind:VehicleKind,color:string,plate:string,upgrade?:string){
@@ -1701,7 +1702,7 @@ story(){const raw=(this.save as any).story;
   if(this.proximityTimer<=0){this.proximityTimer=.25;
    const first=[...this.remote.values()][0];
    this.voice.setProximity(first&&!first.hidden?this.pos.distanceTo(first.char.group.position):null);const nearTraffic=this.npcs.traffic.filter((t:any)=>t.active!==false).map((t:any)=>({t,d:t.veh.group.position.distanceTo(this.pos)})).filter((o:any)=>o.d<95).sort((a:any,b:any)=>a.d-b.d).slice(0,4).map((o:any,i:number)=>({id:'traffic-'+(o.t.priority??o.t.routeId??i),pos:o.t.veh.group.position,speed:o.t.veh.speed??o.t.speed??6,kind:o.t.veh.spec?.kind}));this.audio.setTrafficEmitters(nearTraffic);if(first&&!first.hidden&&Math.abs(first.speed)>.6&&!first.vehicleId)this.audio.step(Math.abs(first.speed)>5.5,'concrete',.55,first.char.group.position);}
-  this.marker.position.copy(this.waypoint||this.mission.target);this.marker.position.y=groundHeight(this.marker.position.x,this.marker.position.z)+Math.sin(performance.now()*.004)*.18;this.marker.rotation.y+=dt*1.4;
+  this.marker.position.copy(this.waypoint||this.mission.target);this.marker.position.y=surfaceHeight(this.marker.position.x,this.marker.position.z)+Math.sin(performance.now()*.004)*.18;this.marker.rotation.y+=dt*1.4;
   if(!this.run&&!this.inside&&Math.hypot(this.pos.x-this.campaignMission.target.x,this.pos.z-this.campaignMission.target.z)<8)this.advanceLocalMission(); // 8m: fountain/tower landmark targets sit inside their own collider
   this.sendTimer-=dt;if(this.mode==='online'&&this.sendTimer<=0){this.sendTimer=.066;this.sendInput();}
   this.saveTimer-=dt;if(this.saveTimer<=0){this.saveTimer=8;this.persist();}
@@ -1715,7 +1716,7 @@ story(){const raw=(this.save as any).story;
   this.profiler.simMs+=performance.now()-t0;this.input.endFrame();}
  private updatePlayer(dt:number){const frozen=this.runFrozen();const axis=frozen?{x:0,z:0}:this.input.axis();
   const carrying=!!this.run?.carrying;const sprint=this.input.down('ShiftLeft','ShiftRight')&&!carrying&&!this.crouch;const moving=axis.x!==0||axis.z!==0;
-  const water=!this.inside&&this.isWater(this.pos.x,this.pos.z);let speed=water?2.2:sprint?8.2:4.6;
+  const water=!this.inside&&this.isWater(this.pos.x,this.pos.z)&&surfaceHeight(this.pos.x,this.pos.z,this.pos.y)<.3;let speed=water?2.2:sprint?8.2:4.6; // bridge deck over the canal is not water
   if(this.downed)speed=0;else if(this.life().injured)speed=Math.min(speed,3.4);
   if(carrying)speed=Math.min(speed,this.run.stage?.fragile?3.6:4.2);if(this.crouch)speed=Math.min(speed,2.1);
   if(this.run?.stage?.kind==='photo'&&this.run.state==='active')speed=Math.min(speed,2.3);
@@ -1729,10 +1730,19 @@ story(){const raw=(this.save as any).story;
     this.vel.x=THREE.MathUtils.lerp(this.vel.x,dir.x*speed,1-Math.exp(-dt*10));this.vel.z=THREE.MathUtils.lerp(this.vel.z,dir.z*speed,1-Math.exp(-dt*10));
     this.stepTimer-=dt;if(this.stepTimer<=0&&this.grounded){this.stepTimer=sprint?.27:.38;const amb=districtAt(this.pos.x,this.pos.z).ambient;this.audio.step(sprint,water?'water':this.inside?'indoor':amb==='sea'?'sand':amb==='rural'||amb==='mountain'?'grass':amb==='market'?'wood':'concrete',this.crouch?.45:1);}}
   else{this.vel.x*=Math.exp(-dt*9);this.vel.z*=Math.exp(-dt*9);}
-  const ground=groundHeight(this.pos.x,this.pos.z);
   if(this.input.hit('Space')&&this.grounded&&!water&&!frozen&&!this.downed&&!this.run?.carrying){this.vel.y=6.4;this.grounded=false;}
+  const prevY=this.pos.y;
   this.vel.y-=18*dt;this.pos.addScaledVector(this.vel,dt);
-  const floor=this.inside?this.inside.y:water?.05:ground;if(this.pos.y<=floor){if(!this.grounded&&this.vel.y<-5){this.audio.land(Math.min(1,Math.abs(this.vel.y)/12),water?'water':this.inside?'indoor':'concrete');if(this.run?.carrying)this.damageIntegrity(6,'Tiếp đất mạnh làm hàng xô lệch');if(this.vel.y<-9&&!water)this.damageHealth(Math.round((-this.vel.y-8)*4),'Ngã đau');}this.pos.y=floor;this.vel.y=0;this.grounded=true;}
+  // Floor = highest registered surface reachable by one step from prevY
+  // (platform/deck/pier/bridge tops included; overhead decks excluded).
+  const floor=this.inside?this.inside.y:water?.05:surfaceHeight(this.pos.x,this.pos.z,prevY);
+  if(this.pos.y<=floor&&(this.grounded||this.vel.y<=0)){ // land / step up (never snap up mid-jump into a deck side)
+   if(!this.grounded&&this.vel.y<-5){this.audio.land(Math.min(1,Math.abs(this.vel.y)/12),water?'water':this.inside?'indoor':'concrete');if(this.run?.carrying)this.damageIntegrity(6,'Tiếp đất mạnh làm hàng xô lệch');if(this.vel.y<-9&&!water)this.damageHealth(Math.round((-this.vel.y-8)*4),'Ngã đau');}
+   this.pos.y=floor;this.vel.y=0;this.grounded=true;}
+  else if(this.grounded&&this.pos.y-floor<=MAX_STEP_UP){this.pos.y=floor;this.vel.y=0;} // step down
+  else this.grounded=false; // walked/jumped off a high edge: real fall
+  this.visualY=this.grounded?stepVisualY(this.visualY,this.pos.y,dt):this.pos.y;
+  if(Math.abs(this.visualY-this.pos.y)>1.2)this.visualY=this.pos.y;
   this.pos.x=THREE.MathUtils.clamp(this.pos.x,-1150,1150);this.pos.z=THREE.MathUtils.clamp(this.pos.z,-1150,1150);
   if(this.inside)this.collideInterior();else{const bx=this.pos.x,bz=this.pos.z;
    if(this.collide(this.pos,PLAYER_RADIUS)){ // slide: kill velocity into the face hit
@@ -1741,7 +1751,7 @@ story(){const raw=(this.save as any).story;
   this.player.group.scale.y=this.crouch?.8:1;
   {let dy=this.yaw-this.displayYaw;while(dy>Math.PI)dy-=Math.PI*2;while(dy<-Math.PI)dy+=Math.PI*2;
   this.displayYaw+=dy*(1-Math.exp(-dt*11));} // finite turn rate: no 180 snap/foot skate
-  this.player.group.position.copy(this.pos);this.player.group.rotation.y=this.displayYaw;this.player.update(dt,this.anim,spd);this.audio.setEngine(false);}
+  this.player.group.position.set(this.pos.x,this.visualY,this.pos.z);this.player.group.rotation.y=this.displayYaw;this.player.update(dt,this.anim,spd);this.audio.setEngine(false);}
  private updateVehicle(dt:number){const v=this.vehicles.get(this.currentVehicle!);if(!v){this.currentVehicle=null;this.updatePlayer(dt);return;}const spec=v.spec;
   if(this.seat===0){const frozen=this.runFrozen();const throttle=frozen?0:(this.input.down('KeyW','ArrowUp')?1:0)-(this.input.down('KeyS','ArrowDown')?1:0);
    // Steering sign (verified, NOT inverted like on-foot A/D was): vehicle
@@ -1763,9 +1773,9 @@ story(){const raw=(this.save as any).story;
    const dir=this.tmpDir.set(Math.sin(v.group.rotation.y),0,Math.cos(v.group.rotation.y));
    const before=this.tmpBefore.copy(v.group.position);v.group.position.addScaledVector(dir,v.speed*dt);
    if(spec.kind==='boat'){if(!this.isWater(v.group.position.x,v.group.position.z)){v.group.position.copy(before);v.speed*=.35;if(Math.abs(v.speed)>2)this.toast('Thuyền cần ở dưới nước.');}}
-   else if(resolveVehicleColliders(v.group.position,v.group.rotation.y,spec.length,spec.width,this.colliders.queryInto(this.colliderScratch,v.group.position.x,v.group.position.z,this.colliderQueryR),v.group.position.y)){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
+   else if(resolveVehicleColliders(v.group.position,v.group.rotation.y,spec.length,spec.width,this.colliders.queryInto(this.colliderScratch,v.group.position.x,v.group.position.z,this.colliderQueryR),surfaceHeight(v.group.position.x,v.group.position.z,before.y,VEHICLE_STEP_UP,true))){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
    v.group.position.x=THREE.MathUtils.clamp(v.group.position.x,-1150,1150);v.group.position.z=THREE.MathUtils.clamp(v.group.position.z,-1150,1150);
-   v.group.position.y=spec.kind==='boat'?.12+Math.sin(performance.now()*.0016)*.08:groundHeight(v.group.position.x,v.group.position.z)+Math.abs(Math.sin(performance.now()*.02))*Math.min(.05,Math.abs(v.speed)*.0012);
+   v.group.position.y=spec.kind==='boat'?.12+Math.sin(performance.now()*.0016)*.08:stepVisualY(v.group.position.y,surfaceHeight(v.group.position.x,v.group.position.z,before.y,VEHICLE_STEP_UP,true)+Math.abs(Math.sin(performance.now()*.02))*Math.min(.05,Math.abs(v.speed)*.0012),dt);
    this.audio.setVehicle({on:true,kind:spec.kind,rpm:v.rpm,speed:v.speed,throttle,gear:v.gear,skid:Math.abs(v.speed)>10&&Math.abs(v.steer)>.65?Math.min(1,Math.abs(v.steer)):0,pos:v.group.position});
    if(Math.abs(v.speed)>10&&Math.abs(v.steer)>.65){this.skidTimer-=dt;if(this.skidTimer<=0){this.skidTimer=.07;const s=this.skidPool.acquire();if(s){s.visible=true;s.position.copy(v.group.position);s.position.y+=.06;s.rotation.z=-v.group.rotation.y;this.skidLife.set(s,performance.now()+4500);}}}
   }
@@ -1807,7 +1817,7 @@ story(){const raw=(this.save as any).story;
    ?this.pendingSwap.seat:this.seat;
   this.net.send({type:'input',seq:++this.seq,pos:{x:this.pos.x,y:this.pos.y,z:this.pos.z},yaw:this.yaw,speed:v?v.speed:Math.hypot(this.vel.x,this.vel.z),anim:this.anim,vehicleId:this.currentVehicle,seat:wireSeat,
    vehicle:v&&this.seat===0?{pos:{x:v.group.position.x,y:v.group.position.y,z:v.group.position.z},yaw:v.group.rotation.y,speed:v.speed,steer:v.steer}:undefined});return this.seq;}
- private updateCamera(dt:number){const focus=this.tmpV1.copy(this.currentVehicle?this.vehicles.get(this.currentVehicle)!.group.position:this.pos);focus.y+=this.currentVehicle?1.5:1.65;
+ private updateCamera(dt:number){const focus=this.tmpV1.copy(this.currentVehicle?this.vehicles.get(this.currentVehicle)!.group.position:this.pos);if(!this.currentVehicle)focus.y=this.visualY;focus.y+=this.currentVehicle?1.5:1.65;
   if(this.mode==='menu'){
    // Single owner of the menu camera. Previously main.ts ran its own
    // uncapped RAF camera (FOV 38, low arc) while this loop rendered at
@@ -1834,7 +1844,7 @@ story(){const raw=(this.save as any).story;
   this.menuCamT=0;
   if(this.currentVehicle&&!this.input.down('KeyC')){const v=this.vehicles.get(this.currentVehicle)!;const desired=v.group.rotation.y+Math.PI;let d=desired-this.camYaw;while(d>Math.PI)d-=Math.PI*2;while(d<-Math.PI)d+=Math.PI*2;this.camYaw+=d*dt*.55;}
   const dist=this.currentVehicle?this.camDist+3.5:this.inside?Math.min(this.camDist,6.2):this.camDist;const offset=this.tmpV2.set(Math.sin(this.camYaw)*Math.cos(this.camPitch),Math.sin(this.camPitch),Math.cos(this.camYaw)*Math.cos(this.camPitch)).multiplyScalar(dist);
-  const desired=this.tmpV3.copy(focus).add(offset);desired.y=Math.max(desired.y,groundHeight(desired.x,desired.z)+1.1);
+  const desired=this.tmpV3.copy(focus).add(offset);desired.y=Math.max(desired.y,surfaceHeight(desired.x,desired.z,focus.y-1.65,2.5)+1.1);
   // simple camera collision: pull in if desired point is inside a collider
   for(const c of this.colliders.queryInto(this.colliderScratch,desired.x,desired.z,20)){if(Math.abs(desired.x-c.x)<c.hw&&Math.abs(desired.z-c.z)<c.hd&&desired.y<c.y1){desired.lerp(focus,.55);break;}}
   if(this.inside){const hd=this.homeDef(this.inside.homeId)!;
@@ -2093,7 +2103,7 @@ story(){const raw=(this.save as any).story;
   const ds=this.doorstep(hd);
   if(this.mode==='online'){this.setWaypoint(ds.x,ds.z,hd.name);
    this.toast(`Đã đặt điểm đến ${hd.name} (online không dịch chuyển tức thời được — lái/đi bộ tới cửa rồi bấm E).`);}
-  else{this.currentVehicle=null;this.pos.set(ds.x,groundHeight(ds.x,ds.z),ds.z);this.vel.set(0,0,0);
+  else{this.currentVehicle=null;this.pos.set(ds.x,surfaceHeight(ds.x,ds.z),ds.z);this.visualY=this.pos.y;this.vel.set(0,0,0);
    this.yaw=Math.PI;this.toast('Đã về trước cửa '+hd.name+'. Bấm E để vào nhà.');}}
  enterHome(id:string){const hd=this.homeDef(id);if(!hd||this.inside)return false;
   if(this.currentVehicle){this.toast('Xuống phương tiện trước khi vào nhà.');return false;}
@@ -2146,8 +2156,8 @@ story(){const raw=(this.save as any).story;
   this.cancelPlacement();
   const hd=this.homeDef(this.inside.homeId)!;const wasGuest=this.inside.guest;
   this.inside=null;this.clearInterior();
-  if(force){this.pos.y=groundHeight(this.pos.x,this.pos.z);}
-  else{const ds=this.doorstep(hd);this.pos.set(ds.x,groundHeight(ds.x,ds.z),ds.z);}
+  if(force){this.pos.y=surfaceHeight(this.pos.x,this.pos.z);this.visualY=this.pos.y;}
+  else{const ds=this.doorstep(hd);this.pos.set(ds.x,surfaceHeight(ds.x,ds.z),ds.z);this.visualY=this.pos.y;}
   this.vel.set(0,0,0);this.grounded=true;
   this.camera.position.set(this.pos.x,this.pos.y+3.2,this.pos.z+7);
   if(wasGuest&&this.mode==='online')this.net.sendHousing({kind:'leave',homeIndex:HOMES.indexOf(hd)});
@@ -2289,7 +2299,7 @@ story(){const raw=(this.save as any).story;
     if(wasInside){this.exitHome(true);
      // Land on the doorstep, not at ground level inside the building
      // footprint where the interior x/z happened to be.
-     const ds=this.doorstep(hd);this.pos.set(ds.x,groundHeight(ds.x,ds.z),ds.z);
+     const ds=this.doorstep(hd);this.pos.set(ds.x,surfaceHeight(ds.x,ds.z),ds.z);this.visualY=this.pos.y;
      this.vel.set(0,0,0);this.grounded=true;
      this.camera.position.set(this.pos.x,this.pos.y+3.2,this.pos.z+7);}
     this.persist();this.toast('Chủ nhà đã thu hồi lời mời vào '+hd.name+'.');}
@@ -3523,7 +3533,7 @@ story(){const raw=(this.save as any).story;
  private updateMechProps(dt:number,st:any){const run=this.run;if(!run)return;
   let ringIdx=0;const showRing=(x:number,z:number,color:number,scale=1)=>{
    if(ringIdx>=this.ringPool.length)return;const r=this.ringPool[ringIdx++];
-   r.visible=true;r.position.set(x,groundHeight(x,z),z);r.scale.setScalar(scale);
+   r.visible=true;r.position.set(x,surfaceHeight(x,z),z);r.scale.setScalar(scale);
    r.rotation.y+=dt*1.2;(r.children[0] as THREE.Mesh).material=(r.children[0] as THREE.Mesh).material;
    ((r.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(color);
    ((r.children[1] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(color);};
@@ -3536,7 +3546,7 @@ story(){const raw=(this.save as any).story;
    else if(st.kind==='taxi'){const t=this.stageTarget(st);showRing(t.x,t.z,0xffb35c,1.3);}
    if(st.kind==='stealth'&&st.cp>=st.points.length)showRing(st.exit.x,st.exit.z,0x7ee2a8,1.3);
    if(st.kind==='coop')st.pads.forEach((p:any,i:number)=>{const pad=this.padMeshes[i];pad.visible=true;
-     pad.position.set(p.x,groundHeight(p.x,p.z),p.z);
+     pad.position.set(p.x,surfaceHeight(p.x,p.z),p.z);
      const active=(st.myPad===i)||(st.partnerPad===i)||st.latch?.[i]>0;
      ((pad.children[1] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(active?0xffb35c:0x9db894);});
   }
@@ -3544,7 +3554,7 @@ story(){const raw=(this.save as any).story;
   if(st.kind!=='coop')for(const p of this.padMeshes)p.visible=false;
   if(this.crate){const show=run.carrying||st.phase==='dropped';
    this.crate.visible=show;
-   if(show&&st.phase==='dropped'&&st.cratePos)this.crate.position.set(st.cratePos.x,groundHeight(st.cratePos.x,st.cratePos.z)+.3,st.cratePos.z);
+   if(show&&st.phase==='dropped'&&st.cratePos)this.crate.position.set(st.cratePos.x,surfaceHeight(st.cratePos.x,st.cratePos.z)+.3,st.cratePos.z);
    else if(show&&this.currentVehicle){const v=this.vehicles.get(this.currentVehicle)!;
     this.crate.position.copy(v.group.position).add(V3(0,1.15,0));this.crate.rotation.y=v.group.rotation.y;}
    else if(show){const f=V3(Math.sin(this.yaw),0,Math.cos(this.yaw));
@@ -3585,7 +3595,7 @@ story(){const raw=(this.save as any).story;
    !this.vehicleState.get(id)?.driver&&!this.vehicleState.get(id)?.passenger&&v.spec.kind!=='boat');
   if(!entry)return;const [id,v]=entry;st.rivalVeh=id;st.rivalCp=0;st.rivalProgress=0;
   st.rivalSpeed=Math.max(6,this.routeDist(st.points,V3(start.x-14,0,start.z))/Math.max(20,st.par)*.65); // beatable after one crash; was 9m/s flat, finishing before a careful first run
-  v.group.position.set(start.x-14,groundHeight(start.x-14,start.z),start.z);v.speed=0;}
+  v.group.position.set(start.x-14,surfaceHeight(start.x-14,start.z,undefined,VEHICLE_STEP_UP,true),start.z);v.speed=0;}
  private updateRival(dt:number,st:any){const v=this.vehicles.get(st.rivalVeh);if(!v)return;
   const p=st.points[st.rivalCp];if(!p)return;
   const dx=p.x-v.group.position.x,dz=p.z-v.group.position.z;const d=Math.hypot(dx,dz);
@@ -3597,7 +3607,7 @@ story(){const raw=(this.save as any).story;
   const sp=st.rivalSpeed*(Math.abs(dy)>.7?.45:1);v.speed=sp;
   v.group.position.x+=Math.sin(v.group.rotation.y)*sp*dt;
   v.group.position.z+=Math.cos(v.group.rotation.y)*sp*dt;
-  v.group.position.y=groundHeight(v.group.position.x,v.group.position.z);
+  v.group.position.y=stepVisualY(v.group.position.y,surfaceHeight(v.group.position.x,v.group.position.z,v.group.position.y,VEHICLE_STEP_UP,true),dt);
   v.updateVisual(dt,false,this.time>18||this.time<5);}
  private upd_carry(dt:number,st:any){const run=this.run;st.dropIdx=st.dropIdx||0;
   const v=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;
@@ -3804,7 +3814,7 @@ story(){const raw=(this.save as any).story;
   else{run.state='travel';st.started=false;run.wpKey='';this.toast('Tiếp theo: '+st.points[st.cp].label);}}
  private spawnGuards(st:any){st.guardState=(st.guards||[]).map((g:any)=>{
    const fig=this.figure(0x2b3138,0x1c2026,true);const cone=this.visionCone();
-   fig.add(cone);fig.position.set(g.x,groundHeight(g.x,g.z),g.z);fig.rotation.y=g.yaw||0;
+   fig.add(cone);fig.position.set(g.x,surfaceHeight(g.x,g.z),g.z);fig.rotation.y=g.yaw||0;
    this.mechGroup.add(fig);this.guardMeshes.push(fig);
    return {...g,fig,wp:0,pause:0,yaw:g.yaw||0,speed:2.1};});}
  private losBlocked(x1:number,z1:number,x2:number,z2:number){
@@ -3822,7 +3832,7 @@ story(){const raw=(this.save as any).story;
     else{g.yaw=Math.atan2(dx,dz);g.fig.position.x+=Math.sin(g.yaw)*g.speed*dt;
      g.fig.position.z+=Math.cos(g.yaw)*g.speed*dt;}}
    else if(g.pause>0){g.pause-=dt;g.yaw+=Math.sin(st.elapsed*1.4+g.x)*dt*.9;}
-   g.fig.position.y=groundHeight(g.fig.position.x,g.fig.position.z);
+   g.fig.position.y=stepVisualY(g.fig.position.y,surfaceHeight(g.fig.position.x,g.fig.position.z,g.fig.position.y),dt);
    g.fig.rotation.y=g.yaw;this.animateFigure(g.fig,dt,g.pause>0?0:g.speed);
    const dx=this.pos.x-g.fig.position.x,dz=this.pos.z-g.fig.position.z;
    const dist=Math.hypot(dx,dz);
@@ -3857,7 +3867,7 @@ story(){const raw=(this.save as any).story;
   const appearance={...defaultAppearance,shirt:shirts[Math.floor(Math.random()*shirts.length)],
    hairStyle:Math.floor(Math.random()*3)};
   this.escortChar=new Character(appearance,st.npcName||'Khách');this.polishCharacterPlate(this.escortChar,st.npcName||'Khách','#9db894');
-  this.escortChar.group.position.set(st.from.x,groundHeight(st.from.x,st.from.z),st.from.z);
+  this.escortChar.group.position.set(st.from.x,surfaceHeight(st.from.x,st.from.z),st.from.z);
   this.env.scene.add(this.escortChar.group);
   st.phase=st.mode==='rescue'?'reach':'follow';st.health=100;st.stopIdx=0;st.warnT=0;st.closeness=0;st.closenessN=0;}
  private upd_escort(dt:number,st:any){const run=this.run;const npc=this.escortChar;if(!npc)return;
@@ -3899,13 +3909,13 @@ story(){const raw=(this.save as any).story;
    if(this.isWater(np.x,np.z))st.health-=dt*4;
    if(st.health<=0){this.finishRun(false,st.npcName+' không chịu nổi hành trình nữa.');return;}}
   if(moveTo){const dx=moveTo.x-np.x,dz=moveTo.z-np.z;const d=Math.hypot(dx,dz)||1;
-   np.x+=dx/d*speed*dt;np.z+=dz/d*speed*dt;np.y=groundHeight(np.x,np.z);
+   np.x+=dx/d*speed*dt;np.z+=dz/d*speed*dt;np.y=stepVisualY(np.y,surfaceHeight(np.x,np.z,np.y),dt);
    npc.group.rotation.y=Math.atan2(dx,dz);npc.update(dt,speed>4.6?'run':'walk',speed);}
   else npc.update(dt,'idle',0);}
  private upd_taxi(dt:number,st:any){const run=this.run;
   const v=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;
   if(!st.passengerFigure){st.passengerFigure=this.figure(0xa44a7a,0x26384f);
-   st.passengerFigure.position.set(st.pickup.x,groundHeight(st.pickup.x,st.pickup.z),st.pickup.z);
+   st.passengerFigure.position.set(st.pickup.x,surfaceHeight(st.pickup.x,st.pickup.z),st.pickup.z);
    this.mechGroup.add(st.passengerFigure);this.guardMeshes.push(st.passengerFigure);}
   if(st.phase!=='drop'){st.phase='pickup';
    const d=Math.hypot(this.pos.x-st.pickup.x,this.pos.z-st.pickup.z);
@@ -3922,7 +3932,7 @@ story(){const raw=(this.save as any).story;
   st.objective=`Chở khách tới nơi — còn ${Math.round(d)} m • độ êm ${Math.round(run.integrity)}%`;
   if(d<7&&Math.abs(v.speed)<1.2){this.addScore(Math.round(220+run.integrity*2.2));this.stageDone();}}
  private spawnRunner(st:any){this.runnerMesh=this.figure(0x8a3324,0x22262b,true);
-  this.runnerMesh.position.set(st.from.x,groundHeight(st.from.x,st.from.z),st.from.z);
+  this.runnerMesh.position.set(st.from.x,surfaceHeight(st.from.x,st.from.z),st.from.z);
   this.mechGroup.add(this.runnerMesh);st.runnerPos={x:st.from.x,z:st.from.z};st.jukeT=0;st.jukeA=0;}
  private upd_chase(dt:number,st:any){const run=this.run;const r=this.runnerMesh;if(!r)return;
   const rp=r.position;const dx=rp.x-this.pos.x,dz=rp.z-this.pos.z;const dist=Math.hypot(dx,dz);
@@ -3934,7 +3944,7 @@ story(){const raw=(this.save as any).story;
   const nx=rp.x+Math.sin(ang)*14,nz=rp.z+Math.cos(ang)*14;
   if(this.isWater(nx,nz)||Math.abs(nx)>420||Math.abs(nz)>420)ang+=2.2;
   rp.x+=Math.sin(ang)*sp*dt;rp.z+=Math.cos(ang)*sp*dt;
-  rp.y=groundHeight(rp.x,rp.z);r.rotation.y=ang;this.animateFigure(r,dt,sp);
+  rp.y=stepVisualY(rp.y,surfaceHeight(rp.x,rp.z,rp.y),dt);r.rotation.y=ang;this.animateFigure(r,dt,sp);
   st.runnerPos={x:rp.x,z:rp.z};
   st.objective=this.currentVehicle?'Xuống xe mới bắt được kẻ trộm!':
    `Đuổi bắt — còn ${Math.round(dist)} m${st.elapsed>16?' • hắn đang mệt dần':''}`;
