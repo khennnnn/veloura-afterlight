@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>VELOURA: AFTERLIGHT</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='42' fill='%23ffb35c'/><path d='M18 68 Q50 38 82 68 L82 82 L18 82Z' fill='%2314263d'/></svg>"/>
-<link rel="preload" as="image" href="/assets/menu-backdrop.webp" fetchpriority="high"/>
+<link rel="preload" as="image" href="/assets/menu-backdrop.webp?v=__ASSET_VERSION__" fetchpriority="high"/>
 <style>
 /* Critical menu paint: backdrop, logo AND button panel render from
    static HTML before the JS bundle/world build, so the panel can never
@@ -15,9 +15,9 @@ html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:In
 #app{position:relative;width:100%;height:100%;height:100dvh}
 #menuBackdrop{position:absolute;inset:0;z-index:1;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#1b2733,#4a3a2e 72%,#14100e);opacity:1}
 #menuBackdrop.hidden{display:none}
-.menu-backdrop-art{position:absolute;inset:-2.5%;width:105%;height:105%;object-fit:cover;object-position:center 38%;display:block;animation:menuBackdropDrift 26s ease-in-out infinite alternate;will-change:transform}
+.menu-backdrop-art{pointer-events:none;position:absolute;inset:-2.5%;width:105%;height:105%;object-fit:cover;object-position:center 38%;display:block;animation:menuBackdropDrift 26s ease-in-out infinite alternate;will-change:transform}
 @keyframes menuBackdropDrift{from{transform:scale(1.015) translate3d(-.35%,0,0)}to{transform:scale(1.045) translate3d(.35%,-.6%,0)}}
-.menu-backdrop-vignette{position:absolute;inset:0;background:linear-gradient(90deg,rgba(5,8,10,.34),transparent 46%,rgba(5,8,10,.18)),linear-gradient(0deg,rgba(5,7,8,.5),transparent 34%),linear-gradient(180deg,rgba(5,8,10,.3),transparent 24%),radial-gradient(90% 78% at 50% 46%,transparent 62%,rgba(4,6,8,.38) 100%)}
+.menu-backdrop-vignette{pointer-events:none;position:absolute;inset:0;background:linear-gradient(90deg,rgba(5,8,10,.34),transparent 46%,rgba(5,8,10,.18)),linear-gradient(0deg,rgba(5,7,8,.5),transparent 34%),linear-gradient(180deg,rgba(5,8,10,.3),transparent 24%),radial-gradient(90% 78% at 50% 46%,transparent 62%,rgba(4,6,8,.38) 100%)}
 @media (prefers-reduced-motion:reduce){.menu-backdrop-art{animation:none}}
 #menu{position:absolute;inset:0;z-index:20;pointer-events:auto;opacity:1;visibility:visible;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr) minmax(314px,354px);column-gap:clamp(28px,4vw,64px);align-items:center;padding:clamp(44px,6.5vh,68px) max(clamp(24px,4.5vw,72px),calc((100vw - 1720px)/2)) clamp(40px,6vh,60px);box-sizing:border-box}
 #menu *{box-sizing:border-box}
@@ -49,7 +49,7 @@ html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:In
 <body>
 <div id="app">
   <div id="menuBackdrop" aria-hidden="true">
-    <img class="menu-backdrop-art" src="/assets/menu-backdrop.webp" alt="" fetchpriority="high"/>
+    <img class="menu-backdrop-art" src="/assets/menu-backdrop.webp?v=__ASSET_VERSION__" alt="" fetchpriority="high"/>
     <div class="menu-backdrop-vignette"></div>
   </div>
   <section id="menu"><div class="menu-top"><span class="brand-mark" aria-hidden="true"></span><span class="brand-word">KVC <em>STUDIO</em></span></div>
@@ -63,6 +63,20 @@ html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:In
   <div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost">Nhân vật</button><button id="settingsBtn" class="ghost">Cài đặt</button><button id="creditsBtn" class="ghost">Credits</button></div>
   </div></section>
 </div>
+<script>
+// Early click queue: the static panel paints before the JS bundle parses
+// on weak machines; a click in that window used to vanish (button looked
+// dead). Record it with instant feedback, main.ts replays it once handlers
+// attach. Capture phase + stopPropagation only until __velouraReady.
+window.__pendingMenuClick=null;
+document.addEventListener('click',function(e){
+ if(window.__velouraReady)return;
+ var b=e.target.closest&&e.target.closest('#menu button');
+ if(!b)return;
+ window.__pendingMenuClick=b.id;
+ b.textContent='Đang tải…';
+},true);
+</script>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
