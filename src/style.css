@@ -886,9 +886,12 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 .entry-wait-brand{font-size:clamp(34px,6vw,72px);letter-spacing:.14em;font-weight:700;text-align:center}
 .entry-wait-brand span{display:block;font-size:.34em;letter-spacing:.62em;text-indent:.62em;color:var(--brass-soft);margin-top:8px}
 .entry-wait-bar{width:min(320px,70vw);height:3px;border-radius:99px;background:rgba(236,233,224,.14);overflow:hidden}
-.entry-wait-bar i{display:block;height:100%;width:40%;border-radius:99px;background:linear-gradient(90deg,var(--brass),var(--brass-soft));animation:entryWaitSlide 1.2s ease-in-out infinite alternate}
-@keyframes entryWaitSlide{from{transform:translateX(-60%)}to{transform:translateX(210%)}}
-#entryWait p{margin:0;font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.entry-wait-bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--brass),var(--brass-soft));transition:width .25s ease}
+#entryWait p{margin:0;max-width:min(560px,86vw);text-align:center;font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);line-height:1.7}
+#entryWaitActions{display:flex;gap:10px}
+#entryWaitActions.hidden{display:none}
+#entryWaitActions button{min-height:44px;padding:10px 22px;border-radius:8px;font:inherit;font-size:12.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;cursor:pointer;border:1px solid transparent;background:#e7e1d3;color:#1a1c1a}
+#entryWaitActions button.ghost{background:rgba(236,233,224,.05);color:#ece9e0;border-color:rgba(236,233,224,.2)}
 #menu button:disabled{opacity:.55;cursor:wait;transform:none}
 
 /* KVC STUDIO intro: compositor-only opacity/transform, no heavy effects */
@@ -897,15 +900,15 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 #intro.hidden{display:none}
 .intro-stage{position:absolute;inset:0;display:flex;align-items:center;
  justify-content:center;opacity:0;pointer-events:none;will-change:opacity,transform}
-#intro.play .intro-a{animation:introFade 1.15s ease both}
-#intro.play .intro-b{animation:introFade 2.45s ease .95s both}
+#intro.play .intro-a{animation:introFade 2.2s ease both}
+#intro.play .intro-b{animation:introFade 3.9s ease 1.9s both}
 /* Tab hidden / frame block: freeze the sequence with the rAF clock in
    main.ts so the intro is never played to nobody and then gone. */
 #intro.paused .intro-a,#intro.paused .intro-b,#intro.paused .intro-bar,
 #intro.paused .intro-sky,#intro.paused .intro-sun,#intro.paused .intro-logo{
  animation-play-state:paused}
 @keyframes introFade{0%{opacity:0;transform:translateY(8px)}
- 18%{opacity:1;transform:none}82%{opacity:1}100%{opacity:0}}
+ 14%{opacity:1;transform:none}84%{opacity:1}100%{opacity:0}}
 .intro-brand{font-size:clamp(22px,3.4vw,40px);letter-spacing:.42em;font-weight:600;
  text-indent:.42em}
 .intro-logo{font-size:clamp(44px,8vw,104px);letter-spacing:.14em;font-weight:700;
@@ -1008,10 +1011,10 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
  will-change:transform;transform:scaleY(0)}
 .intro-bar-top{top:0;transform-origin:top}
 .intro-bar-bottom{bottom:0;transform-origin:bottom}
-#intro.play .intro-bar{animation:introBars 3.4s ease both}
+#intro.play .intro-bar{animation:introBars 5.8s ease both}
 @keyframes introBars{0%{transform:scaleY(0)}12%{transform:scaleY(1)}
- 86%{transform:scaleY(1)}100%{transform:scaleY(0)}}
-#intro.play .intro-logo{animation:introZoom 2.45s ease .95s both}
+ 92%{transform:scaleY(1)}100%{transform:scaleY(0)}}
+#intro.play .intro-logo{animation:introZoom 3.9s ease 1.9s both}
 @keyframes introZoom{0%{transform:scale(1.045);letter-spacing:.2em}
  100%{transform:scale(1);letter-spacing:.14em}}
 /* Intro light/city transition: dawn sky, rising sun glow and a skyline
@@ -1019,17 +1022,17 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 #intro{overflow:hidden}
 .intro-sky{position:absolute;inset:0;opacity:1;
   background:linear-gradient(180deg,#0a1119 0%,#14202c 46%,#3a2f22 78%,#6b4e2e 100%)}
-#intro.play .intro-sky{animation:introSky 3.4s ease both}
+#intro.play .intro-sky{animation:introSky 5.8s ease both}
 @keyframes introSky{0%{opacity:.25}45%{opacity:.85}100%{opacity:1}}
 .intro-sun{position:absolute;left:50%;bottom:6vh;width:72vmin;height:72vmin;
   margin-left:-36vmin;border-radius:50%;opacity:.85;will-change:transform,opacity;
   background:radial-gradient(circle,rgba(232,186,116,.5),rgba(216,164,96,.16) 46%,transparent 68%)}
-#intro.play .intro-sun{animation:introSun 3.4s ease both}
+#intro.play .intro-sun{animation:introSun 5.8s ease both}
 @keyframes introSun{0%{opacity:0;transform:translateY(9vh) scale(.92)}
  55%{opacity:.85}100%{opacity:.95;transform:translateY(0) scale(1)}}
 .intro-skyline{position:absolute;left:0;right:0;bottom:8.6vh;width:100%;height:24vh;
   opacity:.92;will-change:transform,opacity}
-#intro.play .intro-skyline{animation:introSkyline 3.4s ease both}
+#intro.play .intro-skyline{animation:introSkyline 5.8s ease both}
 @keyframes introSkyline{0%{opacity:0;transform:translateY(4vh) scale(1.035)}
  40%{opacity:.92}100%{opacity:.92;transform:translateY(0) scale(1)}}
 .intro-stage{z-index:2}
