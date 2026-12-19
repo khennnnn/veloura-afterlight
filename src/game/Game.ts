@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { buildCity, districtAt, groundHeight, DISTRICTS, type CityBuilder } from '../world/city';
+import { buildCitySteps, CityBuilder, districtAt, groundHeight, DISTRICTS } from '../world/city';
 import { Environment } from '../world/environment';
 import { NPCSystem } from '../world/npc';
 import { Character } from '../entities/character';
@@ -26,10 +26,10 @@ export type GameEvents={toast:string;dialogue:{name:string;text:string};state:an
 const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
 const UP=V3(0,1,0);
 export class Game {
- renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder; npcs=new NPCSystem();
+ renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder=new CityBuilder(); npcs=new NPCSystem(undefined,true); worldReady=false; bootStage='menu'; bootMs:Record<string,number>={}; private worldReadyResolve!:()=>void; private worldReadyPromise=new Promise<void>(r=>{this.worldReadyResolve=r;}); whenWorldReady(){return this.worldReadyPromise;}
  input=new InputManager(); saveSys=new SaveSystem(); save:SaveData; quality:QualityManager; profiler=new Profiler(); audio=new AudioManager();
  net=new NetClient(); voice:VoiceChat; events=new EventBus<GameEvents>(); ecs=new ECS(); assets=new AssetManager();
- player:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
+ player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
  vehicles=new Map<string,Vehicle>(); vehicleState=new Map<string,any>(); currentVehicle:string|null=null; seat=0;
  remote=new Map<string,{char:Character;target:THREE.Vector3;vel:THREE.Vector3;lastAt:number;yaw:number;anim:string;speed:number;vehicleId:string|null;seat:number;name:string;hidden:boolean;connected:boolean}>();
  vehicleTargets=new Map<string,{pos:THREE.Vector3;yaw:number;speed:number;steer:number;at:number}>();
@@ -103,10 +103,11 @@ export class Game {
   // remembers the fallback so applyQuality can restore it when reflection
   // is toggled back on before the HDRI arrives.
   this.envTex=this.env.scene.environment;
-  this.city=buildCity();this.env.scene.add(this.city.group);this.city.colliders.forEach(c=>this.colliders.insert(c));
-  this.env.scene.add(this.npcs.group);
-  this.player=new Character(this.appearance,this.save.name);this.player.group.position.copy(this.pos);this.env.scene.add(this.player.group);this.player.nameTag.visible=false;this.polishNpcPlates();
-  this.createLocalVehicles();this.marker=this.createMarker();this.env.scene.add(this.marker);
+  // Deferred world build: constructor returns after renderer/menu/intro can
+  // paint. City districts, NPCs, player and vehicles are built in budgeted
+  // slices from scheduleWorldBuild(); gameplay entry waits for worldReady.
+  this.env.scene.add(this.city.group);this.env.scene.add(this.npcs.group);
+  this.marker=this.createMarker();this.env.scene.add(this.marker);
   const pGeo=new THREE.BufferGeometry();const pAttr=new THREE.Float32BufferAttribute(new Float32Array(300*3),3);pAttr.setUsage(THREE.DynamicDrawUsage);pGeo.setAttribute('position',pAttr);pGeo.setDrawRange(0,0);
   this.particles=new THREE.Points(pGeo,new THREE.PointsMaterial({color:0xffffff,size:.16,transparent:true,opacity:.75}));this.env.scene.add(this.particles);
   this.particlePool=new ObjectPool(()=>({pos:V3(),vel:V3(),life:0}),p=>{p.life=0;},120,{max:300});
@@ -118,9 +119,41 @@ export class Game {
   this.skidPool=new ObjectPool(()=>{const m=new THREE.Mesh(geo,mat);m.rotation.x=-Math.PI/2;m.visible=false;this.env.scene.add(m);return m;},
     m=>{m.visible=false;},40,{max:80,dispose:m=>{this.env.scene.remove(m);}});}
   this.loadCampaignMission();this.voice=new VoiceChat(this.net,m=>this.toast(m));
-  this.env.scene.add(this.mechGroup);this.buildMechProps();this.env.scene.add(this.housingGroup);this.buildHomeDoors();
+  this.env.scene.add(this.mechGroup);this.env.scene.add(this.housingGroup);
   this.net.onSnapshot=s=>this.applySnapshot(s);this.net.onNotice=m=>this.handleNotice(m);this.net.onError=m=>{this.netError=m;this.toast(m);};this.net.onStatus=st=>{if(st==='connected')this.netError='';};this.net.onSignal=(from,data)=>this.handleSignal(from,data);this.net.onHousing=(from,data)=>this.handleHousingData(from,data);this.net.onRoomSnapshot=(snap,conflicts)=>this.onRoomSnapshot(snap,conflicts);
-  this.bindPointer();this.resize();addEventListener('resize',this.onResize);document.addEventListener('visibilitychange',this.onVisibility);this.applyQuality();this.last=performance.now();this.loop();this.precompileShaders();addEventListener('beforeunload',()=>this.flushPersist());
+  this.bindPointer();this.resize();addEventListener('resize',this.onResize);document.addEventListener('visibilitychange',this.onVisibility);this.applyQuality();this.last=performance.now();this.loop();this.scheduleWorldBuild();this.precompileShaders();addEventListener('beforeunload',()=>this.flushPersist());
+ }
+ private scheduleWorldBuild(){
+  const t0=performance.now();const cityIt=buildCitySteps();let cityDone=false;
+  const steps:{name:string;run:()=>void}[]=[
+   {name:'npcs',run:()=>{this.npcs.build();this.polishNpcPlates();}},
+   {name:'player',run:()=>{this.player=new Character(this.appearance,this.save.name);this.player.group.position.copy(this.pos);this.env.scene.add(this.player.group);this.player.nameTag.visible=false;}},
+   {name:'vehicles',run:()=>this.createLocalVehicles()},
+   {name:'props',run:()=>{this.buildMechProps();this.buildHomeDoors();}},
+  ];
+  const tick=()=>{
+   if(this.disposed)return;
+   const frameStart=performance.now();
+   // One city district (or a few cheap slices) per frame, 8ms budget:
+   // intro/menu keep animating between slices instead of one long block.
+   while(performance.now()-frameStart<24){
+    if(!cityDone){
+     const s0=performance.now();const r=cityIt.next();
+     this.bootStage=r.done?'city-done':String(r.value);
+     this.bootMs[this.bootStage]=Math.round(performance.now()-s0);
+     if(r.done){cityDone=true;this.city=r.value;this.env.scene.add(this.city.group);this.city.colliders.forEach(c=>this.colliders.insert(c));this.streamLod=-1;}
+     if(performance.now()-frameStart>=24)break;
+    }
+    const step=steps.shift();if(!step)break;
+    this.bootStage=step.name;const s0=performance.now();step.run();
+    this.bootMs[step.name]=Math.round(performance.now()-s0);
+   }
+   if(!cityDone||steps.length){requestAnimationFrame(tick);return;}
+   this.bootStage='ready';this.bootMs.total=Math.round(performance.now()-t0);
+   this.worldReady=true;this.worldReadyResolve();
+  };
+  // Let the first menu/intro frame paint before any heavy slice.
+  requestAnimationFrame(()=>requestAnimationFrame(tick));
  }
  private precompileShaders(delayMs=5000){
   const run=()=>{try{const r=this.renderer as any;
@@ -219,8 +252,8 @@ export class Game {
   x=THREE.MathUtils.clamp(x,-1150,1150);z=THREE.MathUtils.clamp(z,-1150,1150);label=String(label||'').slice(0,60);
   this.waypoint=V3(x,0,z);this.waypointLabel=label;if(share&&this.mode==='online')this.net.send({type:'signal',data:{kind:'waypoint',x,z,label}});}
  clearWaypoint(share=true){this.waypoint=null;this.waypointLabel='';if(share&&this.mode==='online')this.net.send({type:'signal',data:{kind:'waypoint-clear'}});}
- setAppearance(a:Appearance){this.appearance={...a};this.player.setAppearance(a);this.player.setName(this.save.name);this.player.nameTag.visible=false;this.save.appearance=a;this.persist();if(this.mode==='online')this.net.send({type:'appearance',appearance:a});}
- setNameAvatar(name:string,avatar:string){this.save.name=name;this.save.avatar=avatar;this.player.setName(name);this.player.nameTag.visible=false;this.persist();}
+ setAppearance(a:Appearance){this.appearance={...a};if(this.player)this.player.setAppearance(a);if(this.player){this.player.setName(this.save.name);this.player.nameTag.visible=false;}this.save.appearance=a;this.persist();if(this.mode==='online')this.net.send({type:'appearance',appearance:a});}
+ setNameAvatar(name:string,avatar:string){this.save.name=name;this.save.avatar=avatar;if(this.player){this.player.setName(name);this.player.nameTag.visible=false;}this.persist();}
  persist(){this.syncHousingGuestSave();this.save.money=this.money;this.save.xp=this.xp;this.save.level=this.level;this.save.position=this.inside?(()=>{const hd=this.homeDef(this.inside.homeId)!;return{x:hd.x,y:0,z:hd.z+2.4};})():{x:this.pos.x,y:Math.min(this.pos.y,25),z:this.pos.z};this.save.appearance=this.appearance;
   if(!this.persistTimer){
    const write=()=>{this.persistTimer=0;try{this.saveSys.store(this.save);}catch{}};
@@ -915,7 +948,7 @@ story(){const raw=(this.save as any).story;
   if(z>=188&&x>-430&&x<510&&Math.hypot(x+225,z-185)>=104)return true;
   if(x>=292&&z>-390&&z<550)return true;
   return false;}
- private fixedUpdate(dt:number){if(!this.playing||this.paused)return;const t0=performance.now();
+ private fixedUpdate(dt:number){if(!this.worldReady)return;if(!this.playing||this.paused)return;const t0=performance.now();
   if(this.mode==='solo'){this.time=(this.time+dt*.006)%24;}
   this.env.setTimeWeather(this.time,this.weather);{const dist=districtAt(this.pos.x,this.pos.z);this.audio.setEnvironment(this.weather,dist.ambient,this.time,{inside:!!this.inside,playerPos:this.pos});const veh=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;this.audio.setMusicContext({mode:this.mode,playing:this.playing,paused:this.paused,inside:!!this.inside,runSource:this.run?.source,runState:this.run?.state,stageKind:this.run?.stage?.kind,timerRatio:this.run?.stage?.timeLimit?Math.max(0,this.run.stage.timer/this.run.stage.timeLimit):undefined,combo:this.run?.combo||0,speed:veh?Math.abs(veh.speed):Math.hypot(this.vel.x,this.vel.z),inVehicle:!!veh});this.audio.setVoiceActive(this.voice.speaking,this.voice.remoteSpeaking);if(this.input.hit('KeyN'))this.toast(this.audio.toggleMute()?'Đã tắt tiếng (N để bật lại).':'Đã bật tiếng.');}
   if(this.emoteTimer>0)this.emoteTimer-=dt;
@@ -1198,7 +1231,7 @@ story(){const raw=(this.save as any).story;
    interact:this.playing?this.nearestInteract()?.label:null,time:this.time,weather:this.weather,ping:this.net.ping,code:this.net.code,
    players:this.snapshot?.players||[],locked:this.snapshot?.locked||false,roomName:this.snapshot?.roomName||'',profiler:prof,netStatus:this.net.status,netError:this.netError,connected:this.net.connected,persistent:this.net.persistentRoom,restored:this.net.restoredRoom,roomVersion:this.snapshot?.version??null,hasRoomBackup:this.net.code?this.net.hasRoomBackup(this.net.code):false,reconnectAttempt:this.net.reconnectAttempt,jitter:this.net.jitter,isHost:!!this.snapshot?.players.find(p=>p.id===this.net.playerId)?.host,playerId:this.net.playerId,waypoint:this.waypoint?{x:Math.round(this.waypoint.x),z:Math.round(this.waypoint.z),label:this.waypointLabel}:null,coopMission:this.coopMission,campaignMission:this.campaignMission,voice:this.voice.stateInfo(),sim:{latency:this.net.artificialLatency,loss:this.net.packetLoss,dropped:this.net.droppedSim},reconCorrections:this.reconCorrections,remoteCount:this.remote.size,
    quality:this.quality.mode,qualityLevel:this.quality.level,qualitySettings:{...this.quality.settings},customQuality:this.quality.customSettings,autoQuality:this.quality.state(),fpsCap:this.fpsCap,postReady:this.postReady,pools:{particles:this.particlePool.stats(),skids:this.skidPool.stats()},housing:sc.housing,life:sc.life,story:sc.story,run:this.runView(),partnerRun:this.partnerRun,records:this.records(),pos:{x:Math.round(this.pos.x),z:Math.round(this.pos.z)},chunks:(this as any)._visibleChunks||0,
-   npcCount:this.npcs.agents.length,traffic:this.npcs.traffic.length,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-light':'game',framesRendered:this.framesRendered};}
+   npcCount:this.npcs.agents.length,traffic:this.npcs.traffic.length,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-light':'game',framesRendered:this.framesRendered,worldReady:this.worldReady,bootStage:this.bootStage,bootMs:this.bootMs};}
  private cooldownLeft(bestKey:string,cooldownSec:number){const last=this.records()[bestKey]?.lastAt||0;
   return Math.max(0,Math.ceil((last+cooldownSec*1000-Date.now())/1000));}
  startJob(jobId:string){const job=JOBS.find(j=>j.id===jobId);if(!job)return;
