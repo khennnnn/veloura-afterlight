@@ -24,6 +24,7 @@ import { BANKS, HOSPITALS, CLOTHING, CLOTHING_SHOP, normalizeLife,
 
 export type GameEvents={toast:string;dialogue:{name:string;text:string};state:any;result:any;choice:any};
 const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+const UP=V3(0,1,0);
 export class Game {
  renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder; npcs=new NPCSystem();
  input=new InputManager(); saveSys=new SaveSystem(); save:SaveData; quality:QualityManager; profiler=new Profiler(); audio=new AudioManager();
@@ -50,7 +51,7 @@ export class Game {
  private roomSnapSavedAt=0; private roomSnapHash=''; private roomSnapSentAt=0;
  private roomSnapDirty=false; private roomSnapTimer=0; private roomSnapSeedAt=0;
  private housingRestoredFor=''; private reinvitedFor='';
- private tmpV1=V3(); private tmpV2=V3(); private tmpV3=V3();
+ private tmpV1=V3(); private tmpV2=V3(); private tmpV3=V3(); private tmpDir=V3(); private tmpBefore=V3();
  private streamAt=0; private streamX=1e9; private streamZ=1e9; private streamLod=-1;
  private visibleChunks=0; private npcAcc=0;
  private persistTimer=0; private stateCache:{at:number;housing:any;life:any;story:any;crowd:any;audio:any;assets:any}|null=null;
@@ -59,6 +60,7 @@ export class Game {
  marker:THREE.Group; waypoint:THREE.Vector3|null=null; time=17.35; weather='nắng nhẹ'; money=850; xp=0; level=1;
  private last=performance.now(); private acc=0; private seq=0; private sendTimer=0; private saveTimer=0; private composer:EffectComposer|null=null; private bloom:UnrealBloomPass|null=null;
  private pacer=new FramePacer(); private rafId=0; private disposed=false;
+ framesRendered=0; // main.ts intro waits for this: never start (or mark seen) before a real frame
  private composerKey=''; private composerLoading=false; private composerGen=0; postReady=false;
  private envTex:THREE.Texture|null=null; private appliedPixelRatio=0; private appliedW=0; private appliedH=0;
  private skidLife=new Map<any,number>(); private skidGeo:THREE.PlaneGeometry|null=null; private skidMat:THREE.MeshBasicMaterial|null=null;
@@ -85,8 +87,8 @@ export class Game {
  constructor(private container:HTMLElement){this.save=this.saveSys.load();this.normalizeHousing();
   if(this.save.position.y>30){const hd=[...HOMES].sort((a,b)=>Math.hypot(a.x-this.save.position.x,a.z-this.save.position.z)-Math.hypot(b.x-this.save.position.x,b.z-this.save.position.z))[0];this.save.position={x:hd.x,y:0,z:hd.z+2.4};}this.appearance=this.save.appearance||{...defaultAppearance};
   this.money=this.save.money;this.xp=this.save.xp;this.level=this.save.level;this.pos.set(this.save.position.x,this.save.position.y,this.save.position.z);
-  this.quality=new QualityManager(this.save.settings.quality||'auto',this.save.settings.customQuality);this.fpsCap=Math.min(240,Math.max(0,Math.round(this.save.settings.fpsCap||0)));this.audio.configure({music:this.save.settings.music,sfx:this.save.settings.sfx,ambient:this.save.settings.ambientVolume,master:this.save.settings.masterVolume,muted:this.save.settings.audioMuted},false);this.audio.onSettingsChanged=a=>{this.save.settings.music=a.music;this.save.settings.sfx=a.sfx;this.save.settings.ambientVolume=a.ambient;this.save.settings.masterVolume=a.master;this.save.settings.audioMuted=a.muted;this.persist();};
-  this.renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});this.renderer.domElement.className='game';
+  this.quality=new QualityManager(this.save.settings.quality||'auto',this.save.settings.customQuality,this.save.settings.autoLevel);this.fpsCap=Math.min(240,Math.max(0,Math.round(this.save.settings.fpsCap||0)));this.audio.configure({music:this.save.settings.music,sfx:this.save.settings.sfx,ambient:this.save.settings.ambientVolume,master:this.save.settings.masterVolume,muted:this.save.settings.audioMuted},false);this.audio.onSettingsChanged=a=>{this.save.settings.music=a.music;this.save.settings.sfx=a.sfx;this.save.settings.ambientVolume=a.ambient;this.save.settings.masterVolume=a.master;this.save.settings.audioMuted=a.muted;this.persist();};
+  this.renderer=new THREE.WebGLRenderer({antialias:true,stencil:false,powerPreference:'high-performance'});this.renderer.domElement.className='game';
   this.renderer.shadowMap.enabled=true;this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.05;
   this.renderer.outputColorSpace=THREE.SRGBColorSpace;container.appendChild(this.renderer.domElement);
   // Accumulate draw calls/triangles across shadow + every post pass.
@@ -120,12 +122,32 @@ export class Game {
   this.net.onSnapshot=s=>this.applySnapshot(s);this.net.onNotice=m=>this.handleNotice(m);this.net.onError=m=>{this.netError=m;this.toast(m);};this.net.onStatus=st=>{if(st==='connected')this.netError='';};this.net.onSignal=(from,data)=>this.handleSignal(from,data);this.net.onHousing=(from,data)=>this.handleHousingData(from,data);this.net.onRoomSnapshot=(snap,conflicts)=>this.onRoomSnapshot(snap,conflicts);
   this.bindPointer();this.resize();addEventListener('resize',this.onResize);document.addEventListener('visibilitychange',this.onVisibility);this.applyQuality();this.last=performance.now();this.loop();this.precompileShaders();addEventListener('beforeunload',()=>this.flushPersist());
  }
- private precompileShaders(){
+ private precompileShaders(delayMs=5000){
   const run=()=>{try{const r=this.renderer as any;
-    if(typeof r.compileAsync==='function')r.compileAsync(this.env.scene,this.camera).catch(()=>{});
-    else r.compile?.(this.env.scene,this.camera);}catch{}};
+    // compileAsync still calls compile() synchronously to create every
+    // program in the scene; only the link is parallel, and only with
+    // KHR_parallel_shader_compile. Without the extension it is a full
+    // main-thread stall over hundreds of materials (measured: menu/intro
+    // frozen for seconds) — skip it and let programs compile on first
+    // visible use instead. Delayed past the intro either way.
+    if(typeof r.compileAsync==='function'
+      &&r.extensions?.has?.('KHR_parallel_shader_compile'))
+      r.compileAsync(this.env.scene,this.camera).catch(()=>{});
+    }catch{}};
   const idle=(window as any).requestIdleCallback as any;
-  if(typeof idle==='function')idle(run,{timeout:2500});else setTimeout(run,600);}
+  const schedule=()=>{if(typeof idle==='function')idle(run,{timeout:3000});
+   else setTimeout(run,600);};
+  if(delayMs>0)setTimeout(schedule,delayMs);else schedule();
+  // Preload (not install) the post chain chunk while the menu is light,
+  // so entering the game at Medium+ does not pay import/parse then.
+  const preload=()=>{if(!this.quality.settings.post)return;
+   import('three/addons/postprocessing/EffectComposer.js').catch(()=>{});
+   import('three/addons/postprocessing/RenderPass.js').catch(()=>{});
+   import('three/addons/postprocessing/UnrealBloomPass.js').catch(()=>{});
+   import('three/addons/postprocessing/SMAAPass.js').catch(()=>{});
+   import('three/addons/postprocessing/OutputPass.js').catch(()=>{});
+   import('three/addons/postprocessing/SSAOPass.js').catch(()=>{});};
+  if(typeof idle==='function')idle(preload,{timeout:4000});else setTimeout(preload,1500);}
  private createLocalVehicles(){const defs:[string,VehicleKind,number,number,string][]=[['veh-0','motorbike',14,61.8,'#b64f3d'],['veh-1','sedan',-14,61.8,'#315d7d'],['veh-2','scooter',-176,44,'#e8e3d8'],['veh-3','suv',196,76,'#3f5a4a'],['veh-4','boat',238,132,'#e8e3d8'],['veh-5','pickup',205,-58,'#8a8f94'],['veh-6','hatchback',30,61.8,'#d29a3a'],['veh-7','sportscar',-1,-192,'#b64f3d']] /* parked on streets/bays, never in pedestrian plaza/cafe */;
   for(const [id,kind,x,z,color] of defs){const v=new Vehicle(kind,color);v.group.position.set(x,groundHeight(x,z),z);v.group.rotation.y=.6;this.env.scene.add(v.group);this.vehicles.set(id,v);
    this.vehicleState.set(id,{id,kind,pos:{x,y:0,z},yaw:.6,speed:0,steer:0,driver:null,passenger:null,color,plate:v.plate});}}
@@ -180,14 +202,17 @@ export class Game {
    const sprite=a.char?.group?.children?.find((o:any)=>o.isSprite) as THREE.Sprite|undefined;
    this.polishNameplate(sprite,a.def.name,'#9db894');}}
  toast(m:string){this.events.emit('toast',m);}
- startSolo(){this.inside=null;this.clearInterior();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='solo';this.playing=true;this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.audio.resume();this.toast('Vịnh Dương mở cửa. WASD di chuyển · E tương tác · F lên/xuống xe.');}
- startOnline(){this.inside=null;this.clearInterior();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='online';this.playing=true;this.netError='';this.lastServerMoney=null;this.lastServerXp=null;this.lastHost=null;this.pendingSeat=null;this.pendingSwap=null;this.voiceCalledFor='';this.audio.resume();}
+ private onSceneTransition(){ // menu<->gameplay: fresh evidence + real preset
+  this.profiler.reset();this.quality.resetEvidence();this.pacer.reset();
+  this.last=performance.now();this.applyQuality(true);}
+ startSolo(){this.inside=null;this.clearInterior();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='solo';this.playing=true;this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.audio.resume();this.onSceneTransition();this.toast('Vịnh Dương mở cửa. WASD di chuyển · E tương tác · F lên/xuống xe.');}
+ startOnline(){this.inside=null;this.clearInterior();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='online';this.playing=true;this.netError='';this.lastServerMoney=null;this.lastServerXp=null;this.lastHost=null;this.pendingSeat=null;this.pendingSwap=null;this.voiceCalledFor='';this.audio.resume();this.onSceneTransition();}
  stopToMenu(forget=false){this.flushPersist();this.cancelPlacement();
   // Flush shared progress + housing guest state before leaving; forget
   // (rời hẳn/xóa phòng) drops the persisted guest state with the room.
   if(this.mode==='online'&&!forget)this.maybeSendRoomSnapshot(true);
   if(forget){delete (this.save as any).housingGuest;this.saveSys.store(this.save);}
-  this.inside=null;this.clearInterior();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.housingQueue=[];this.clearRun(false);this.playing=false;this.mode='menu';this.netError='';this.voice.disable();this.net.leave(forget);this.resetRoomSnapSync();this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.currentVehicle=null;this.pendingSeat=null;this.pendingSwap=null;this.waypoint=null;this.waypointLabel='';this.audio.setEngine(false);this.audio.setVoiceActive(false,false);this.audio.setMusicContext({mode:'menu',playing:false});document.exitPointerLock?.();}
+  this.inside=null;this.clearInterior();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.housingQueue=[];this.clearRun(false);this.playing=false;this.mode='menu';this.netError='';this.voice.disable();this.net.leave(forget);this.resetRoomSnapSync();this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.currentVehicle=null;this.pendingSeat=null;this.pendingSwap=null;this.waypoint=null;this.waypointLabel='';this.audio.setEngine(false);this.audio.setVoiceActive(false,false);this.audio.setMusicContext({mode:'menu',playing:false});document.exitPointerLock?.();this.onSceneTransition();}
  private clearRemote(){for(const r of this.remote.values()){this.env.scene.remove(r.char.group);r.char.dispose();}this.remote.clear();}
  private handleSignal(from:string,data:any){if(data?.kind==='waypoint'){const x=Number(data.x),z=Number(data.z);if(Number.isFinite(x)&&Number.isFinite(z)){this.waypoint=V3(THREE.MathUtils.clamp(x,-1150,1150),0,THREE.MathUtils.clamp(z,-1150,1150));this.waypointLabel=String(data.label||'Điểm đến của đồng đội').slice(0,60);this.toast('Đồng đội đã chia sẻ điểm đến: '+this.waypointLabel);}}else if(data?.kind==='waypoint-clear'){this.waypoint=null;this.waypointLabel='';this.toast('Đồng đội đã xóa điểm đến chung.');}else this.voice.handleSignal(data,from);}
  setWaypoint(x:number,z:number,label='',share=true){if(!Number.isFinite(x)||!Number.isFinite(z))return;
@@ -344,7 +369,28 @@ export class Game {
   * game renders direct, then swaps in seamlessly. Turning post off
   * disposes the composer render targets instead of leaking them.
   */
- applyQuality(resizeOnly=false){const q=this.quality.settings;
+ /** Menu backdrop profile: the menu used to render the FULL gameplay
+  *  pipeline (Auto/High: SSAO + bloom + MSAA composer, 2048px shadows,
+  *  300m LOD, pixel ratio up to 2, uncapped fps, frozen NPC/traffic still
+  *  drawn) behind a slow camera arc — that was the "vào menu cũng lag"
+  *  defect. The backdrop now renders direct (renderer MSAA, no composer),
+  *  native resolution (pixel ratio capped at 1: sharp, never downscaled),
+  *  shadows <=1024px, LOD <=150m, NPC/traffic group hidden (they are not
+  *  simulated in menu, so they were frozen statues anyway), and the loop
+  *  caps menu at 30fps. Entering the game restores the real preset. */
+ private get inMenu(){return this.mode==='menu'&&!this.playing;}
+ private menuSettingsCache:{key:string;q:any}|null=null;
+ private renderSettings(){const q=this.quality.settings;
+  if(!this.inMenu)return q;
+  const key=this.quality.mode+'/'+this.quality.level+'/'+this.quality.trim+'/'+this.quality.trimBudget;
+  if(this.menuSettingsCache?.key===key)return this.menuSettingsCache.q;
+  const mq={...q,post:false,ao:false,msaa:0,aa:false,
+   shadow:Math.min(q.shadow,1024),
+   shadowDist:Math.min(q.shadowDist,70),lod:Math.min(q.lod,150),
+   scale:Math.min(q.scale,1),maxPixelRatio:Math.min(q.maxPixelRatio,1)};
+  this.menuSettingsCache={key,q:mq};return mq;}
+ applyQuality(resizeOnly=false){const q=this.renderSettings();
+  this.npcs.group.visible=!this.inMenu;
   const pr=effectivePixelRatio(q,devicePixelRatio||1);
   const w=innerWidth,h=innerHeight;
   if(Math.abs(pr-this.appliedPixelRatio)>.001){this.renderer.setPixelRatio(pr);this.appliedPixelRatio=pr;this.appliedW=0;}
@@ -376,7 +422,7 @@ export class Game {
    // Quality changed (or game disposed) while the chunk was in flight:
    // never install a stale chain.
    if(this.disposed||gen!==this.composerGen)return;
-   const q=this.quality.settings;if(!q.post)return;
+   const q=this.renderSettings();if(!q.post)return;
    // MSAA render target: the default composer target has samples=0, which
    // silently drops the renderer's antialias:true the moment post turns on
    // (medium+ default) — aliased edges then get smeared by SMAA/bloom and
@@ -395,7 +441,7 @@ export class Game {
    if(q.aa&&!(q.msaa>0))composer.addPass(new smaa.SMAAPass());
    composer.addPass(new op.OutputPass());
    composer.setSize(innerWidth,innerHeight);
-   this.composer=composer;this.composerKey=key;this.postReady=true;this.precompileShaders();
+   this.composer=composer;this.composerKey=key;this.postReady=true;this.precompileShaders(1200);
   }).catch(err=>{this.composerLoading=false;this.postReady=false;
    console.warn('[veloura] post chain failed to load, rendering direct',err);});
  }
@@ -408,6 +454,7 @@ export class Game {
   }
  }
  setQuality(mode:any){this.quality.setMode(mode);this.save.settings.quality=this.quality.mode;
+  if(this.quality.mode==='auto')this.save.settings.autoLevel=this.quality.level;
   this.profiler.reset();this.applyQuality();this.persist();}
  /** Custom preset: validated/clamped in QualityManager, persisted, applied now. */
  setCustomQuality(partial:any){const applied=this.quality.setCustom(partial);
@@ -766,7 +813,7 @@ story(){const raw=(this.save as any).story;
   this.toast(seat===0?`Bạn lái ${v.spec.name}. WASD lái, Space phanh tay, F xuống xe.`:`Bạn ngồi ghế phụ trên ${v.spec.name}.`);
   if(this.mode==='online')this.pendingSeat={vehicleId:id,seat,seq:this.sendInput(true),until:performance.now()+Math.max(6000,this.net.ping*4+2500)};}
  exitVehicle(){if(!this.currentVehicle)return;const v=this.vehicles.get(this.currentVehicle);if(!v){this.currentVehicle=null;return;}if(Math.abs(v.speed)>7){this.toast('Hãy giảm tốc trước khi xuống xe.');return;}
-  const side=new THREE.Vector3(1.6,0,0).applyAxisAngle(V3(0,1,0),v.group.rotation.y);this.pos.copy(v.group.position).add(side);this.pos.y=groundHeight(this.pos.x,this.pos.z);
+  const side=new THREE.Vector3(1.6,0,0).applyAxisAngle(UP,v.group.rotation.y);this.pos.copy(v.group.position).add(side);this.pos.y=groundHeight(this.pos.x,this.pos.z);
   const state=this.vehicleState.get(this.currentVehicle);
   if(state){if(state.driver===this.net.playerId)state.driver=null;if(state.passenger===this.net.playerId)state.passenger=null;}
   this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);this.audio.door(false);
@@ -900,7 +947,7 @@ story(){const raw=(this.save as any).story;
   {const veh=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;
    if(veh)this.npcVel.set(Math.sin(veh.group.rotation.y)*veh.speed,0,Math.cos(veh.group.rotation.y)*veh.speed);
    else this.npcVel.set(this.vel.x,0,this.vel.z);
-   const partner=[...this.remote.values()].find(r=>r.connected);
+   let partner:any=null;for(const r of this.remote.values())if(r.connected){partner=r;break;}
    this.npcAcc+=dt;
    const npcStep=(this.quality.level==='potato'||this.quality.level==='verylow'
      ||this.quality.level==='low'||this.profiler.fps<45)?1/30:dt;
@@ -927,7 +974,7 @@ story(){const raw=(this.save as any).story;
   // Remote player interpolation + capped extrapolation from snapshot velocity.
   {const nowMs=performance.now();
   for(const r of this.remote.values()){r.char.group.visible=!r.hidden&&this.sameInstance(r.target.y,r.target.x,r.target.z);if(r.hidden)continue;const v=r.vehicleId?this.vehicles.get(r.vehicleId):null;
-   if(v){const seat=v.seatPosition(r.seat).applyAxisAngle(V3(0,1,0),v.group.rotation.y);r.char.group.position.copy(v.group.position).add(seat);r.char.group.rotation.y=v.group.rotation.y;}
+   if(v){const seat=v.seatPosition(r.seat).applyAxisAngle(UP,v.group.rotation.y);r.char.group.position.copy(v.group.position).add(seat);r.char.group.rotation.y=v.group.rotation.y;}
    else{const age=r.connected?Math.min(.18,(nowMs-r.lastAt)/1000):0;
     const px=r.target.x+r.vel.x*age,py=r.target.y+r.vel.y*age,pz=r.target.z+r.vel.z*age;
     const dist=Math.hypot(px-r.char.group.position.x,py-r.char.group.position.y,pz-r.char.group.position.z);
@@ -965,7 +1012,7 @@ story(){const raw=(this.save as any).story;
     // screen-right is (cos,-sin) in xz. axis.x>0 is D (right), axis.z>0 is
     // S (back). At camYaw=0 (camera at +z): D -> +x, A -> -x, W -> -z.
     const s=Math.sin(this.camYaw),c=Math.cos(this.camYaw);
-    const dir=V3(c*axis.x+s*axis.z,0,-s*axis.x+c*axis.z).normalize();this.yaw=Math.atan2(dir.x,dir.z);
+    const dir=this.tmpDir.set(c*axis.x+s*axis.z,0,-s*axis.x+c*axis.z).normalize();this.yaw=Math.atan2(dir.x,dir.z);
     this.vel.x=THREE.MathUtils.lerp(this.vel.x,dir.x*speed,1-Math.exp(-dt*10));this.vel.z=THREE.MathUtils.lerp(this.vel.z,dir.z*speed,1-Math.exp(-dt*10));
     this.stepTimer-=dt;if(this.stepTimer<=0&&this.grounded){this.stepTimer=sprint?.27:.38;const amb=districtAt(this.pos.x,this.pos.z).ambient;this.audio.step(sprint,water?'water':this.inside?'indoor':amb==='sea'?'sand':amb==='rural'||amb==='mountain'?'grass':amb==='market'?'wood':'concrete',this.crouch?.45:1);}}
   else{this.vel.x*=Math.exp(-dt*9);this.vel.z*=Math.exp(-dt*9);}
@@ -996,8 +1043,8 @@ story(){const raw=(this.save as any).story;
    if(this.input.down('Space')){v.speed*=Math.exp(-dt*1.7);if(Math.abs(v.speed)>7)this.spawnParticles(v.group.position,0xdddddd,3);}
    const turn=v.steer*spec.steer*grip*THREE.MathUtils.clamp(v.speed/7,-1,1)*(spec.wheels===2?1:.72);
    v.group.rotation.y+=turn*dt*(Math.abs(v.speed)>22?.62:1);
-   const dir=V3(Math.sin(v.group.rotation.y),0,Math.cos(v.group.rotation.y));
-   const before=v.group.position.clone();v.group.position.addScaledVector(dir,v.speed*dt);
+   const dir=this.tmpDir.set(Math.sin(v.group.rotation.y),0,Math.cos(v.group.rotation.y));
+   const before=this.tmpBefore.copy(v.group.position);v.group.position.addScaledVector(dir,v.speed*dt);
    if(spec.kind==='boat'){if(!this.isWater(v.group.position.x,v.group.position.z)){v.group.position.copy(before);v.speed*=.35;this.toast('Thuyền cần ở dưới nước.');}}
    else if(this.collide(v.group.position,Math.max(spec.width,spec.length*.32))){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
    v.group.position.x=THREE.MathUtils.clamp(v.group.position.x,-1150,1150);v.group.position.z=THREE.MathUtils.clamp(v.group.position.z,-1150,1150);
@@ -1006,7 +1053,7 @@ story(){const raw=(this.save as any).story;
    if(Math.abs(v.speed)>10&&Math.abs(v.steer)>.65){this.skidTimer-=dt;if(this.skidTimer<=0){this.skidTimer=.07;const s=this.skidPool.acquire();if(s){s.visible=true;s.position.copy(v.group.position);s.position.y+=.06;s.rotation.z=-v.group.rotation.y;this.skidLife.set(s,performance.now()+4500);}}}
   }
   v.updateVisual(dt,this.input.down('KeyS','Space'),this.time>18||this.time<5||this.weather.includes('mưa'));
-  const seat=v.seatPosition(this.seat).applyAxisAngle(V3(0,1,0),v.group.rotation.y);this.pos.copy(v.group.position).add(seat);this.yaw=v.group.rotation.y;
+  const seat=v.seatPosition(this.seat).applyAxisAngle(UP,v.group.rotation.y);this.pos.copy(v.group.position).add(seat);this.yaw=v.group.rotation.y;
   // Two-wheelers use the motorcycle ride clip for BOTH seats (pillion
   // included); the car drive/passenger clips on a bike read as a stiff
   // invisible-car pose — the 'nhân vật cứng' complaint.
@@ -1063,30 +1110,39 @@ story(){const raw=(this.save as any).story;
   // FPS cap: skip this tick without moving the frame clock (FramePacer
   // holds an absolute deadline; updating `last` on skipped ticks would
   // starve rendering whenever refresh > cap).
-  if(!this.pacer.shouldRender(now,this.fpsCap))return;
+  // Menu backdrop: 30fps is plenty for the slow arc and halves GPU load
+  // (a lower user cap still wins). Gameplay uses the user's cap as-is.
+  const cap=this.inMenu?Math.min(this.fpsCap||30,30):this.fpsCap;
+  if(!this.pacer.shouldRender(now,cap))return;
   let frame=(now-this.last)/1000;this.last=now;
   if(!(frame>0))frame=1/60;
   const rawFrame=frame;frame=Math.min(frame,.1);
   this.profiler.frame(rawFrame);this.profiler.simMs=0;
-  // Auto quality is frozen during a benchmark so the measurement is of
-  // one fixed preset, and it is cap-aware (see QualityManager.update).
-  if(!this.benchmarkUntil&&this.quality.update(rawFrame,this.profiler.fps,!document.hidden,this.fpsCap,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles}))this.applyQuality(true);
+  // Auto quality runs on gameplay evidence only: frozen in the menu
+  // (30fps-capped backdrop must not downgrade the game) and during a
+  // benchmark (measurement of one fixed preset). Cap-aware, p95-aware.
+  // On a step: reset the profiler so stale slow frames from the old
+  // preset cannot overshoot into another downgrade, and persist the
+  // settled level so the next launch starts there instead of re-lagging.
+  if(this.playing&&!this.benchmarkUntil&&this.quality.update(rawFrame,this.profiler.fps,!document.hidden,this.fpsCap,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:this.profiler.p95})){
+   this.profiler.reset();this.save.settings.autoLevel=this.quality.level;
+   this.persist();this.applyQuality(true);}
   this.pumpHousingQueue();this.fixed.advance(frame,dt=>this.fixedUpdate(dt));
   this.updateCamera(frame);this.env.update(frame,this.pos,this.camera);{const fwd=this.tmpV1.set(0,0,-1).applyQuaternion(this.camera.quaternion);const up=this.tmpV2.set(0,1,0).applyQuaternion(this.camera.quaternion);this.audio.setListener(this.camera.position,fwd,up);}this.audio.update(frame);this.updateParticles(frame);
-  const lodNow=this.quality.settings.lod;
-  if(lodNow!==this.streamLod||now-this.streamAt>250||Math.hypot(this.pos.x-this.streamX,this.pos.z-this.streamZ)>3){
+  const lodNow=this.renderSettings().lod;
+  if(lodNow!==this.streamLod||Math.hypot(this.pos.x-this.streamX,this.pos.z-this.streamZ)>5){
    this.streamAt=now;this.streamX=this.pos.x;this.streamZ=this.pos.z;this.streamLod=lodNow;
    this.visibleChunks=this.city.updateStreaming(this.pos.x,this.pos.z,lodNow);
    this.streamer.update(this.pos.x,this.pos.z);}
   const visibleChunks=this.visibleChunks;
   // HDRI arrives async: adopt it the frame it lands (reflection presets),
   // instead of waiting for a quality/preset change to swap it in.
-  if(this.quality.settings.reflection&&this.env.hdriTex&&this.env.scene.environment!==this.env.hdriTex)
+  if(this.renderSettings().reflection&&this.env.hdriTex&&this.env.scene.environment!==this.env.hdriTex)
    this.env.scene.environment=this.env.hdriTex;
   const cpuMs=performance.now()-now; // sim+camera+env+streaming CPU this frame
   this.renderer.info.reset();
   const r0=performance.now();if(this.composer)this.composer.render();else this.renderer.render(this.env.scene,this.camera);
-  const renderMs=performance.now()-r0;
+  const renderMs=performance.now()-r0;this.framesRendered++;
   this.profiler.setTimings(cpuMs,renderMs);
   const info=this.renderer.info;
   this.profiler.setRenderStats(info.render.calls,info.render.triangles,
@@ -1136,13 +1192,13 @@ story(){const raw=(this.save as any).story;
      district:district.name,alert:!!(this.run?.source==='heist'&&(this.run.approach==='loud'||this.life().wanted>=3))},
     audio:this.audio.snapshot(),assets:this.assets.stats()};
   }
-  const sc=this.stateCache;
+  const sc=this.stateCache;const prof=this.profiler.snapshot();
   return {mode:this.mode,playing:this.playing,district:district.name,desc:district.desc,mission:this.mission,money:this.money,xp:this.xp,level:this.level,
    speed:v?Math.round(Math.abs(v.speed)*3.6):Math.round(Math.hypot(this.vel.x,this.vel.z)*3.6),gear:v?v.gear:0,vehicle:v?v.spec.name:null,vehicleId:this.currentVehicle,seat:this.currentVehicle?this.seat:null,pendingSwap:this.pendingSwap?{vehicleId:this.pendingSwap.vehicleId,seat:this.pendingSwap.seat}:null,
    interact:this.playing?this.nearestInteract()?.label:null,time:this.time,weather:this.weather,ping:this.net.ping,code:this.net.code,
-   players:this.snapshot?.players||[],locked:this.snapshot?.locked||false,roomName:this.snapshot?.roomName||'',profiler:this.profiler.snapshot(),netStatus:this.net.status,netError:this.netError,connected:this.net.connected,persistent:this.net.persistentRoom,restored:this.net.restoredRoom,roomVersion:this.snapshot?.version??null,hasRoomBackup:this.net.code?this.net.hasRoomBackup(this.net.code):false,reconnectAttempt:this.net.reconnectAttempt,jitter:this.net.jitter,isHost:!!this.snapshot?.players.find(p=>p.id===this.net.playerId)?.host,playerId:this.net.playerId,waypoint:this.waypoint?{x:Math.round(this.waypoint.x),z:Math.round(this.waypoint.z),label:this.waypointLabel}:null,coopMission:this.coopMission,campaignMission:this.campaignMission,voice:this.voice.stateInfo(),sim:{latency:this.net.artificialLatency,loss:this.net.packetLoss,dropped:this.net.droppedSim},reconCorrections:this.reconCorrections,remoteCount:this.remote.size,
+   players:this.snapshot?.players||[],locked:this.snapshot?.locked||false,roomName:this.snapshot?.roomName||'',profiler:prof,netStatus:this.net.status,netError:this.netError,connected:this.net.connected,persistent:this.net.persistentRoom,restored:this.net.restoredRoom,roomVersion:this.snapshot?.version??null,hasRoomBackup:this.net.code?this.net.hasRoomBackup(this.net.code):false,reconnectAttempt:this.net.reconnectAttempt,jitter:this.net.jitter,isHost:!!this.snapshot?.players.find(p=>p.id===this.net.playerId)?.host,playerId:this.net.playerId,waypoint:this.waypoint?{x:Math.round(this.waypoint.x),z:Math.round(this.waypoint.z),label:this.waypointLabel}:null,coopMission:this.coopMission,campaignMission:this.campaignMission,voice:this.voice.stateInfo(),sim:{latency:this.net.artificialLatency,loss:this.net.packetLoss,dropped:this.net.droppedSim},reconCorrections:this.reconCorrections,remoteCount:this.remote.size,
    quality:this.quality.mode,qualityLevel:this.quality.level,qualitySettings:{...this.quality.settings},customQuality:this.quality.customSettings,autoQuality:this.quality.state(),fpsCap:this.fpsCap,postReady:this.postReady,pools:{particles:this.particlePool.stats(),skids:this.skidPool.stats()},housing:sc.housing,life:sc.life,story:sc.story,run:this.runView(),partnerRun:this.partnerRun,records:this.records(),pos:{x:Math.round(this.pos.x),z:Math.round(this.pos.z)},chunks:(this as any)._visibleChunks||0,
-   npcCount:this.npcs.agents.length,traffic:this.npcs.traffic.length,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:this.profiler.snapshot().p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs})};}
+   npcCount:this.npcs.agents.length,traffic:this.npcs.traffic.length,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-light':'game',framesRendered:this.framesRendered};}
  private cooldownLeft(bestKey:string,cooldownSec:number){const last=this.records()[bestKey]?.lastAt||0;
   return Math.max(0,Math.ceil((last+cooldownSec*1000-Date.now())/1000));}
  startJob(jobId:string){const job=JOBS.find(j=>j.id===jobId);if(!job)return;
