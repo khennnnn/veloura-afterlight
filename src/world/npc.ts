@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { groundHeight } from './city';
+import { groundHeight, type Collider } from './city';
+import { resolveColliderPocket, insideAnyCollider } from '../game/life';
 import { Character } from '../entities/character';
 import type { Appearance } from '../../shared/protocol';
 export type NPCDef={id:string;name:string;job:string;district:string;home:[number,number];work:[number,number];leisure:[number,number];personality:string;color:string;lines:string[];important?:boolean};
 export const NPCS:NPCDef[]=[
  {id:'co-ba',name:'Cô Ba',job:'Chủ quán bánh mì',district:'Trung Tâm Ánh Dương',home:[-30,58],work:[-16,40],leisure:[0,30],personality:'ấm áp, hay trêu',color:'#d95d4e',lines:['Ăn sáng chưa con? Bánh mì cô Ba còn nóng nè.','Hai đứa mới tới thành phố hả? Cứ ghé cô, thiếu gì cô chỉ.'],important:true},
- {id:'anh-hung',name:'Anh Hùng',job:'Thợ sửa xe',district:'Phố Cũ Vĩnh An',home:[-205,62],work:[-196,28],leisure:[-185,48],personality:'thẳng tính, giỏi nghề',color:'#315d7d',lines:['Xe kêu ở đâu, nổ máy lên anh nghe thử.','Đừng tiếc tiền thay nhớt, tiếc là dắt bộ đó.'],important:true},
+ {id:'anh-hung',name:'Anh Hùng',job:'Thợ sửa xe',district:'Phố Cũ Vĩnh An',home:[-205,62],work:[-196,22],leisure:[-185,48],personality:'thẳng tính, giỏi nghề',color:'#315d7d',lines:['Xe kêu ở đâu, nổ máy lên anh nghe thử.','Đừng tiếc tiền thay nhớt, tiếc là dắt bộ đó.'],important:true},
  {id:'chi-lan',name:'Chị Lan',job:'Tiểu thương chợ',district:'Phố Cũ Vĩnh An',home:[-218,20],work:[-185,48],leisure:[-170,66],personality:'nhanh nhẹn',color:'#3f7d3a',lines:['Rau mới hái sáng nay, tươi lắm em.','Chợ đêm cuối tuần vui hơn nhiều.']},
  {id:'chu-tam',name:'Chú Tám',job:'Ngư dân',district:'Vịnh Lam',home:[176,58],work:[238,150],leisure:[218,168],personality:'trầm, kể chuyện biển',color:'#23706b',lines:['Chiều nay biển êm, cá vào gần bờ.','Đi thuyền nhớ xem mây phía đông.'],important:true},
  {id:'mai',name:'Mai',job:'Nhiếp ảnh gia',district:'Vịnh Lam',home:[160,52],work:[205,120],leisure:[238,176],personality:'mơ mộng',color:'#a44a7a',lines:['Hoàng hôn ở cầu tàu đẹp nhất lúc 17 giờ 40.','Hai bạn đứng gần nhau chút, mình chụp cho.']},
@@ -1041,15 +1042,15 @@ const NAMED_ARCHETYPE: Record<string, string> = {
 // Doorstep/work-spot anchors: raw home/work points of several defs sit inside
 // building footprints, so agents stand/commute to these open spots instead.
 const NAMED_ANCHORS: Record<string, AnchorSet> = {
-  'co-ba':    { home: [-30, 52.5], work: [-18.8, 44.5], leisure: [2.8, 34.8], shelter: [-24.5, 50] },
+  'co-ba':    { home: [-30, 52.5], work: [-21, 44.6], leisure: [2.8, 34.8], shelter: [-24.5, 50] },
   'anh-hung': { home: [-208.5, 50.8], work: [-196, 22], leisure: [-182, 58.5], shelter: [-196, 22] },
-  'chi-lan':  { home: [-218, 20.5], work: [-178, 58], leisure: [-170, 66], shelter: [-189, 55] },
+  'chi-lan':  { home: [-217, 21.8], work: [-178, 58], leisure: [-170, 66], shelter: [-189, 55] },
   'chu-tam':  { home: [176, 72], work: [238, 150], leisure: [218, 168], shelter: [196, 146] },
   'mai':      { home: [160, 72], work: [205, 120], leisure: [238, 176], shelter: [196, 146] },
   'khoa':     { home: [46, 54], work: [17.5, 29.5], leisure: [-16, 47], shelter: [-24.5, 50] }, // work was at bench/flower-planter edge
   'ba-sau':   { home: [-248, 154], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
-  'thao':     { home: [190, -50], work: [205, -52], leisure: [218, 72], shelter: [206, -47] }, // home was on the loading dock
-  'duc':      { home: [2, -196.5], work: [-8, -262], leisure: [28, -248], shelter: [2, -196.5] },
+  'thao':     { home: [190, -50], work: [205, -52], leisure: [218, 72], shelter: [214, -52] }, // home was on the loading dock
+  'duc':      { home: [1.2, -194.6], work: [-8, -262], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
   'linh':     { home: [57, 3], work: [0, 33], leisure: [92, 58], shelter: [-24.5, 50] },
   'ong-phat': { home: [-206, 26], work: [-206, 26], leisure: [-188, 58.5], shelter: [-206, 26] },
   'vy':       { home: [196, 72], work: [205, 132], leisure: [218, 168], shelter: [196, 146] },
@@ -1083,24 +1084,24 @@ function gChain(points: [number, number][], loop = false) {
   // Phố Cũ Vĩnh An: two clear streets between the three building rows.
   gChain([[-238, 20.5], [-220, 20.5], [-206, 20.5], [-196, 22], [-185, 20.5], [-170, 20.5], [-155, 20.5], [-145, 20.5], [-132, 20.5]]);
   gChain([[-238, 45.5], [-220, 45.5], [-206, 45.5], [-189, 45.5], [-170, 45.5], [-155, 45.5], [-145, 45.5], [-132, 45.5]]);
-  for (const x of [-206, -145]) gLink([x, 20.5], [x, 45.5]);
+  gLink([-145, 20.5], [-145, 45.5]); // x=-206 vertical cut through the z=33 building row; gate chain below is the crossing
   gLink([-185, 20.5], [-206, 26]); gLink([-206, 26], [-205, 34]); gLink([-205, 34], [-206, 45.5]); // old-house gate
   gChain([[-189, 45.5], [-189, 55], [-185, 58.5], [-170, 66], [-158, 70]]); // aisle south of stalls, not through them // market aisle + alley
-  gChain([[-214, 60], [-198, 69.5], [-185, 82], [-158, 70]]);
-  gLink([-206, 45.5], [-208.5, 50.8]); gLink([-208.5, 50.8], [-214, 60]);
+  gChain([[-212, 67], [-198, 69.5], [-185, 82], [-158, 70]]);
+  gLink([-206, 45.5], [-208.5, 50.8]); gChain([[-208.5, 50.8], [-208, 58], [-208, 64], [-212, 67]]); // via the x=-208 gap in the z=58 building row
   // Inter-district sidewalk to the centre, then the plaza ring.
-  gChain([[-132, 20.5], [-110, 18], [-88, 16], [-70, 15], [-55, 17], [-40, 20.5], [-27, 14], [-11.3, 24]]);
+  gChain([[-132, 20.5], [-110, 18], [-88, 16], [-72, 18], [-58, 24], [-44, 27], [-30, 30], [-11.3, 24]]);
   gChain([[0, 12.2], [8.3, 15.7], [11.3, 24], [8.3, 32.3], [0, 35.8], [-8.3, 32.3], [-11.3, 24], [-8.3, 15.7]], true);
   gLink([-8.3, 15.7], [0, 12.2]);
-  gChain([[11.3, 24], [24, 20.5], [40, 20.5], [48, 14], [54, 12], [56, 6], [63, 1], [78, 12], [92, 30], [105, 42], [136, 52], [160, 66], [190, 78], [205, 88]]);
-  gChain([[0, 35.8], [-8, 41.5], [-16, 47], [-24.5, 50], [-34, 52.5], [-44, 48], [-62, 44], [-78, 52.5]]);
-  gChain([[-34, 52.5], [-16, 52.5], [0, 52.5], [16, 52.5], [27, 52.5], [46, 54], [56, 44], [70, 48], [92, 58]]);
+  gChain([[11.3, 24], [24, 20.5], [40, 20.5], [48, 14], [54, 12], [56, 6], [63, 1], [78, 12], [92, 30], [105, 42], [136, 52], [148, 69], [172, 75], [196, 80], [205, 88]]);
+  gChain([[0, 35.8], [-8, 41.5], [-16, 47], [-24.5, 50], [-34, 52.5], [-34, 55], [-46, 55], [-44, 48], [-62, 44], [-78, 52.5]]);
+  gChain([[-34, 52.5], [-16, 52.5], [0, 52.5], [16, 52.5], [27, 52.5], [34, 55], [46, 55], [46, 54], [56, 44], [70, 48], [92, 58]]);
   gLink([8.3, 32.3], [26.5, 39.5]); gLink([26.5, 39.5], [27, 47]); gLink([27, 47], [27, 52.5]); gLink([17.5, 29.5], [11.3, 24]); gLink([0, 33], [0, 35.8]);
   gLink([-30, 52.5], [-34, 52.5]); gLink([46, 54], [46, 54]);
   // Centre north: pass road west, port road east, north street between.
   gChain([[0, 12.2], [-8, -2], [-14, -24], [-18, -48], [-18, -72], [-18, -95]]);
   gChain([[0, 12.2], [8, -6], [6, -22], [6, -44], [18, -48], [18, -72]]);
-  gChain([[-58, -52], [-34, -58], [-18, -48]]);
+  gChain([[-58, -52], [-56, -62], [-34, -64], [-20, -60], [-20, -48], [-18, -48]]); // north street south of the ring towers
   gChain([[18, -48], [40, -52], [62, -58]]);
   gLink([57, 3], [63, 1]);
   // Port: approach road, pedestrian walkway, container-yard lanes.
@@ -1111,7 +1112,7 @@ function gChain(points: [number, number][], loop = false) {
   gLink([214, -50], [225, -56.5]); gLink([238, -50], [250, -56.5]); gLink([262, -50], [270, -56.5]);
   gLink([205, -56.5], [205, -69.5]); gLink([225, -56.5], [225, -69.5]);
   // Vịnh Lam: streets around the hotel row, boardwalk, pier, beach.
-  gChain([[136, 38], [160, 38], [185, 38], [210, 38], [235, 38], [260, 38], [272, 48], [272, 72]]);
+  gChain([[136, 30], [160, 28], [185, 28], [210, 28], [235, 28], [260, 28], [276, 28], [276, 44], [272, 72]]); // north of the beach hotel row (z36/46), around the x=265 hotel
   gChain([[136, 72], [160, 72], [176, 72], [190, 72], [205, 72], [218, 72], [245, 72], [272, 72]]);
   gLink([136, 38], [136, 72]); gLink([205, 72], [205, 88]);
   gChain([[205, 88], [205, 108], [200, 128], [218, 128], [224, 150], [218, 168], [205, 184], [188, 198]]);
@@ -1125,11 +1126,11 @@ function gChain(points: [number, number][], loop = false) {
   gLink([-214, 122], [-228, 128]); gLink([-208, 128], [-205, 104]); gLink([-238, 128], [-248, 128]);
   gChain([[-225, 140], [-238, 146], [-248, 154]]);
   gLink([-225, 194], [-210, 205]); gLink([-210, 205], [-190, 205]);
-  gLink([-257, 128], [-248, 128]); gLink([-194, 128], [-190, 128]);
+  gLink([-249, 127], [-248, 128]); gLink([-186, 124.5], [-190, 128]);
   // Đèo Hải Vân: pass road, rest station, viewpoint, camp.
   gChain([[-18, -95], [-26, -135], [-35, -178], [-45, -210], [-58, -238], [-38, -262], [-8, -282]]);
-  gChain([[-35, -178], [-12, -190], [2, -196.5]]);
-  gChain([[-38, -262], [-8, -262], [8, -254], [20, -248], [28, -248]]);
+  gChain([[-35, -178], [-12, -190], [1.2, -194.6]]);
+  gChain([[-38, -262], [-8, -262], [8, -254], [20, -248], [25.6, -244.8]]);
   gLink([-8, -262], [-8, -282]);
 }
 function nearestGraphNode(x: number, z: number): number {
@@ -1187,12 +1188,12 @@ const AMBIENT_SPOTS: { district: string; archetypes: string[]; jobs: string[]; h
     leisure: [[218, 168], [198, 179], [260, 128], [175, 128]], shelter: [196, 146] }, // was in a tide pool
   { district: 'Cảng Đông Thành', archetypes: ['port', 'port', 'office', 'delivery'], jobs: ['Công nhân cảng', 'Kiểm hàng', 'Điều phối viên', 'Tài xế container'],
     home: [[192, -53.5], [214, -50], [238, -50], [262, -50]], work: [[205, -52], [225, -56.5], [205, -69.5], [252, -69.5]], // home off dock, work off forklift
-    leisure: [[218, 72], [205, 88], [250, -56.5], [185, -56.5]], shelter: [206, -47] },
+    leisure: [[218, 72], [205, 88], [250, -56.5], [185, -56.5]], shelter: [214, -52] },
   { district: 'Đèo Hải Vân', archetypes: ['guide', 'vendor', 'guide', 'retiree'], jobs: ['Hướng dẫn viên đèo', 'Chủ trạm dừng', 'Kiểm lâm', 'Người giữ trạm'],
-    home: [[2, -196.5], [-12, -190], [-28, -184], [20, -248]], work: [[-8, -262], [-42, -186], [-46, -240], [28, -248]],
-    leisure: [[28, -248], [-8, -262], [2, -196.5], [-40, -212]], shelter: [2, -196.5] }, // off the pass road/tunnel mouth
+    home: [[1.2, -194.6], [-12, -190], [-24, -180], [20, -248]], work: [[-8, -262], [-42, -186], [-46, -240], [25.6, -244.8]],
+    leisure: [[25.6, -244.8], [-8, -262], [1.2, -194.6], [-36, -209]], shelter: [1.2, -194.6] }, // off the pass road/tunnel mouth
   { district: 'Ngoại Ô An Bình', archetypes: ['farmer', 'vendor', 'farmer', 'retiree'], jobs: ['Nông dân', 'Tiểu thương chợ quê', 'Người làm vườn', 'Hưu trí'],
-    home: [[-248, 154], [-257, 128], [-194, 128], [-225, 160]], work: [[-238, 146], [-228, 128], [-248, 128], [-210, 205]],
+    home: [[-248, 154], [-249, 127], [-186, 124.5], [-225, 160]], work: [[-238, 146], [-228, 128], [-246, 126], [-210, 205]],
     leisure: [[-205, 214], [-225, 194], [-208, 128], [-190, 205]], shelter: [-238, 128] },
 ];
 const AMBIENT_NAMES = ['Chị Hạnh', 'Anh Tuấn', 'Cô Mai', 'Chú Bình', 'Chị Thu', 'Anh Nam', 'Bà Tư', 'Chú Lộc',
@@ -1233,7 +1234,7 @@ const CROWD_SPOTS: { district: string; archetype: string; job: string; home: [nu
   { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Sinh viên', home: [-44, 48], work: [10.8, 27], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Nhân viên văn phòng', home: [46, 54], work: [-9.6, 34.5], leisure: [0, 52.5], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'vendor', job: 'Chủ sạp báo', home: [57, 3], work: [26.5, 39.5], leisure: [-15.6, 34.2], shelter: [-24.5, 50] },
-  { district: 'Trung Tâm Ánh Dương', archetype: 'retiree', job: 'Hưu trí', home: [-40, 20.5], work: [1.8, 38.5], leisure: [10.8, 27], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'retiree', job: 'Hưu trí', home: [-40, 20.5], work: [1.8, 38.5], leisure: [0, 44], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'delivery', job: 'Người giao hàng', home: [46, 54], work: [40, 20.5], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Học sinh', home: [-44, 48], work: [-13.5, 48.5], leisure: [-9.6, 34.5], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Kế toán', home: [57, 3], work: [18.6, 28.4], leisure: [0, 52.5], shelter: [-24.5, 50] },
@@ -1257,30 +1258,30 @@ const CROWD_SPOTS: { district: string; archetype: string; job: string; home: [nu
   { district: 'Vịnh Lam', archetype: 'athlete', job: 'Huấn luyện viên bơi', home: [242.5, 74], work: [260, 128], leisure: [225, 127.2], shelter: [196, 146] },
   { district: 'Vịnh Lam', archetype: 'vendor', job: 'Bán đồ biển', home: [272, 72], work: [175, 128], leisure: [198, 179], shelter: [196, 146] },
   // Cảng: walkway, yard edge, gate
-  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Công nhân cảng', home: [192, -53.5], work: [225, -56.5], leisure: [218, 72], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Kiểm hàng', home: [214, -50], work: [205, -52], leisure: [205, 88], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'delivery', job: 'Tài xế container', home: [238, -50], work: [252, -69.5], leisure: [250, -56.5], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'office', job: 'Điều phối viên', home: [262, -50], work: [205, -69.5], leisure: [185, -56.5], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Bốc xếp', home: [192, -53.5], work: [185, -56.5], leisure: [218, 72], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Thợ máy cảng', home: [214, -50], work: [250, -56.5], leisure: [205, 88], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'delivery', job: 'Giao nhận cảng', home: [238, -50], work: [225, -56.5], leisure: [250, -56.5], shelter: [206, -47] },
-  { district: 'Cảng Đông Thành', archetype: 'office', job: 'Nhân viên cảng', home: [262, -50], work: [205, -52], leisure: [185, -56.5], shelter: [206, -47] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Công nhân cảng', home: [192, -53.5], work: [225, -56.5], leisure: [218, 72], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Kiểm hàng', home: [214, -50], work: [205, -52], leisure: [205, 88], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'delivery', job: 'Tài xế container', home: [238, -50], work: [252, -69.5], leisure: [250, -56.5], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'office', job: 'Điều phối viên', home: [262, -50], work: [205, -69.5], leisure: [185, -56.5], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Bốc xếp', home: [192, -53.5], work: [185, -56.5], leisure: [218, 72], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'port', job: 'Thợ máy cảng', home: [214, -50], work: [250, -56.5], leisure: [205, 88], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'delivery', job: 'Giao nhận cảng', home: [238, -50], work: [225, -56.5], leisure: [250, -56.5], shelter: [214, -52] },
+  { district: 'Cảng Đông Thành', archetype: 'office', job: 'Nhân viên cảng', home: [262, -50], work: [205, -52], leisure: [185, -56.5], shelter: [214, -52] },
   // Đèo: rest station, viewpoint
-  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên đèo', home: [2, -196.5], work: [-8, -262], leisure: [28, -248], shelter: [2, -196.5] },
-  { district: 'Đèo Hải Vân', archetype: 'vendor', job: 'Chủ trạm dừng', home: [-12, -190], work: [2, -196.5], leisure: [-40, -212], shelter: [2, -196.5] },
-  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Kiểm lâm', home: [-28, -184], work: [-42, -186], leisure: [28, -248], shelter: [2, -196.5] },
-  { district: 'Đèo Hải Vân', archetype: 'retiree', job: 'Người giữ trạm', home: [20, -248], work: [28, -248], leisure: [-8, -262], shelter: [2, -196.5] },
-  { district: 'Đèo Hải Vân', archetype: 'athlete', job: 'Người leo đèo', home: [-12, -190], work: [-40, -212], leisure: [2, -196.5], shelter: [2, -196.5] },
-  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên', home: [2, -196.5], work: [-46, -240], leisure: [28, -248], shelter: [2, -196.5] },
+  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên đèo', home: [1.2, -194.6], work: [-8, -262], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'vendor', job: 'Chủ trạm dừng', home: [-12, -190], work: [1.2, -194.6], leisure: [-36, -209], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Kiểm lâm', home: [-24, -180], work: [-42, -186], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'retiree', job: 'Người giữ trạm', home: [20, -248], work: [25.6, -244.8], leisure: [-8, -262], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'athlete', job: 'Người leo đèo', home: [-12, -190], work: [-36, -209], leisure: [1.2, -194.6], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên', home: [1.2, -194.6], work: [-46, -240], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
   // Ngoại Ô: village market, fields, pond
   { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Nông dân', home: [-248, 154], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
-  { district: 'Ngoại Ô An Bình', archetype: 'vendor', job: 'Tiểu thương chợ quê', home: [-257, 128], work: [-228, 128], leisure: [-208, 128], shelter: [-238, 128] },
-  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Người làm vườn', home: [-194, 128], work: [-248, 128], leisure: [-225, 194], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'vendor', job: 'Tiểu thương chợ quê', home: [-249, 127], work: [-228, 128], leisure: [-208, 128], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Người làm vườn', home: [-186, 124.5], work: [-246, 126], leisure: [-225, 194], shelter: [-238, 128] },
   { district: 'Ngoại Ô An Bình', archetype: 'retiree', job: 'Hưu trí', home: [-225, 160], work: [-210, 205], leisure: [-190, 205], shelter: [-238, 128] },
   { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Nông dân', home: [-248, 154], work: [-210, 205], leisure: [-225, 194], shelter: [-238, 128] },
-  { district: 'Ngoại Ô An Bình', archetype: 'vendor', job: 'Bán rau chợ quê', home: [-257, 128], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
-  { district: 'Ngoại Ô An Bình', archetype: 'student', job: 'Học sinh', home: [-194, 128], work: [-228, 128], leisure: [-208, 128], shelter: [-238, 128] },
-  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Người chăn nuôi', home: [-225, 160], work: [-248, 128], leisure: [-190, 205], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'vendor', job: 'Bán rau chợ quê', home: [-249, 127], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'student', job: 'Học sinh', home: [-186, 124.5], work: [-228, 128], leisure: [-208, 128], shelter: [-238, 128] },
+  { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Người chăn nuôi', home: [-225, 160], work: [-246, 126], leisure: [-190, 205], shelter: [-238, 128] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'vendor', job: 'Bán hoa quảng trường', home: [46, 54], work: [0, 52.5], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Bán bánh chợ', home: [-170, 20.5], work: [-182, 58.5], leisure: [-185, 58.5], shelter: [-189, 55] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Khách cafe', home: [-44, 48], work: [9.6, 34.5], leisure: [-14.6, 45.6], shelter: [-24.5, 50] },
@@ -1335,23 +1336,23 @@ function crowdDefs(): { def: NPCDef; anchors: AnchorSet; archetype: string; tier
 type Corridor = { id: string; center: [number, number][]; limit: number; kinds: TrafficKind[]; count: number };
 const CORRIDORS: Corridor[] = [
   { id: 'main', limit: 11, count: 12, kinds: ['motorbike', 'scooter', 'sedan', 'motorbike', 'hatchback', 'scooter', 'suv', 'delivery'],
-    center: [[-185, 27], [-132, 24], [-95, 22], [-40, 10], [0, 8], [40, 11], [50, 9], [56, 6], [70, 6], [82, 14], [105, 36], [136, 52], [160, 72], [205, 82]] },
+    center: [[-185, 21], [-132, 20], [-102, 22], [-92, 36], [-84, 50], [-62, 56.5], [-30, 57], [0, 57], [34, 58], [58, 55], [74, 52], [90, 43], [108, 38], [132, 50], [150, 70], [180, 77], [205, 82]] },
   { id: 'oldtown', limit: 7, count: 6, kinds: ['motorbike', 'scooter', 'motorbike', 'delivery'],
-    center: [[-238, 24.5], [-206, 24.5], [-185, 27], [-155, 24.5], [-132, 24]] },
+    center: [[-238, 21], [-206, 21], [-185, 21], [-155, 21], [-132, 20]] },
   { id: 'port', limit: 10, count: 8, kinds: ['delivery', 'sedan', 'motorbike', 'delivery', 'scooter'],
-    center: [[18, 10], [8, -22], [18, -48], [18, -72], [55, -84], [92, -92], [130, -84], [152, -62], [190, -56.5], [240, -56.5], [270, -56.5]] },
+    center: [[108, 38], [92, 30], [84, 12], [84, -16], [80, -44], [56, -58], [32, -60], [24, -64], [42, -78], [80, -84], [125, -83.2], [180, -83.2], [235, -83.2], [268, -82], [272, -55]] },
   { id: 'coast', limit: 9, count: 9, kinds: ['scooter', 'motorbike', 'hatchback', 'sedan', 'motorbike', 'suv'],
-    center: [[270, -56.5], [288, -44], [288, 20], [272, 48], [272, 72], [245, 72], [218, 72], [205, 82], [214, 100], [222, 112]] }, // turnaround at promenade parking, never on sand
+    center: [[272, -55], [288, -54], [289, -30], [289, 20], [277, 46], [276, 68], [248, 76], [214, 78], [205, 82], [214, 100], [222, 112]] }, // turnaround at promenade parking, never on sand
   { id: 'rural', limit: 7, count: 3, kinds: ['motorbike', 'delivery'],
-    center: [[-185, 35], [-195, 70], [-205, 104], [-218, 140], [-225, 176], [-225, 194]] },
+    center: [[-185, 35], [-189, 40], [-189.5, 52], [-194, 66], [-198, 80], [-206, 104], [-213, 140], [-215, 147], [-218, 160], [-222, 172], [-225, 194]] },
   { id: 'pass', limit: 8, count: 3, kinds: ['suv', 'motorbike'],
-    center: [[-18, 10], [-10, -30], [-18, -72], [-18, -95], [-35, -178], [-58, -238], [-8, -282]] },
+    center: [[-24, 12], [-29, -14], [-29, -34], [-24, -58], [-18, -80], [-18, -95], [-35, -178], [-58, -238], [-40, -256], [-8, -282]] },
   { id: 'north', limit: 8, count: 2, kinds: ['scooter'],
-    center: [[-58, -52], [-34, -58], [-18, -48], [18, -48], [40, -52], [62, -58]] },
+    center: [[-62, -48], [-56, -64], [-32, -66], [-8, -69], [10, -74], [28, -66], [48, -63], [62, -58]] },
 ];
 type RouteDef = { id: string; limit: number; center: [number, number][]; lane: THREE.Vector3[]; cum: number[]; length: number };
 function buildRoute(c: Corridor): RouteDef {
-  const laneOffset = 2.3;
+  const laneOffset = 1.95; // was 2.3: lanes clipped building corners in the 6.5m gaps between ring towers
   const offsetSide = (pts: [number, number][], side: number): [number, number][] => pts.map((p, i) => {
     const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(pts.length - 1, i + 1)];
     let dx = next[0] - prev[0], dz = next[1] - prev[1];
@@ -1555,6 +1556,10 @@ function pushOutOfFurniture(x: number, z: number): [number, number] {
   return [x, z];
 }
 
+// Read-only nav data for tests/collision-audit.test.ts (graph edges and
+// traffic lanes must stay out of city colliders).
+export const NPC_NAV_AUDIT = { graph: GRAPH, routes: ROUTES, keepouts: KEEPOUTS, seats: SEATS, anchors: NAMED_ANCHORS };
+
 export class NPCSystem {
   group = new THREE.Group();
   agents: NPCAgent[] = [];
@@ -1581,6 +1586,37 @@ export class NPCSystem {
   private heroCap = 0;
   private heroTimer = 0;
   private seatOwner: (string | null)[] = SEATS.map(() => null);
+  // Real city colliders (set by Game after buildCitySteps). Without them
+  // agents only respect the 3-hotspot KEEPOUTS circles and walk through
+  // buildings/trees/props everywhere else (graph edges, direct <7m
+  // walks, flee/separation/social pushes). Grid cell 24m, colliders
+  // inserted into every cell their AABB touches.
+  private colliderGrid = new Map<number, Collider[]>();
+  setColliders(colliders: Collider[]) {
+    this.colliderGrid.clear();
+    for (const c of colliders) {
+      if (c.y1 <= 0.32) continue; // step-over height (podium/dock lips)
+      const x0 = Math.floor((c.x - c.hw) / 24), x1 = Math.floor((c.x + c.hw) / 24);
+      const z0 = Math.floor((c.z - c.hd) / 24), z1 = Math.floor((c.z + c.hd) / 24);
+      for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+        const key = (gx + 64) * 256 + (gz + 64);
+        let cell = this.colliderGrid.get(key);
+        if (!cell) { cell = []; this.colliderGrid.set(key, cell); }
+        cell.push(c);
+      }
+    }
+  }
+  private resolveAgentColliders(pos: THREE.Vector3) {
+    if (!this.colliderGrid.size) return;
+    const key = (Math.floor(pos.x / 24) + 64) * 256 + (Math.floor(pos.z / 24) + 64);
+    const cell = this.colliderGrid.get(key);
+    if (!cell) return;
+    // y = ground height: colliders whose top is below the feet (deck
+    // lips, low planters on the pass slope) do not block.
+    const y = groundHeight(pos.x, pos.z);
+    if (insideAnyCollider(pos.x, pos.z, 0.34, cell, y))
+      resolveColliderPocket(pos, 0.34, cell, y);
+  }
   // Reused per-update working lists (no per-frame filter/map allocation):
   // active traffic for dodge/crossing scans, agents near the player for
   // separation/social, and a 26m grid of agents for traffic obstacle scans.
@@ -2099,6 +2135,7 @@ export class NPCSystem {
     if (a.seatIdx < 0 || anim !== 'sit') {
       const [px2, pz2] = pushOutOfFurniture(pos.x, pos.z);
       pos.x = px2; pos.z = pz2;
+      this.resolveAgentColliders(pos);
     }
     pos.y = groundHeight(pos.x, pos.z);
     a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw, dt * (fleeing ? 9 : 4.5));
