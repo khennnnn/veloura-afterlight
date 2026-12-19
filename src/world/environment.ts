@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../core/assetVersion';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 export type LightPreset='dawn'|'noon'|'sunset'|'night'|'rain'|'rainNight';
 
@@ -77,7 +78,7 @@ export class Environment {
    const envTex=new THREE.CanvasTexture(cv);
    envTex.mapping=THREE.EquirectangularReflectionMapping;envTex.colorSpace=THREE.SRGBColorSpace;
    this.scene.environment=envTex;(this.scene as any).environmentIntensity=.42;
-   new RGBELoader().load(`${import.meta.env.BASE_URL}assets/city/sky_sunset_1k.hdr`,
+   new RGBELoader().load(assetUrl(`${import.meta.env.BASE_URL}assets/city/sky_sunset_1k.hdr`),
      tex=>{tex.mapping=THREE.EquirectangularReflectionMapping;this.hdriTex=tex;},
      undefined,()=>{/* canvas IBL fallback stays */});}
 
@@ -345,7 +346,7 @@ export class Environment {
   if(!freezeShadow)this.shadowAge+=dt;
   const cell=fx+','+fz+','+this.preset;
   const mapPx=this.sun.shadow.mapSize.x;
-  const interval=mapPx>=2048?.45:mapPx>=1024?.5:.45; // shadow frame is the p99 spike: refresh rarer, contact shadows carry between
+  const interval=mapPx>=2048?.45:mapPx>=1024?.55:.85; // Low shadow frame is the p99 spike; contact shadows carry between // shadow frame is the p99 spike: refresh rarer, contact shadows carry between
   const jumpDist=Math.hypot(fx-this.shadowFocusX,fz-this.shadowFocusZ);
   const jumped=jumpDist>14;
   // freezeShadow (menu backdrop): the scene is static, so after the first

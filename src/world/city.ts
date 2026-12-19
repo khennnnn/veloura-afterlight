@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { assetUrl } from '../core/assetVersion';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { seededRandom } from '../core/systems';
 
@@ -26,7 +27,7 @@ function canvasTexture(w:number,h:number,draw:(c:CanvasRenderingContext2D,w:numb
  if(typeof document==='undefined')return new THREE.Texture(); // headless audit/tests
  const cv=document.createElement('canvas');cv.width=w;cv.height=h;const c=cv.getContext('2d')!;draw(c,w,h);
  const t=new THREE.CanvasTexture(cv);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(repeat,repeat);
- t.anisotropy=8; // grazing-angle ground/foliage stays readable (three clamps to GPU max)
+ t.anisotropy=4; // grazing-angle ground/foliage stays readable (three clamps to GPU max)
  t.colorSpace=THREE.SRGBColorSpace;return t; }
 // Facade variants: window rhythm / shutters / tile band / staining differ per seed so
 // neighbouring boxes stop reading as one repeated texture. Materials are cached by
@@ -86,8 +87,8 @@ export const GROUND_TILE:Record<string,number>={road:5.6,pavement:3.2,grass:3.1,
 const cc0Cache=new Map<string,THREE.Texture>();
 export function cc0Texture(file:string,srgb=false,rx=1,ry=1){
  const k=file+'|'+rx+'|'+ry;let t=cc0Cache.get(k);
- if(!t){t=typeof document==='undefined'?new THREE.Texture():new THREE.TextureLoader().load(`${(import.meta as {env?:{BASE_URL?:string}}).env?.BASE_URL ?? '/'}assets/city/${file}`);
-  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=8;
+ if(!t){t=typeof document==='undefined'?new THREE.Texture():new THREE.TextureLoader().load(assetUrl(`${(import.meta as {env?:{BASE_URL?:string}}).env?.BASE_URL ?? '/'}assets/city/${file}`));
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=4;
   if(srgb)t.colorSpace=THREE.SRGBColorSpace;cc0Cache.set(k,t);}
  return t;}
 // kind -> [asset prefix, repeatX, repeatY, normalScale, tintRGB, roughness, envI]
@@ -354,7 +355,7 @@ function derivedMaps(tex:THREE.Texture,strength=1.6){
   nImg.data[i+2]=inv*255;nImg.data[i+3]=255;}
  nCtx.putImageData(nImg,0,0);
  const normal=new THREE.CanvasTexture(nCv);
- normal.wrapS=normal.wrapT=THREE.RepeatWrapping;normal.anisotropy=8;
+ normal.wrapS=normal.wrapT=THREE.RepeatWrapping;normal.anisotropy=4;
  return {normal}; }
 // Ridge slope detail: light neutral mottle + downhill streaks multiplied by
 // vertex colour (forest/scrub/rock hue lives in the vertices). Without a map
@@ -665,19 +666,19 @@ export class CityBuilder {
  private sharedMats=new Map<string,THREE.Material>();
  private sharedMat(o:{rough:number,metal:number,emissive?:number,flat?:boolean,side?:THREE.Side,
    transparent?:boolean,opacity?:number,map?:THREE.Texture|null,alphaTest?:number,depthWrite?:boolean,
-   normalMap?:THREE.Texture|null,roughnessMap?:THREE.Texture|null,normalScale?:number}){
+   normalMap?:THREE.Texture|null,roughnessMap?:THREE.Texture|null,normalScale?:number,envI?:number}){
    const qr=o.rough<.25?.16:o.rough<.5?.42:o.rough<.76?.68:.9;
    const qm=o.metal<.14?0:o.metal<.34?.25:.5;
    const em=o.emissive? (o.emissive<.2?.12:o.emissive<.45?.38:o.emissive<.65?.58:.82):0;
    const op=o.transparent?((o.opacity??1)<.55?.42:.9):1;
-   const key=[qr,qm,em,o.flat?1:0,o.side??0,o.transparent?1:0,op,o.map?o.map.uuid:'-',o.alphaTest??0,o.depthWrite===false?0:1,o.normalMap?o.normalMap.uuid:'-',o.roughnessMap?o.roughnessMap.uuid:'-'].join('|');
+   const key=[qr,qm,em,o.flat?1:0,o.side??0,o.transparent?1:0,op,o.map?o.map.uuid:'-',o.alphaTest??0,o.depthWrite===false?0:1,o.normalMap?o.normalMap.uuid:'-',o.roughnessMap?o.roughnessMap.uuid:'-',o.envI??.55].join('|');
    let m=this.sharedMats.get(key);
    if(!m){const sm=new THREE.MeshStandardMaterial({vertexColors:true,roughness:qr,metalness:qm,
      flatShading:!!o.flat,side:o.side??THREE.FrontSide,transparent:!!o.transparent,opacity:op,
      ...(o.map?{map:o.map}:{}),alphaTest:o.alphaTest??0,depthWrite:o.depthWrite!==false,
      ...(o.normalMap?{normalMap:o.normalMap,normalScale:new THREE.Vector2(o.normalScale??.6,o.normalScale??.6)}:{}),
      ...(o.roughnessMap?{roughnessMap:o.roughnessMap}:{}),
-     emissive:em?0xffffff:0x000000,emissiveIntensity:em});
+     emissive:em?0xffffff:0x000000,emissiveIntensity:em,envMapIntensity:o.envI??.55}); // default .55: full IBL washed facades orange-flat at sunset
      patchVcSRGB(sm,!!em); // emissive tinted by vertex colour, like old per-colour mats
      m=sm;this.sharedMats.set(key,m);}
    return m;}
@@ -922,13 +923,13 @@ export class CityBuilder {
  private sprayMats=new Map<string,THREE.Material>(); private sprayMatSet=new Set<THREE.Material>();
  sprayMat(kind:'leaf'|'pine'){let m=this.sprayMats.get(kind);
    if(!m){const tex=sprayTexture(kind);
-     m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.2,
+     m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.24,
        vertexColors:true,side:THREE.DoubleSide,roughness:.94,metalness:0,
        envMapIntensity:.55,emissive:0xffffff,emissiveIntensity:.055}),true); // translucency: shade-side crowns were near-black plates
      (m as THREE.MeshStandardMaterial).color.setRGB(1.06,1.12,1.0);
      this.sprayMats.set(kind,m);this.sprayMatSet.add(m);
      this.depthMats.set(m,new THREE.MeshDepthMaterial({
-       depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.22}));}
+       depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.26}));}
    return m;}
  leafCluster(x:number,y:number,z:number,r:number,_mat?:THREE.Material,sx=1,sy=.72,sz=1,kind:'leaf'|'pine'='leaf'){
    this.stats.leafClusters++;
@@ -1020,13 +1021,17 @@ export class CityBuilder {
      const uo=i*8,ua=flip>0?0:1,ub=1-ua;
      uv[uo]=ua;uv[uo+1]=0;uv[uo+2]=ub;uv[uo+3]=0;
      uv[uo+4]=ub;uv[uo+5]=1;uv[uo+6]=ua;uv[uo+7]=1;
-     const inx=Math.round(nx*127),iny=Math.round(ny*127),inz=Math.round(nz*127);
-     for(let v=0;v<4;v++){nor[o+v*3]=inx;nor[o+v*3+1]=iny;nor[o+v*3+2]=inz;}
+     // Per-corner normals following the twist: uniform normals made every
+     // card shade as one flat plate however twisted the geometry was.
+     for(let v=0;v<4;v++){const sgn=v===0||v===2?1:-1,tip=v>=2?1:-.5;
+       let vx=nx+tx*sgn*.38+lx*tip*.22,vy=ny+ty*sgn*.38+ly*tip*.22,vz=nz+tz*sgn*.38+lz*tip*.22;
+       const vl=Math.hypot(vx,vy,vz)||1;
+       nor[o+v*3]=Math.round(vx/vl*127);nor[o+v*3+1]=Math.round(vy/vl*127);nor[o+v*3+2]=Math.round(vz/vl*127);}
      const sunT=Math.min(1,Math.max(0,.46+py/(r*Math.max(sy,.35))*.24+en*.16+layerTone+(this.rnd()-.5)*.26));
-     const hueJ=(this.rnd()-.5)*.15; // per-card warm/cool drift
+     const hueJ=(this.rnd()-.5)*.22; // per-card warm/cool drift
      const valJ=.88+this.rnd()*.24; // per-card value: no two sprays alike
      let cr:number,cg:number,cb:number;
-     if(this.rnd()>.974){cr=dry[0];cg=dry[1];cb=dry[2];}
+     if(this.rnd()>.95){cr=dry[0];cg=dry[1];cb=dry[2];}
      else if(sunT<.5){const t=sunT*2;cr=dark[0]+(mid[0]-dark[0])*t;cg=dark[1]+(mid[1]-dark[1])*t;cb=dark[2]+(mid[2]-dark[2])*t;}
      else{const t=(sunT-.5)*2;cr=mid[0]+(lite[0]-mid[0])*t;cg=mid[1]+(lite[1]-mid[1])*t;cb=mid[2]+(lite[2]-mid[2])*t;
        if(en>.82&&py>0){const w2=(en-.82)*1.6;cr+=(warm[0]-cr)*w2;cg+=(warm[1]-cg)*w2;cb+=(warm[2]-cb)*w2;}}
@@ -1375,7 +1380,7 @@ export class CityBuilder {
    let page=this.signPages[this.signPages.length-1];
    if(!page||page.count>=64){
      const cv=document.createElement('canvas');cv.width=cv.height=1408;
-     const tex=new THREE.CanvasTexture(cv);tex.anisotropy=8;tex.colorSpace=THREE.SRGBColorSpace;
+     const tex=new THREE.CanvasTexture(cv);tex.anisotropy=4;tex.colorSpace=THREE.SRGBColorSpace;
      const mat=new THREE.MeshStandardMaterial({map:tex,roughness:.58,
        emissive:0xffffff,emissiveMap:tex,emissiveIntensity:.1});
      page={ctx:cv.getContext('2d')!,tex,mat,count:0};this.signPages.push(page);
@@ -1448,7 +1453,7 @@ export class CityBuilder {
      col.convertSRGBToLinear();
      if(variant===0||variant===2){const pre=variant===2?'brick':'plaster';
        this.facadeMats.set(k,this.vcProxy(col,this.sharedMat({rough:.94,metal:.01,
-         map:cc0Texture(pre+'_diffuse.webp',true),
+         envI:.36,map:cc0Texture(pre+'_diffuse.webp',true),
          normalMap:cc0Texture(pre+'_normal.webp'),normalScale:variant===2?.8:.5,
          roughnessMap:cc0Texture(pre+'_roughness.webp')})));}
      else{if(!this.facadeTexs[variant]){this.facadeTexs[variant]=facadeTexture('#c9c5ba','#7d7264',100+variant);
@@ -1456,9 +1461,9 @@ export class CityBuilder {
          // sun instead of reading as printed wallpaper on a flat slab
          this.facadeNormalTexs[variant]=derivedMaps(this.facadeTexs[variant],1.35).normal;}
        this.facadeMats.set(k,this.vcProxy(col,
-         this.sharedMat({rough:.9,metal:.02,map:this.facadeTexs[variant],
-           normalMap:this.facadeNormalTexs[variant],normalScale:.38})));}}
-   const tc=new THREE.Color(palettes[pi][1]);tc.lerp(new THREE.Color('#6a6055'),.16);
+         this.sharedMat({rough:.9,metal:.02,envI:.36,map:this.facadeTexs[variant],
+           normalMap:this.facadeNormalTexs[variant],normalScale:.6})));}}
+   const tc=new THREE.Color(palettes[pi][1]);tc.lerp(new THREE.Color('#565e63'),.3);
    const ts=tc.clone();ts.lerp(new THREE.Color('#7a7264'),.5);
    return {mat:this.facadeMats.get(k)!,trim:'#'+tc.getHexString(),trimSoft:'#'+ts.getHexString(),variant};}
  private glassMats:THREE.Material[]|null=null; private shopGlassMat:THREE.Material|null=null;
@@ -2380,12 +2385,12 @@ export class CityBuilder {
    const propDist=viewDist<140?22:66*scale; // Low 26m (was ~35: prop tier was a large Low draw slice), Medium ~54m, High ~90m
    // Near cards are denser now, so canopy can thin earlier without going
    // twiggy: full to ~14m at Medium, half to ~29m, quarter beyond.
-   const leafHalf=(viewDist<140?13:17)*scale,leafQuarter=(viewDist<140?30:40)*scale; // Low canopy thins sooner; near trees keep half density
+   const leafHalf=viewDist<140?12:17*scale,leafQuarter=viewDist<140?23:40*scale; // Low: full-density foreground canopy (plate showed most there), quarter pays beyond 23m // Low canopy thins sooner; near trees keep half density
    // Casters only inside the shadow frustum (half-span ~30m Low / 40m Medium
    // / 80m High after setShadow): cells beyond it paid shadow draws for
    // shadows that could never land in the map. Contact shadows carry far.
    const castDist=viewDist<140?13:viewDist<220?22:48; // shadow half-span is ~30m Low/40m Medium: casters beyond ~half of it rarely land a visible shadow
-   const leafMin=viewDist<140?1:0; // Low canopy at half quad density, bigger cards
+   const leafMin=0;
    for(const e of this.lodMeshes){
      const dx=Math.max(e.x0-x,0,x-e.x1),dz=Math.max(e.z0-z,0,z-e.z1);
      const d=Math.hypot(dx,dz);

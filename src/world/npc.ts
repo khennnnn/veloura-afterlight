@@ -2961,7 +2961,7 @@ export class NPCSystem {
       slot.char.group.rotation.y = src.rotation.y;
       const lk = a.char.look;
       slot.char.group.scale.set(clamp(lk.build, 0.92, 1.08), lk.height, clamp(lk.build, 0.92, 1.08));
-      slot.char.update(dt, this.heroAnim(a), Math.max(0.8, a.curSpeed || a.speed));
+      const ha=this.heroAnim(a); slot.char.update(dt, ha, ha==='walk'?a.curSpeed:0); // idle hero must not walk in place
     }
   }
   nearest(pos: THREE.Vector3, max = 4) {
