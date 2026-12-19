@@ -27,7 +27,11 @@ export type PlayerState = { id:string; name:string; avatar:string; appearance:Ap
   /** SHA-256 of the player's persistent room token (never the token itself).
    *  Lets either client build a complete room backup that can restore both
    *  seats after a server restart; the hash alone cannot authenticate. */
-  tokenHash?:string };
+  tokenHash?:string;
+  /** Seat owner explicitly left: the seat is claimable by a new partner.
+   *  Carried in snapshots so a client backup preserves claimability after
+   *  a restore (a merely disconnected seat stays held for its token). */
+  left?:boolean };
 export type VehicleState = { id:string; kind:string; pos:Vec3; yaw:number; speed:number; steer:number; driver:string|null; passenger:string|null; color:string; plate:string; health:number;
   /** Fictional stolen-vehicle state. Optional for old snapshots/backups.
    *  `soldUntil` hides a canonical parked vehicle until it respawns;
@@ -77,6 +81,15 @@ export const MAX_PLAYERS = 2;
 export const RECONNECT_GRACE_MS = 120_000;
 /** Weather values the server will ever put in a snapshot (client UI + ambient rotation). */
 export const WEATHER_KINDS = ['nắng nhẹ','nhiều mây','mưa nhẹ','mưa lớn','bão','hoàng hôn trong'] as const;
+/** World clock rate shared by solo client and room server: game-hours per
+ * real second (full day = 4000 s). Solo used 0.006 while the server used
+ * 0.00055/0.066 = 0.00833, so a day online ran 39% faster than solo and
+ * NPC schedules/traffic peaks drifted against the player's expectations. */
+export const WORLD_HOURS_PER_SECOND = 0.006;
+/** Natural weather rotation pool (weighted), shared solo/online. Storm
+ * ('bão') is manual-only and always rotates out again; the server pool
+ * used to lack 'mưa lớn' entirely and flipped weather every ~95 s. */
+export const WEATHER_ROTATION = ['nắng nhẹ','nắng nhẹ','nhiều mây','mưa nhẹ','mưa nhẹ','mưa lớn'] as const;
 /** World bounds shared by client movement clamping and server validation. */
 export const WORLD_LIMIT = 1150;
 
@@ -95,24 +108,59 @@ export function isVec3(v:unknown):v is Vec3{
   const p=v as Record<string,unknown>;
   return isFiniteNumber(p.x)&&isFiniteNumber(p.y)&&isFiniteNumber(p.z);
 }
-/** Strip control characters and cap length; returns fallback when empty/non-string. */
+/** Strip control/bidi-override characters (name/notice spoofing) and cap
+ *  length without splitting a surrogate pair; fallback when empty.
+ *  NFC-normalize first: Vietnamese typed/pasted in decomposed form (some
+ *  IMEs, macOS) renders identically but fails equality against the
+ *  composed strings in saves/snapshots and inflates the length cap.
+ *  Lone surrogates (crafted JSON \ud800) are dropped: they render as
+ *  U+FFFD, make encodeURIComponent throw, and Postgres jsonb rejects
+ *  them, which would poison a cloud room record. */
 export function sanitizeText(v:unknown,maxLength:number,fallback=''):string{
   if(typeof v!=='string')return fallback;
-  const cleaned=v.replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,maxLength);
+  let cleaned=v.normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\ufeff]/g,'')
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,'')
+    .trim().slice(0,maxLength);
+  if(/[\ud800-\udbff]$/.test(cleaned))cleaned=cleaned.slice(0,-1);
   return cleaned||fallback;
 }
+/** Yaw from the wire/save is any finite float (1e308 included): normalize
+ *  into [-PI,PI] so rotation math / interpolation never sees absurd angles. */
+export function normalizeYaw(v:unknown):number{
+  if(!isFiniteNumber(v))return 0;
+  const turn=Math.PI*2;
+  return ((v+Math.PI)%turn+turn)%turn-Math.PI;
+}
+/** Timestamp from untrusted data: never beyond a day of clock skew. A
+ *  far-future savedAt otherwise wins every merge forever, defeats room
+ *  retention, and makes `new Date(savedAt+retention).toISOString()` throw
+ *  RangeError in the cloud-save path (unhandled rejection = process exit). */
+export function clampTimestamp(v:unknown):number{
+  return isFiniteNumber(v)?clamp(Math.floor(v),0,Date.now()+86400000):0;
+}
+/** Room revision cap: version++ must always advance (at 1e20 float
+ *  precision makes +1 a no-op and CAS/conflict logic spins forever). */
+export const MAX_ROOM_VERSION=100_000_000;
+const DANGEROUS_KEY=new Set(['__proto__','constructor','prototype']);
 const HEX_COLOR=/^#[0-9a-fA-F]{6}$/;
 function sanitizeColor(v:unknown,fallback:string):string{return typeof v==='string'&&HEX_COLOR.test(v)?v.toLowerCase():fallback;}
-function sanitizeIndex(v:unknown,fallback:number):number{return isFiniteNumber(v)?clamp(Math.floor(v),0,32):fallback;}
-/** Coerce arbitrary wire data into a safe Appearance, field by field. */
+function sanitizeIndex(v:unknown,fallback:number,max:number):number{return isFiniteNumber(v)?clamp(Math.floor(v),0,max):fallback;}
+/** Coerce arbitrary wire data into a safe Appearance, field by field.
+ *  Index ranges are the renderer's real variants (character.ts):
+ *  hairStyle 0-4, face 0-2, hat 0=none 1=cap 2=straw 3=beanie 4=helmet,
+ *  glasses 0=none 1=clear 2=sunglasses, backpack 0=none 1=brown 2=slate,
+ *  accessory 0=none 1=watch 2=mask. Clamping to a generic 32 let a corrupt
+ *  save / modified peer ship hat:32 — invisible gear, a blank customize
+ *  select, and a worn item whose visual silently vanished. */
 export function sanitizeAppearance(v:unknown):Appearance{
   const a=(v&&typeof v==='object'?v:{}) as Record<string,unknown>;const d=defaultAppearance;
   return {
     skin:sanitizeColor(a.skin,d.skin), hair:sanitizeColor(a.hair,d.hair),
-    hairStyle:sanitizeIndex(a.hairStyle,d.hairStyle), face:sanitizeIndex(a.face,d.face),
+    hairStyle:sanitizeIndex(a.hairStyle,d.hairStyle,4), face:sanitizeIndex(a.face,d.face,2),
     shirt:sanitizeColor(a.shirt,d.shirt), pants:sanitizeColor(a.pants,d.pants), shoes:sanitizeColor(a.shoes,d.shoes),
-    hat:sanitizeIndex(a.hat,d.hat), glasses:sanitizeIndex(a.glasses,d.glasses),
-    backpack:sanitizeIndex(a.backpack,d.backpack), accessory:sanitizeIndex(a.accessory,d.accessory),
+    hat:sanitizeIndex(a.hat,d.hat,4), glasses:sanitizeIndex(a.glasses,d.glasses,2),
+    backpack:sanitizeIndex(a.backpack,d.backpack,2), accessory:sanitizeIndex(a.accessory,d.accessory,2),
   };
 }
 export function isWeatherKind(v:unknown):v is string{return typeof v==='string'&&(WEATHER_KINDS as readonly string[]).includes(v);}
@@ -216,10 +264,67 @@ export function isLegacySyncMessage(v:unknown):v is string{
     &&!/[\u0000-\u001f\u007f§]/.test(v.slice(3));
 }
 
+/** Events a *client* may originate over the §M| relay (Game.syncMech).
+ *  Server-authoritative theft events (theft-ack/reject/chop-ack/chop-reject/
+ *  stolen/chopped/impounded) are deliberately absent: relaying a forged
+ *  §M|theft-chopped|...|<amount>| let a modified client mint arbitrary
+ *  dirty money on the partner (the receiver trusted the amount field).
+ *  §H| housing kinds are likewise allowlisted. The trailing §M field must
+ *  be the sender's own player id (syncMech appends it), so a client cannot
+ *  impersonate the partner/server in the `from` slot either. */
+export const CLIENT_MECH_EVENTS = new Set([
+  'abandon', 'caught', 'choice', 'cp', 'done', 'downed', 'drop', 'fail',
+  'fish', 'health', 'heist-done', 'heist-fail', 'heist-start', 'hideseek', 'hideseek-busy',
+  'photo', 'revive', 'stage', 'start', 'story-debt', 'story-ending',
+  'story-epilogue', 'survived', 'swap-req', 'switch', 'theft-alarm',
+  'theft-bust', 'theft-escape', 'theft-fail', 'theft-pursuit',
+]);
+export const CLIENT_HOUSING_EVENTS = new Set(['inv', 'd', 'acc', 'dec', 'lv', 'rev']);
+export function isClientSyncMessage(v: unknown, senderId?: string): v is string {
+  if (!isLegacySyncMessage(v)) return false;
+  const parts = v.split('|');
+  if (v.startsWith('§M|')) {
+    if (!CLIENT_MECH_EVENTS.has(parts[1])) return false;
+    if (senderId !== undefined && parts[parts.length - 1] !== senderId) return false;
+    return true;
+  }
+  return CLIENT_HOUSING_EVENTS.has(parts[1]);
+}
+
 // --- TURN configuration validation (client build-time env) ---
 // A malformed VITE_TURN_URL (missing turn:/turns: scheme, no host) makes
 // `new RTCPeerConnection` throw and, worse, used to count as "TURN
 // configured" in diagnostics. Only syntactically usable URLs count.
+/** Strict IPv6 literal check: 'turn:[:::]:3478' / '[12345::1]' passed the
+ *  old [0-9A-Fa-f:]+ shape, counted as TURN configured, then made
+ *  RTCPeerConnection throw. Groups are 1-4 hex digits, '::' at most once,
+ *  an embedded IPv4 tail counts as two groups. */
+function isValidIpv6(host:string):boolean{
+  if(!host||host.includes(':::'))return false;
+  const halves=host.split('::');
+  if(halves.length>2)return false;
+  const groups=(part:string):number[]|null=>{
+    if(!part)return [];
+    const out:number[]=[];
+    const pieces=part.split(':');
+    for(let i=0;i<pieces.length;i++){
+      const p=pieces[i];
+      if(p.includes('.')){
+        if(i!==pieces.length-1)return null;
+        const octets=p.split('.');
+        if(octets.length!==4||!octets.every(o=>/^\d{1,3}$/.test(o)&&Number(o)<=255))return null;
+        out.push(0,0);
+      }else if(/^[0-9A-Fa-f]{1,4}$/.test(p))out.push(0);
+      else return null;
+    }
+    return out;
+  };
+  const left=groups(halves[0]);
+  if(!left)return false;
+  if(halves.length===1)return left.length===8;
+  const right=groups(halves[1]);
+  return !!right&&left.length+right.length<8;
+}
 export function parseTurnUrls(raw:unknown):{urls:string[];invalid:string[]}{
   const urls:string[]=[];const invalid:string[]=[];
   for(const part of String(raw??'').split(',')){
@@ -228,8 +333,18 @@ export function parseTurnUrls(raw:unknown):{urls:string[];invalid:string[]}{
     // belong in VITE_TURN_USERNAME/CREDENTIAL), port must be usable, and a
     // bogus transport makes RTCPeerConnection throw, so it must not count
     // as "TURN configured" in diagnostics either.
-    const m=/^turns?:([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?(?:\?transport=(udp|tcp|tls))?$/i.exec(u);
-    if(m&&(!m[2]||(Number(m[2])>=1&&Number(m[2])<=65535)))urls.push(u);
+    const m=/^turns?:([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::(\d{1,5}))?(?:\?transport=(udp|tcp|tls))?$/i.exec(u);
+    // Host must be a usable hostname (labels of alphanumerics/hyphens, no
+    // leading/trailing hyphen or empty label) or a valid IPv4/IPv6 literal:
+    // 'turn:...' or 'turn:999.999.999.999' otherwise counted as configured
+    // and then made RTCPeerConnection throw, killing voice instead of
+    // falling back to STUN.
+    const hostOk=!!m&&(m[1].startsWith('[')
+      ? isValidIpv6(m[1].slice(1,-1))
+      :(/^[0-9.]+$/.test(m[1])
+        ? m[1].split('.').length===4&&m[1].split('.').every(o=>/^\d{1,3}$/.test(o)&&Number(o)<=255)
+        : m[1].split('.').every(l=>/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(l))));
+    if(m&&hostOk&&(!m[2]||(Number(m[2])>=1&&Number(m[2])<=65535)))urls.push(u);
     else invalid.push(u);
   }
   return {urls,invalid};
@@ -347,13 +462,15 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
   const choices: Record<string, string> = {};
   if (isPlainObj(campaign.choices)) {
     for (const [k, val] of Object.entries(campaign.choices).slice(0, 64))
-      if (typeof val === 'string' && k.length <= 40) choices[k] = sanitizeText(val, 60);
+      if (typeof val === 'string' && k.length <= 40 && !DANGEROUS_KEY.has(k)) choices[k] = sanitizeText(val, 60);
   }
   const jobs: RoomWorldSnapshotV1['jobs'] = {};
   if (isPlainObj(v.jobs)) {
     for (const [k, val] of Object.entries(v.jobs).slice(0, 32)) {
       if (!isPlainObj(val)) continue;
-      jobs[sanitizeText(k, 40)] = {
+      const jobId = sanitizeText(k, 40);
+      if (!jobId || DANGEROUS_KEY.has(jobId)) continue;
+      jobs[jobId] = {
         level: Math.floor(snapNum(val.level, 1, 99, 1)),
         xp: Math.floor(snapNum(val.xp, 0, 1_000_000, 0)),
         done: Math.floor(snapNum(val.done, 0, 100000, 0)),
@@ -363,8 +480,10 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
   const storyRaw = isPlainObj(v.story) ? v.story : {};
   const rel: Record<string, number> = {};
   if (isPlainObj(storyRaw.rel)) {
-    for (const [k, val] of Object.entries(storyRaw.rel).slice(0, 16))
-      rel[sanitizeText(k, 40)] = Math.round(snapNum(val, -10, 10, 0));
+    for (const [k, val] of Object.entries(storyRaw.rel).slice(0, 16)) {
+      const relId = sanitizeText(k, 40);
+      if (relId && !DANGEROUS_KEY.has(relId)) rel[relId] = Math.round(snapNum(val, -10, 10, 0));
+    }
   }
   const debt = Math.round(snapNum(storyRaw.debt, 0, 1_000_000, 15000));
   const story: RoomWorldStory = {
@@ -385,7 +504,11 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
   if (isPlainObj(vehiclesRaw.config)) {
     try {
       const text = JSON.stringify(vehiclesRaw.config);
-      if (text.length <= 8192) config = JSON.parse(text) as Record<string, unknown>;
+      if (text.length <= 8192) {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        for (const [k, val] of Object.entries(parsed))
+          if (!DANGEROUS_KEY.has(k)) config[k] = val;
+      }
     } catch { config = {}; }
   }
   const states: RoomWorldSnapshotV1['vehicles']['states'] = [];
@@ -405,7 +528,7 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
   const worldRaw = isPlainObj(v.world) ? v.world : {};
   return {
     version: 1,
-    savedAt: Math.floor(snapNum(v.savedAt, 0, Number.MAX_SAFE_INTEGER, 0)),
+    savedAt: clampTimestamp(v.savedAt),
     roomCode: isRoomCode(v.roomCode) ? String(v.roomCode).trim().toUpperCase() : '',
     campaign: {
       chapter: Math.floor(snapNum(campaign.chapter, 1, 6, 1)),
@@ -433,6 +556,23 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
  *  `allowHousing` (sender is host, or the homeowner whose uid matches the
  *  stored housing) — a guest's snapshot can advance shared progress but
  *  cannot overwrite the room's home. */
+/** Config merge bounded at the sanitize size cap; on overflow the stored
+ *  config wins wholesale rather than growing past the cap merge by merge. */
+function mergedVehicleConfig(
+  stored: Record<string, unknown>, incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  for (const src of [stored, incoming])
+    for (const [k, val] of Object.entries(src))
+      if (!DANGEROUS_KEY.has(k)) merged[k] = val;
+  try {
+    if (JSON.stringify(merged).length <= 8192) return merged;
+  } catch { /* fall through to stored */ }
+  const kept: Record<string, unknown> = {};
+  for (const [k, val] of Object.entries(stored))
+    if (!DANGEROUS_KEY.has(k)) kept[k] = val;
+  return kept;
+}
 export function mergeRoomWorldSnapshot(
   stored: RoomWorldSnapshotV1 | null,
   incoming: RoomWorldSnapshotV1,
@@ -450,27 +590,48 @@ export function mergeRoomWorldSnapshot(
   const further = incoming.campaign.mission > stored.campaign.mission ? incoming
     : stored.campaign.mission > incoming.campaign.mission ? stored
     : incoming.story.beatsSeen.length > stored.story.beatsSeen.length ? incoming : stored;
-  const choices = { ...incoming.campaign.choices };
-  for (const [k, val] of Object.entries(stored.campaign.choices)) {
+  // Every merged collection is re-capped at its sanitize limit: repeated
+  // merges of individually-valid snapshots otherwise grew completed/
+  // collections/config without bound (each merge is a fresh 200 ids /
+  // 8KB of config), bloating the room record, disk and every broadcast.
+  const choices: Record<string, string> = {};
+  for (const [k, val] of Object.entries(stored.campaign.choices).slice(0, 64))
+    if (!DANGEROUS_KEY.has(k)) choices[k] = val; // recorded choice wins
+  for (const [k, val] of Object.entries(incoming.campaign.choices)) {
+    if (DANGEROUS_KEY.has(k)) continue;
     if (choices[k] && choices[k] !== val) conflicts.push(`choice:${k}`);
-    choices[k] = val; // already-recorded choice wins, never silently rewritten
+    else if (!choices[k] && Object.keys(choices).length < 64) choices[k] = val;
   }
-  const jobs = { ...incoming.jobs };
-  for (const [k, val] of Object.entries(stored.jobs)) {
+  const jobs: RoomWorldSnapshotV1['jobs'] = {};
+  for (const [k, val] of Object.entries(stored.jobs).slice(0, 32))
+    if (!DANGEROUS_KEY.has(k)) jobs[k] = val;
+  for (const [k, val] of Object.entries(incoming.jobs)) {
+    if (DANGEROUS_KEY.has(k)) continue;
     const r = jobs[k];
-    if (!r || val.done > r.done || (val.done === r.done && val.xp > r.xp)) jobs[k] = val;
+    if (!r) { if (Object.keys(jobs).length < 32) jobs[k] = val; }
+    else {
+      // xp is the remainder toward level*180: comparing it (or done)
+      // alone regressed level 3/xp 5 to level 2/xp 170. Cumulative xp
+      // decides level/xp; done keeps the max. Nothing regresses.
+      const total = (j: { level: number; xp: number }) =>
+        90 * j.level * (j.level - 1) + j.xp;
+      const better = total(val) > total(r) ? val : r;
+      jobs[k] = { level: better.level, xp: better.xp,
+        done: Math.max(val.done, r.done) };
+    }
   }
-  const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+  const union = (a: string[], b: string[], cap: number) =>
+    [...new Set([...a, ...b])].slice(0, cap);
   const debtPaid = stored.story.debtPaid || incoming.story.debtPaid;
   const story: RoomWorldStory = {
     rel: { ...further.story.rel },
-    clues: union(stored.story.clues, incoming.story.clues),
-    keepsakes: union(stored.story.keepsakes, incoming.story.keepsakes),
+    clues: union(stored.story.clues, incoming.story.clues, 40),
+    keepsakes: union(stored.story.keepsakes, incoming.story.keepsakes, 12),
     debt: debtPaid ? 0 : Math.min(stored.story.debt, incoming.story.debt),
     debtPaid,
     ending: further.story.ending || stored.story.ending || incoming.story.ending,
-    epilogueDone: union(stored.story.epilogueDone, incoming.story.epilogueDone),
-    beatsSeen: union(stored.story.beatsSeen, incoming.story.beatsSeen),
+    epilogueDone: union(stored.story.epilogueDone, incoming.story.epilogueDone, 12),
+    beatsSeen: union(stored.story.beatsSeen, incoming.story.beatsSeen, 80),
   };
   const newer = incoming.savedAt >= stored.savedAt ? incoming : stored;
   let housing = stored.housing;
@@ -490,12 +651,12 @@ export function mergeRoomWorldSnapshot(
         mission: Math.max(stored.campaign.mission, incoming.campaign.mission),
         choices,
       },
-      completed: union(stored.completed, incoming.completed),
-      collections: union(stored.collections, incoming.collections),
+      completed: union(stored.completed, incoming.completed, 200),
+      collections: union(stored.collections, incoming.collections, 200),
       jobs, story, housing,
       vehicles: {
-        owned: union(stored.vehicles.owned, incoming.vehicles.owned),
-        config: { ...stored.vehicles.config, ...incoming.vehicles.config },
+        owned: union(stored.vehicles.owned, incoming.vehicles.owned, 32),
+        config: mergedVehicleConfig(stored.vehicles.config, incoming.vehicles.config),
         states: newer.vehicles.states.length ? newer.vehicles.states : stored.vehicles.states,
       },
       world: { ...newer.world },
@@ -596,7 +757,7 @@ export function sanitizeRoomRestore(v: unknown): RoomRestoreData | null {
       vehicles.push({
         id, kind: sanitizeText(veh.kind, 24, 'sedan'),
         pos: clampVec(veh.pos, { x: 0, y: 0, z: 34 }),
-        yaw: isFiniteNumber(veh.yaw) ? veh.yaw : 0,
+        yaw: normalizeYaw(veh.yaw),
         speed: 0, steer: 0, driver: null, passenger: null, // seats never restore occupied
         color: sanitizeColor(veh.color, '#e8e3d8'),
         plate: sanitizeText(veh.plate, 16, 'VD-2026'),
@@ -609,7 +770,7 @@ export function sanitizeRoomRestore(v: unknown): RoomRestoreData | null {
         ...(isFiniteNumber(veh.heat) ? { heat: clamp(Math.round(veh.heat), 1, 5) } : {}),
         ...(isFiniteNumber(veh.condition) ? { condition: clamp(veh.condition, 0, 100) } : {}),
         ...(isFiniteNumber(veh.soldUntil) && veh.soldUntil > 0
-          ? { soldUntil: Math.floor(veh.soldUntil) } : {}),
+          ? { soldUntil: Math.min(Math.floor(veh.soldUntil), Date.now() + 86400000) } : {}),
       });
     }
   }
@@ -630,7 +791,7 @@ export function sanitizeRoomRestore(v: unknown): RoomRestoreData | null {
       progress.push({
         key: p.key,
         by: sanitizeText(p.by, 32),
-        at: isFiniteNumber(p.at) ? Math.max(0, Math.floor(p.at)) : 0,
+        at: clampTimestamp(p.at),
       });
     }
   }
@@ -649,7 +810,7 @@ export function sanitizeRoomRestore(v: unknown): RoomRestoreData | null {
         appearance: sanitizeAppearance(p.appearance),
         host: p.host === true,
         pos: clampVec(p.pos, { x: 0, y: 0, z: 18 }),
-        yaw: isFiniteNumber(p.yaw) ? p.yaw : 0,
+        yaw: normalizeYaw(p.yaw),
         money: isFiniteNumber(p.money) ? clamp(Math.round(p.money), 0, 1_000_000) : 850,
         xp: isFiniteNumber(p.xp) ? clamp(Math.round(p.xp), 0, 1_000_000) : 0,
         level: isFiniteNumber(p.level) ? clamp(Math.floor(p.level), 1, 999) : 1,
@@ -664,8 +825,8 @@ export function sanitizeRoomRestore(v: unknown): RoomRestoreData | null {
   return {
     v: ROOM_BACKUP_VERSION, code,
     ...(epoch ? { epoch } : {}),
-    version: isFiniteNumber(d.version) ? Math.max(0, Math.floor(d.version)) : 0,
-    savedAt: isFiniteNumber(d.savedAt) ? Math.max(0, Math.floor(d.savedAt)) : 0,
+    version: isFiniteNumber(d.version) ? clamp(Math.floor(d.version), 0, MAX_ROOM_VERSION) : 0,
+    savedAt: clampTimestamp(d.savedAt),
     roomName: sanitizeText(d.roomName, 36, 'Căn cứ Ánh Dương'),
     locked: d.locked === true,
     mission, vehicles, world, progress, players,
@@ -687,7 +848,9 @@ export function isNewerRoomRecord(a: RoomRestoreData, b: RoomRestoreData): boole
  *  progress keys and mission completions union, mission stage takes the
  *  further record, the shared RoomSnapshotV1 merges via
  *  mergeRoomWorldSnapshot (housing from the newer record), and seat
- *  records union by player id — for the same seat (same token hash) the
+ *  membership from the strictly newer record (a forgotten/replaced seat
+ *  must not resurrect from a stale copy; equal versions union) — for the
+ *  same seat (same token hash) the
  *  newer record's position/appearance wins while server money/xp/level
  *  take the max (the server only ever increases them, so max cannot mint
  *  beyond a reward one side already granted). A seat whose token hash
@@ -712,20 +875,31 @@ export function mergeRoomRestoreData(
   const missionBase = newer.mission.stage >= older.mission.stage ? newer.mission : older.mission;
   const mission: MissionState = {
     ...missionBase, target: { ...missionBase.target },
-    completed: [...new Set([...older.mission.completed, ...newer.mission.completed])],
+    completed: [...new Set([...older.mission.completed, ...newer.mission.completed])].slice(0, 32),
   };
+  // Newer fleet first so the 16-vehicle cap (sanitize limit) keeps it;
+  // union of two valid fleets otherwise produced a 32-vehicle record the
+  // next sanitize silently truncated.
   const vehiclesById = new Map<string, VehicleState>();
-  for (const v of [...older.vehicles, ...newer.vehicles])
-    vehiclesById.set(v.id, { ...v, pos: { ...v.pos } });
+  for (const v of newer.vehicles) vehiclesById.set(v.id, { ...v, pos: { ...v.pos } });
+  for (const v of older.vehicles)
+    if (!vehiclesById.has(v.id) && vehiclesById.size < 16)
+      vehiclesById.set(v.id, { ...v, pos: { ...v.pos } });
 
   const playersById = new Map<string, PersistedPlayer>();
   // Newer record's seats first so the 2-seat cap keeps them when the older
   // record still carries a seat that was since replaced/forgotten.
   for (const p of newer.players) playersById.set(p.id, { ...p, pos: { ...p.pos }, appearance: { ...p.appearance } });
+  // Membership: when one record is strictly newer, a seat absent from it
+  // was removed on purpose (forget / seat replacement) — unioning it back
+  // resurrected a forgotten guest holding the seat forever, so the partner
+  // could never invite anyone new. Only equal-version records (concurrent
+  // divergence, neither authoritative) union their seats.
+  const unionSeats = a.version === b.version;
   for (const p of older.players) {
     const cur = playersById.get(p.id);
     if (!cur) {
-      if (playersById.size < MAX_PLAYERS)
+      if (unionSeats && playersById.size < MAX_PLAYERS)
         playersById.set(p.id, { ...p, pos: { ...p.pos }, appearance: { ...p.appearance } });
     } else if (cur.tokenHash === p.tokenHash) {
       cur.money = Math.max(cur.money, p.money);
@@ -763,5 +937,141 @@ export function mergeRoomRestoreData(
     progress: [...progressByKey.values()].slice(0, 512),
     players,
     ...(worldSnapshot ? { worldSnapshot } : {}),
+  };
+}
+
+/** Proof that a client-carried backup really came from a room the server
+ *  already knows (RAM seats or the Supabase row): the presenter's token
+ *  hash must match a seat in the backup, AND the backup must share at
+ *  least one seat (id + token hash) with the known room. A backup whose
+ *  seats are all invented proves nothing — its token hashes are
+ *  self-asserted, so "my token is in my backup" alone must never let a
+ *  forged high-version backup merge over (and evict) the real seats.
+ *  A legitimate newer backup always passes: it carries both seats, so
+ *  the partner's seat matches the known room even when the presenter's
+ *  own seat is newer than the known copy. */
+export function restoreSeatProof(
+  restore: RoomRestoreData,
+  knownSeats: { id: string; tokenHash: string }[],
+  presenterTokenHash: string,
+): boolean {
+  if (!presenterTokenHash || !knownSeats.length) return false;
+  if (!restore.players.some(p => p.tokenHash === presenterTokenHash)) return false;
+  return restore.players.some(p =>
+    knownSeats.some(k => k.id === p.id && k.tokenHash === p.tokenHash));
+}
+
+// --- Inbound room snapshot (client side) ---
+// The server sanitizes everything a peer sends, but the client must not
+// trust the wire either (compromised/misconfigured server, ws:// MITM on a
+// dev deployment): Game.applySnapshot dereferences players/vehicles/
+// mission/world and applies money/xp deltas, so a malformed snapshot used
+// to crash the frame or NaN the economy. Coerce into the exact closed
+// shape, or null when it is not a snapshot at all.
+export function sanitizeRoomSnapshot(v: unknown): RoomSnapshot | null {
+  if (!isPlainObj(v) || v.type !== 'snapshot' || !isRoomCode(v.code)) return null;
+  const code = String(v.code).trim().toUpperCase();
+  const players: PlayerState[] = [];
+  if (Array.isArray(v.players)) {
+    for (const raw of v.players.slice(0, 8)) {
+      if (players.length >= MAX_PLAYERS) break;
+      if (!isPlainObj(raw)) continue;
+      const id = sanitizeText(raw.id, 32);
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(id) || players.some(p => p.id === id)) continue;
+      players.push({
+        id,
+        name: sanitizeText(raw.name, 24, 'Người chơi'),
+        avatar: sanitizeText(raw.avatar, 16, '🌆'),
+        appearance: sanitizeAppearance(raw.appearance),
+        ready: raw.ready === true, mic: raw.mic === true,
+        ping: isFiniteNumber(raw.ping) ? clamp(Math.round(raw.ping), 0, 2000) : 0,
+        connected: raw.connected === true, host: raw.host === true,
+        pos: clampVec(raw.pos, { x: 0, y: 0, z: 18 }),
+        yaw: normalizeYaw(raw.yaw),
+        speed: isFiniteNumber(raw.speed) ? clamp(raw.speed, -30, 85) : 0,
+        anim: typeof raw.anim === 'string' && /^[a-z-]{1,16}$/.test(raw.anim) ? raw.anim : 'idle',
+        vehicleId: typeof raw.vehicleId === 'string' && /^[A-Za-z0-9-]{1,32}$/.test(raw.vehicleId)
+          ? raw.vehicleId : null,
+        seat: raw.seat === 1 ? 1 : 0,
+        seq: isFiniteNumber(raw.seq) ? clamp(Math.floor(raw.seq), 0, MAX_ROOM_VERSION) : 0,
+        money: isFiniteNumber(raw.money) ? clamp(Math.round(raw.money), 0, 100_000_000) : 0,
+        xp: isFiniteNumber(raw.xp) ? clamp(Math.round(raw.xp), 0, 100_000_000) : 0,
+        level: isFiniteNumber(raw.level) ? clamp(Math.floor(raw.level), 1, 999) : 1,
+        ...(raw.hidden === true ? { hidden: true } : {}),
+        ...(typeof raw.tokenHash === 'string' && TOKEN_HASH.test(raw.tokenHash)
+          ? { tokenHash: raw.tokenHash } : {}),
+        ...(raw.left === true ? { left: true } : {}),
+      });
+    }
+  }
+  const vehicles: VehicleState[] = [];
+  if (Array.isArray(v.vehicles)) {
+    for (const raw of v.vehicles.slice(0, 16)) {
+      if (!isPlainObj(raw)) continue;
+      const id = sanitizeText(raw.id, 32);
+      if (!/^[A-Za-z0-9-]{1,32}$/.test(id) || vehicles.some(x => x.id === id)) continue;
+      const seatId = (x: unknown) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(x) ? x : null;
+      vehicles.push({
+        id, kind: sanitizeText(raw.kind, 24, 'sedan'),
+        pos: clampVec(raw.pos, { x: 0, y: 0, z: 34 }),
+        yaw: normalizeYaw(raw.yaw),
+        speed: isFiniteNumber(raw.speed) ? clamp(raw.speed, -30, 85) : 0,
+        steer: isFiniteNumber(raw.steer) ? clamp(raw.steer, -1.2, 1.2) : 0,
+        driver: seatId(raw.driver), passenger: seatId(raw.passenger),
+        color: sanitizeColor(raw.color, '#e8e3d8'),
+        plate: sanitizeText(raw.plate, 16, 'VD-2026'),
+        health: isFiniteNumber(raw.health) ? clamp(raw.health, 0, 100) : 100,
+        ...(raw.stolen === true ? { stolen: true } : {}),
+        ...(typeof raw.stolenBy === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(raw.stolenBy)
+          ? { stolenBy: raw.stolenBy } : {}),
+        ...(typeof raw.sourceId === 'string' && /^[A-Za-z0-9-]{1,48}$/.test(raw.sourceId)
+          ? { sourceId: raw.sourceId } : {}),
+        ...(isFiniteNumber(raw.heat) ? { heat: clamp(Math.round(raw.heat), 1, 5) } : {}),
+        ...(isFiniteNumber(raw.condition) ? { condition: clamp(raw.condition, 0, 100) } : {}),
+        ...(isFiniteNumber(raw.soldUntil) && raw.soldUntil > 0
+          ? { soldUntil: Math.min(Math.floor(raw.soldUntil), Date.now() + 86400000) } : {}),
+      });
+    }
+  }
+  const m = isPlainObj(v.mission) ? v.mission : {};
+  const mission: MissionState = {
+    id: sanitizeText(m.id, 64, 'coop-delivery-1'),
+    title: sanitizeText(m.title, 80, 'Chuyến hàng đầu tiên'),
+    stage: isFiniteNumber(m.stage) ? clamp(Math.floor(m.stage), 0, 3) : 0,
+    objective: sanitizeText(m.objective, 160, ''),
+    target: clampVec(m.target, { x: 14, y: 0, z: 28 }),
+    progress: isFiniteNumber(m.progress) ? clamp(Math.round(m.progress), 0, 100) : 0,
+    completed: Array.isArray(m.completed)
+      ? [...new Set(m.completed.filter((c): c is string => typeof c === 'string' && PROGRESS_KEY.test(c)))].slice(0, 32)
+      : [],
+    reward: isFiniteNumber(m.reward) ? clamp(Math.round(m.reward), 0, 5000) : 0,
+    ...(typeof m.choice === 'string' ? { choice: sanitizeText(m.choice, 64) } : {}),
+  };
+  const w = isPlainObj(v.world) ? v.world : {};
+  return {
+    type: 'snapshot',
+    tick: isFiniteNumber(v.tick) ? Math.max(0, Math.floor(v.tick)) : 0,
+    serverTime: clampTimestamp(v.serverTime),
+    code, roomName: sanitizeText(v.roomName, 36, 'Căn cứ Ánh Dương'),
+    locked: v.locked === true, players, vehicles, mission,
+    world: {
+      time: isFiniteNumber(w.time) ? ((w.time % 24) + 24) % 24 : 17.35,
+      weather: isWeatherKind(w.weather) ? w.weather : 'nắng nhẹ',
+      npcSeed: isFiniteNumber(w.npcSeed) ? Math.floor(Math.abs(w.npcSeed)) % 1_000_000_000 : 1,
+    },
+    events: Array.isArray(v.events)
+      ? v.events.filter((e): e is string => typeof e === 'string').slice(0, 16)
+        .map(e => sanitizeText(e, 160)).filter(Boolean)
+      : [],
+    ...(isFiniteNumber(v.version)
+      ? { version: clamp(Math.floor(v.version), 0, MAX_ROOM_VERSION) } : {}),
+    ...(isFiniteNumber(v.savedAt) ? { savedAt: clampTimestamp(v.savedAt) } : {}),
+    ...(typeof v.persistent === 'boolean' ? { persistent: v.persistent } : {}),
+    ...(typeof v.roomEpoch === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v.roomEpoch)
+      ? { roomEpoch: v.roomEpoch } : {}),
+    ...(Array.isArray(v.progressKeys)
+      ? { progressKeys: [...new Set(v.progressKeys
+          .filter((k): k is string => typeof k === 'string' && PROGRESS_KEY.test(k)))].slice(0, 512) }
+      : {}),
   };
 }
