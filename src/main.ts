@@ -8,8 +8,24 @@ import { NPCS } from './world/npc';
 import type { Appearance } from '../shared/protocol';
 import { exposureForTime, effectivePixelRatio } from './core/systems';
 
-const app=document.getElementById('app')!;const game=new Game(app);(window as any).veloura=game;
+const app=document.getElementById('app')!;
 const el=(html:string)=>{const d=document.createElement('div');d.innerHTML=html;return d.firstElementChild as HTMLElement;};
+// Cinematic boot backdrop: pre-rendered plaza still declared in
+// index.html (preloaded), painted before the JS bundle/world build so
+// the first menu frame is finished, never empty sky/floating blocks.
+// Crossfades to live 3D only after worldReady; transform-only drift.
+const menuBackdrop=document.getElementById('menuBackdrop')||el(
+ `<div id="menuBackdrop" aria-hidden="true"><img class="menu-backdrop-art" src="/assets/menu-backdrop.webp" alt=""/><div class="menu-backdrop-vignette"></div></div>`);
+if(!menuBackdrop.isConnected)app.appendChild(menuBackdrop);
+const game=new Game(app);(window as any).veloura=game;
+game.whenWorldReady().then(()=>{
+ // Crossfade only after a few real 3D frames (shader/texture warmup
+ // happens under the opaque backdrop, not as a visible hitch).
+ const reveal=()=>{if(game.framesRendered<3){requestAnimationFrame(reveal);return;}
+  menuBackdrop.classList.add('ready');
+  setTimeout(()=>menuBackdrop.remove(),1150);};
+ requestAnimationFrame(reveal);
+});
 const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 // Bộ icon line nguyên bản vẽ tay cho VELOURA (stroke 24×24, không emoji, không icon font).
 const ICONS:Record<string,string>={
@@ -51,24 +67,9 @@ const menu=el(`<section id="menu"><div class="menu-top"><span class="brand-mark"
 <div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost">Nhân vật</button><button id="settingsBtn" class="ghost">Cài đặt</button><button id="creditsBtn" class="ghost">Credits</button></div>
 </div></section>`);
 app.appendChild(menu);
-// Menu cinematography (UI layer only, no Game/city changes): a low, slow
-// arc with a long lens instead of the default high orbit, so the plaza
-// reads as a film still rather than a top-down diorama. Game keeps its
-// own lookAt(0,7,18); we only place the camera after its render each
-// frame. FOV is restored in enterGame; exposure lift lives in
-// applyExposure. Stops by itself once the menu is hidden.
-let menuCamRaf=0;const menuCamT0=performance.now();
-function menuCamera(){
- if(menu.classList.contains('hidden')){menuCamRaf=0;return;}
- const t=(performance.now()-menuCamT0)/1000;
- const ang=.24+Math.sin(t*.032)*.045;
- const r=58+Math.sin(t*.021)*2.5;
- game.camera.position.set(Math.sin(ang)*r,15+Math.sin(t*.038)*.7,24+Math.cos(ang)*r);
- game.camera.lookAt(-4,10,-6);
- if(game.camera.fov!==38){game.camera.fov=38;game.camera.updateProjectionMatrix();}
- menuCamRaf=requestAnimationFrame(menuCamera);}
-function startMenuCamera(){if(!menuCamRaf)menuCamRaf=requestAnimationFrame(menuCamera);}
-startMenuCamera();
+// Menu camera is owned solely by Game.updateCamera (cinematic arc,
+// FOV 38). A second RAF camera here used to fight the render loop and
+// judder the backdrop between two framings.
 // ---- Mobile gate ----
 // Menu/intro/credits stay viewable on phones/tablets; only entering the
 // world is gated, with a polite notice instead of a stuck/laggy session.
@@ -179,12 +180,11 @@ const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">T
 const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;const input=(s:string)=>$(s) as HTMLInputElement;const select=(s:string)=>$(s) as HTMLSelectElement;
 // ---- KVC STUDIO intro / outro / credits ----
 // Lightweight by design: one overlay, CSS opacity/transform only (GPU
-// compositor), no canvas/video/particles, game loads behind it. Shows on
-// EVERY start (unless the user turned it off in Settings, localStorage
-// veloura-intro='off'), but only after the menu has really rendered its
-// first frames — starting it during the heavy city build/render let lag
-// swallow the whole 3.4s before the user saw a frame of it. Skippable by
-// click/key, with no on-screen skip hint text.
+// compositor), no canvas/video/particles. Shows when ENTERING the game
+// (solo / create room / join / recent room), every entry, before play
+// is revealed — never on web/menu open. Skippable by click/key, with
+// no on-screen skip hint text; can be turned off in Settings
+// (localStorage veloura-intro='off') and replayed manually there.
 const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giới thiệu KVC STUDIO">
  <div class="intro-sky" aria-hidden="true"></div>
  <div class="intro-sun" aria-hidden="true"></div>
@@ -203,7 +203,7 @@ const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giớ
  <div class="intro-stage intro-b"><div class="intro-logo">VELOURA<span>AFTERLIGHT</span></div></div>
 </div>`);
 app.appendChild(introEl);
-let introRaf=0;
+let introRaf=0;let introTimer=0;
 // Original cinematic audio, synthesized live (no samples): piano-like
 // partials, a detuned string pad, a soft filtered whoosh and a light
 // shimmer, through a short generated reverb. A few dozen nodes for ~4s,
@@ -315,38 +315,65 @@ function cinematicSound(score:CinematicScore,kind:'intro'|'outro'){
  }catch{/* sound is decoration, never a blocker */}}
 function introSound(){cinematicSound(INTRO_SCORE,'intro');}
 function outroSound(){cinematicSound(OUTRO_SCORE,'outro');}
+let introDoneResolve:(()=>void)|null=null;
+function introKeySkip(e:KeyboardEvent){e.stopPropagation();hideIntro();}
 function hideIntro(){
+ game.setBootBudget(8);
  if(introRaf)cancelAnimationFrame(introRaf);introRaf=0;
+ if(introTimer){clearTimeout(introTimer);introTimer=0;}
  introEl.classList.add('hidden');introEl.classList.remove('play','paused');
- removeEventListener('keydown',hideIntro,true);
- document.removeEventListener('visibilitychange',introVisibility);}
+ removeEventListener('keydown',introKeySkip,true);
+ document.removeEventListener('visibilitychange',introVisibility);
+ const resolve=introDoneResolve;introDoneResolve=null;resolve?.();}
+/** Entry intro: resolves when the intro ends or is skipped. Pauses local
+ *  simulation while it plays; an online connection started before this
+ *  keeps connecting/receiving snapshots underneath, so the room and the
+ *  save are never at risk. Only entry handlers call this — reconnect,
+ *  pause/resume and returning to the menu never replay it. */
+async function playEntryIntro(){
+ if(localStorage.getItem('veloura-intro')==='off')return;
+ if(!introEl.classList.contains('hidden'))return;
+ const wasPaused=game.paused;
+ game.paused=true;
+ showIntro();
+ await new Promise<void>(resolve=>{introDoneResolve=resolve;});
+ game.paused=wasPaused;}
+let introHiddenSince=0,introHiddenMs=0;
 function introVisibility(){
  // Pause the CSS sequence with the clock while the tab is hidden, so the
  // intro is never "played" to nobody and then gone.
- introEl.classList.toggle('paused',document.hidden);}
+ introEl.classList.toggle('paused',document.hidden);
+ if(document.hidden)introHiddenSince=performance.now();
+ else if(introHiddenSince){introHiddenMs+=performance.now()-introHiddenSince;introHiddenSince=0;}}
 function showIntro(){
  hideIntro();
+ game.setBootBudget(2); // intro animation wins; world build trickles
  introEl.classList.remove('hidden');
  // restart CSS sequence
  void introEl.offsetWidth;
  introEl.classList.add('play');
  introSound();
- addEventListener('keydown',hideIntro,true);
+ addEventListener('keydown',introKeySkip,true);
  document.addEventListener('visibilitychange',introVisibility);
- // Duration is accumulated *visible* rAF time, not a wall-clock timeout:
- // a blocked main thread / hidden tab pauses the count instead of eating
- // the intro. Frame gaps over 250ms (hitch, tab switch) are not counted.
- let shownMs=0,lastTs=0;
- const tick=(ts:number)=>{
+ // Duration is WALL-CLOCK 3.4s (minus hidden-tab time), matching the CSS
+ // animation. The old accumulated-frame clock capped each frame gap at
+ // 250ms, so on a slow machine (multi-second frames) the CSS sequence
+ // finished while the clock had barely advanced and an empty overlay
+ // hung for 25-50s. A timeout fallback hides it even if rAF starves.
+ const startMs=performance.now();introHiddenSince=0;introHiddenMs=0;
+ const elapsed=()=>performance.now()-startMs-introHiddenMs
+   -(introHiddenSince?performance.now()-introHiddenSince:0);
+ const tick=()=>{
   if(introEl.classList.contains('hidden')){introRaf=0;return;}
-  if(lastTs&&!document.hidden){
-   const gap=ts-lastTs;
-   shownMs+=Math.min(gap,250); // hitch counts partially, never stalls forever
-   if(gap>250)introEl.classList.remove('paused');}
-  lastTs=ts;
-  if(shownMs>=3400){hideIntro();return;}
+  if(!document.hidden&&elapsed()>=3400){hideIntro();return;}
   introRaf=requestAnimationFrame(tick);};
- introRaf=requestAnimationFrame(tick);}
+ introRaf=requestAnimationFrame(tick);
+ const fallback=()=>{
+  introTimer=0;
+  if(introEl.classList.contains('hidden'))return;
+  if(document.hidden||elapsed()<3400){introTimer=setTimeout(fallback,250) as any;return;}
+  hideIntro();};
+ introTimer=setTimeout(fallback,3550) as any;}
 introEl.addEventListener('click',hideIntro);
 // Full-screen cinematic outro / credits: one overlay, compositor-only
 // motion (opacity/transform on bars, glow, type and the canvas itself —
@@ -407,21 +434,8 @@ introToggle.checked=localStorage.getItem('veloura-intro')!=='off';
 introToggle.addEventListener('change',()=>{
  localStorage.setItem('veloura-intro',introToggle.checked?'on':'off');
  toast(introToggle.checked?'Intro sẽ hiện mỗi lần mở game.':'Đã tắt intro khi mở game.');});
-// Intro on every start (toggle on by default), after the menu's first
-// real frames so city build/shader compile cannot swallow it. The old
-// veloura-intro-seen flag no longer gates anything. Manual replay stays
-// available in Settings.
-if(introToggle.checked){
- let waited=false;
- const startWhenReady=()=>{
-  if(waited)return;
-  if(game.framesRendered>=2&&!document.hidden){waited=true;showIntro();return;}
-  requestAnimationFrame(startWhenReady);};
- requestAnimationFrame(startWhenReady);
- // Renderer never produced a frame (WebGL failure): the DOM intro must
- // still appear instead of waiting forever.
- setTimeout(()=>{if(!waited&&!document.hidden){waited=true;showIntro();}},8000);
-}
+// No intro on web/menu open: playEntryIntro() runs from the entry
+// handlers (solo/create/join/recent) on every entry into the game.
 // Outro: once per ending title, after the campaign finale completes.
 let outroShownFor='';
 function maybeShowOutro(s:any){
@@ -572,17 +586,28 @@ function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');hu
  // Solo: take the mouse in the same click gesture. Online flows pass
  // lock=false — the lobby needs a visible cursor for room management.
  if(lock)relock();}
-$('#solo').addEventListener('click',async()=>{if(mobileGateBlocks())return;identity();await game.whenWorldReady();game.startSolo();enterGame(true);});
+let entryBusy=false; // one entry (and one intro) at a time, double-click safe
+$('#solo').addEventListener('click',async()=>{if(mobileGateBlocks()||entryBusy)return;entryBusy=true;
+ try{identity();await game.whenWorldReady();await playEntryIntro();game.startSolo();enterGame(true);}
+ finally{entryBusy=false;}});
 const netBusy=()=>game.mode==='online'&&(game.net.status==='connecting'||game.net.status==='connected'||game.net.status==='reconnecting');
-$('#create').addEventListener('click',async()=>{if(mobileGateBlocks())return;if(netBusy())return;const id=identity();await game.whenWorldReady();game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);enterGame();showLobby();});
-$('#join').addEventListener('click',async()=>{if(mobileGateBlocks())return;if(netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+$('#create').addEventListener('click',async()=>{if(mobileGateBlocks()||entryBusy)return;if(netBusy())return;entryBusy=true;
+ try{const id=identity();await game.whenWorldReady();
+  // Connect first, intro over it: the room is never delayed or lost
+  // behind the intro, and play/lobby is revealed only after it.
+  game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);
+  await playEntryIntro();enterGame();showLobby();}
+ finally{entryBusy=false;}});
+$('#join').addEventListener('click',async()=>{if(mobileGateBlocks()||entryBusy)return;if(netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
- input('#joinCode').value=code;const id=identity();
- // Only leave the menu once the join attempt is actually under way; a
- // synchronously rejected code stays on the menu with the error toast.
- await game.whenWorldReady();
- if(!game.net.join(code,id.name,id.avatar,game.appearance))return;
- game.startOnline();enterGame();showLobby();});
+ entryBusy=true;
+ try{input('#joinCode').value=code;const id=identity();
+  // Only leave the menu once the join attempt is actually under way; a
+  // synchronously rejected code stays on the menu with the error toast.
+  await game.whenWorldReady();
+  if(!game.net.join(code,id.name,id.avatar,game.appearance))return;
+  game.startOnline();await playEntryIntro();enterGame();showLobby();}
+ finally{entryBusy=false;}});
 $('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
 function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');lobbySig='';renderLobby();}
@@ -590,7 +615,7 @@ let lobbySig='';
 function quitToMenu(forget=false){returnToPause=null;document.exitPointerLock?.();
  document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'));
  if(phone.classList.contains('open'))togglePhone(false,false);
- game.stopToMenu(forget);hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');startMenuCamera();syncVoiceUI();refreshBackupHint();resetHistory();
+ game.stopToMenu(forget);hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');syncVoiceUI();refreshBackupHint();resetHistory();
  if(forget)toast('Đã rời hẳn phòng và xóa ghế/backup của bạn trên máy này. Nếu bạn là người cuối cùng, phòng đã bị xóa.');}
 // ---- Backup phòng: xuất/nhập file JSON + rời hẳn (2 chạm xác nhận) ----
 function backupCode(){const typed=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
