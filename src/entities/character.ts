@@ -1453,6 +1453,16 @@ export class Character {
   /** Distance LOD: hero GLB near, simplified GLB past 24 m (hysteresis
    * back at 17 m). The far asset loads first, so the swap never shows
    * the procedural fallback or a blank frame. */
+  /** Preset-driven LOD: Low-and-below machines render the decimated GLB
+   *  (~29k vs ~69k tri for the player at camera distance). Medium+ keeps
+   *  the full hero. Swap loads the far asset first, never a blank frame. */
+  setForcedLod(lod: boolean) {
+    if (this.forcedLod === lod) return;
+    this.forcedLod = lod;
+    if (lod) this.switchLod(true);
+    else if (this.glbState === 'glb') this.switchLod(false);
+    else this.glbLod = false;
+  }
   private switchLod(lod: boolean) {
     if (this.lodSwitching || lod === this.glbLod || this.glbState !== 'glb') return;
     this.lodSwitching = true;
