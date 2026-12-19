@@ -413,7 +413,7 @@ export class Game {
  clearWaypoint(share=true){this.waypoint=null;this.waypointLabel='';if(share&&this.mode==='online')this.net.send({type:'signal',data:{kind:'waypoint-clear'}});}
  setAppearance(a:Appearance){this.appearance={...a};this.playerShadowTrimmed=false;if(this.player)this.player.setAppearance(a);if(this.player){this.player.setName(this.save.name);this.player.nameTag.visible=false;}this.save.appearance=a;this.persist();if(this.mode==='online')this.net.send({type:'appearance',appearance:a});}
  setNameAvatar(name:string,avatar:string){this.save.name=name;this.save.avatar=avatar;if(this.player){this.player.setName(name);this.player.nameTag.visible=false;}this.persist();}
- persist(){this.syncHousingGuestSave();this.save.money=this.money;this.save.xp=this.xp;this.save.level=this.level;this.save.position=this.inside?(()=>{const hd=this.homeDef(this.inside.homeId)!;return{x:hd.x,y:0,z:hd.z+2.4};})():{x:this.pos.x,y:Math.min(this.pos.y,25),z:this.pos.z};this.save.appearance=this.appearance;
+ persist(){this.stateCache=null;this.syncHousingGuestSave();this.save.money=this.money;this.save.xp=this.xp;this.save.level=this.level;this.save.position=this.inside?(()=>{const hd=this.homeDef(this.inside.homeId)!;return{x:hd.x,y:0,z:hd.z+2.4};})():{x:this.pos.x,y:Math.min(this.pos.y,25),z:this.pos.z};this.save.appearance=this.appearance;
   if(!this.persistTimer){
    const write=()=>{this.persistTimer=0;try{this.saveSys.store(this.save);}catch{}};
    const idle=(window as any).requestIdleCallback as any;
