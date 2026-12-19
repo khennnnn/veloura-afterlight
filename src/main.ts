@@ -123,8 +123,8 @@ const hud=el(`<div id="hud" class="hidden"><div id="mission" class="hud-card"></
 <div id="debug" class="hud-card"></div></div>`);app.appendChild(hud);app.appendChild(el(`<div id="toast" class="hud-card" role="status"></div>`));
 const lobby=el(`<section id="lobby" class="panel hidden" style="left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,94vw);padding:24px;z-index:24"></section>`);app.appendChild(lobby);
 
-function modal(id:string,title:string,body:string){const m=el(`<div class="modal" id="${id}"><section class="panel"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${title}</h2><button class="ghost" data-close>Đóng ✕</button></div><div style="margin-top:16px">${body}</div></section></div>`);
- app.appendChild(m);m.querySelector('[data-close]')!.addEventListener('click',()=>closeModal(m));m.addEventListener('click',e=>{if(e.target===m)closeModal(m);});return m;}
+function modal(id:string,title:string,body:string,locked=false){const m=el(`<div class="modal" id="${id}"><section class="panel"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${title}</h2>${locked?'':'<button class="ghost" data-close>Đóng ✕</button>'}</div><div style="margin-top:16px">${body}</div></section></div>`);
+ app.appendChild(m);if(locked)m.dataset.locked='1';else{m.querySelector('[data-close]')!.addEventListener('click',()=>closeModal(m));m.addEventListener('click',e=>{if(e.target===m)closeModal(m);});}return m;}
 const settings=modal('settings','Cài đặt',`<div class="grid">
 <label>Chất lượng đồ họa<select id="quality"><option value="auto">Tự động</option><option value="potato">Potato</option><option value="verylow">Very Low</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option><option value="cinematic">Cinematic</option></select></label>
 <label>Giới hạn FPS<select id="fpsCap"><option value="0">Không giới hạn</option><option>30</option><option>45</option><option>60</option><option>75</option><option>90</option><option>120</option><option>144</option></select></label>
@@ -478,7 +478,7 @@ const resultModal=modal('resultModal','Kết quả',`<div id="resultBody"></div>
  <div class="row" style="margin-top:16px;flex-wrap:wrap"><button id="resultRetry">Chơi lại</button>
  <button id="resultSwap" class="secondary hidden">Đổi vai trốn tìm</button>
  <button id="resultClose" class="ghost">Đóng</button></div>`);
-const choiceModal=modal('choiceModal','Lựa chọn',`<div id="choiceBody" class="col"></div>`);
+const choiceModal=modal('choiceModal','Lựa chọn',`<div id="choiceBody" class="col"></div>`,true);
 let lastResult:any=null;
 function closeResult(){closeModal(resultModal);}
 $('#resultClose').addEventListener('click',closeResult);
@@ -792,7 +792,7 @@ function closeTopLayer():boolean{
  if(creditsModal.classList.contains('open')){closeCredits();return true;}
  if(phone.classList.contains('open')){togglePhone(false);return true;}
  const open=[...document.querySelectorAll('.modal.open')] as HTMLElement[];
- if(open.length){closeModal(open[open.length-1]);return true;}
+ if(open.length){const top=open[open.length-1];if(top.dataset.locked)return true;closeModal(top);return true;}
  if(!lobby.classList.contains('hidden')){quitToMenu(false);return true;}
  return false;}
 function reopenLayer(name:string){
@@ -1111,7 +1111,7 @@ const housingHud=el(`<div id="housingHud" class="hidden" aria-live="polite"></di
 const homeInviteModal=modal('homeInvite','Lời mời vào nhà',
  `<p id="homeInviteText" style="font-size:16px;line-height:1.6"></p>
   <div class="row" style="flex-wrap:wrap"><button id="homeInviteAccept">Nhận lời mời</button>
-  <button id="homeInviteDecline" class="ghost">Từ chối</button></div>`);
+  <button id="homeInviteDecline" class="ghost">Từ chối</button></div>`,true);
 let inviteShownFor='';
 $('#homeInviteAccept').addEventListener('click',()=>{
  closeModal(homeInviteModal);game.acceptInvite();});
