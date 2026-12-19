@@ -109,6 +109,7 @@ addEventListener('keydown',e=>{
  if(e.key==='Escape'&&mobileGate.classList.contains('open'))hideMobileGate();});
 const hud=el(`<div id="hud" class="hidden"><div id="mission" class="hud-card"></div><div id="stats" class="hud-card"></div>
 <div id="prompt" class="hud-card hidden"></div>
+<div id="pursuit" class="hud-card hidden" aria-live="polite"></div>
 <div id="minimapWrap"><canvas id="minimap" width="440" height="440" aria-label="Bản đồ nhỏ"></canvas><span class="minimap-north" aria-hidden="true">B</span>
 </div>
 <div id="speed" class="hud-card walk"></div>
@@ -147,7 +148,7 @@ const settings=modal('settings','Cài đặt',`<div class="grid">
 <div class="row"><button id="creditsBtn2" class="ghost">Xem credits</button><button id="replayIntro" class="ghost">Xem lại intro</button></div>
 <div class="row"><button id="applyEnv">Áp dụng thời gian/thời tiết</button><button id="benchmark" class="secondary">Benchmark 5 giây</button><button id="debugBtn" class="ghost">Debug overlay (F3)</button></div>`);
 const customize=modal('customize','Tùy chỉnh nhân vật',`<div class="grid" id="customGrid"></div><p class="small">Thay đổi được đồng bộ cho đồng đội trong phòng. Bộ trang phục được lưu tự động.</p>`);
-const garage=modal('garage','Gara VELOURA',`<div class="grid" id="garageGrid"></div><h3>Tùy chỉnh xe đang chọn</h3><div class="row"><select id="garageKind"></select><input id="carColor" type="color" value="#b64f3d"><input id="plate" maxlength="10" value="VD-2026"><button id="applyCar">Áp dụng màu/biển số</button></div>
+const garage=modal('garage','Gara VELOURA',`<p class="small" id="garageNote">Gara hợp pháp chỉ lưu/độ xe bạn sở hữu. Xe bẩn lấy từ người dân không vào gara được — chỉ bán tháo ở xưởng kín để lấy tiền bẩn.</p><div class="grid" id="garageGrid"></div><h3>Tùy chỉnh xe sở hữu</h3><div class="row"><select id="garageKind"></select><input id="carColor" type="color" value="#b64f3d"><input id="plate" maxlength="10" value="VD-2026"><button id="applyCar">Áp dụng màu/biển số</button></div>
 <div class="row" style="margin-top:10px"><button data-up="engine" class="secondary">Nâng động cơ</button><button data-up="brake" class="secondary">Nâng phanh</button><button data-up="tire" class="secondary">Nâng lốp</button><button data-up="suspension" class="secondary">Tinh chỉnh treo</button></div>`);
 const APPS:[string,string,string][]=[['Bản đồ','map','t-moss'],['Nhiệm vụ','flag','t-brass'],['Công việc','job','t-slate'],['Gara','car','t-clay'],['Nhà đất','home','t-sand'],['Ví','wallet','t-pine'],['Máy ảnh','camera','t-steel'],['Thời tiết','weather','t-sky'],['Thành tích','trophy','t-gold'],['Mời bạn','invite','t-plum'],['Hoạt động đôi','duo','t-teal'],['Thời trang','shirt','t-clay'],['Sức khỏe','heart','t-clay'],['Phi vụ','mask','t-slate'],['Cài đặt','gear','t-grey']];
 const appButton=(name:string,ic:string,tint:string)=>`<button class="app-icon" data-app="${name}" aria-label="Mở ứng dụng ${name}"><span class="app-tile ${tint}">${icon(ic)}${name==='Nhiệm vụ'?'<i class="app-badge" id="badgeMission" hidden></i>':''}</span><span class="app-name">${name}</span></button>`;
@@ -173,8 +174,7 @@ debugPanel.querySelectorAll('[data-tp]').forEach(b=>b.addEventListener('click',(
 debugPanel.querySelectorAll('[data-env]').forEach(b=>b.addEventListener('click',()=>{const k=(b as HTMLElement).dataset.env;game.setTimeWeather(k==='dawn'?6.2:k==='noon'?12:k==='sunset'?17.35:k==='rain'?22.5:21,k==='rain'?'mưa lớn':'nắng nhẹ');}));
 debugPanel.querySelectorAll('[data-net]').forEach(b=>b.addEventListener('click',()=>{const v=Number((b as HTMLElement).dataset.net);game.setNetworkSim(v,v>=300?.08:0);}));
 debugPanel.querySelector('#debugBench')!.addEventListener('click',()=>{closeModal(debugPanel);game.benchmark();});
-const dialogue=modal('dialogue','Hội thoại',`<p id="dialogueText" style="font-size:18px;line-height:1.6"></p><button data-close2>Tiếp tục</button>`);
-dialogue.querySelector('[data-close2]')!.addEventListener('click',()=>closeModal(dialogue));
+const subtitle=el(`<div id="subtitle" aria-live="polite"><b id="subtitleName"></b><span id="subtitleText"></span></div>`);app.appendChild(subtitle);
 const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">Tiếp tục chơi</button><button id="pauseAbandon" class="secondary hidden">Bỏ sự kiện / nhiệm vụ hiện tại (G)</button><button id="pauseSettings" class="secondary">Cài đặt</button><button id="pauseCustomize" class="secondary">Tùy chỉnh nhân vật</button><button id="saveNow" class="secondary">Lưu tiến trình ngay</button><button id="exportBackupPause" class="secondary">Xuất bản sao lưu</button><button id="quit" class="ghost">Về menu chính (giữ phòng, mai vào lại cùng mã)</button><button id="forgetRoomPause" class="ghost danger">Rời hẳn / xóa ghế của tôi khỏi phòng</button></div>`);
 
 const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;const input=(s:string)=>$(s) as HTMLInputElement;const select=(s:string)=>$(s) as HTMLSelectElement;
@@ -762,7 +762,15 @@ function renderLobby(){const s=game.state();
  game.net.onStatus=(st,detail)=>{prevStatus(st,detail);if(!lobby.classList.contains('hidden'))renderLobby();};
  game.net.onError=m=>{prevError(m);if(!lobby.classList.contains('hidden'))renderLobby();};}
 let toastTimer=0;function toast(m:string){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),4200) as any;}
-game.events.on('toast',toast);game.events.on('dialogue',d=>{($('#dialogue h2') as HTMLElement).textContent=d.name;$('#dialogueText').textContent=d.text;pushLayer('dialogue');dialogue.classList.add('open');game.paused=true;document.exitPointerLock?.();});
+game.events.on('toast',toast);
+let subtitleTimer=0,subtitleAnchor:{x:number;z:number}|null=null;
+function hideSubtitle(){subtitle.classList.remove('show','mission');subtitleAnchor=null;clearTimeout(subtitleTimer);}
+game.events.on('dialogue',d=>{const mission=d.kind==='mission';$('#subtitleName').textContent=d.name;$('#subtitleText').textContent=d.text.replace(/\n+/g,' ');
+ subtitle.classList.toggle('mission',mission);subtitle.classList.add('show');
+ subtitleAnchor=!mission&&Number.isFinite(d.x)&&Number.isFinite(d.z)?{x:d.x!,z:d.z!}:null;
+ clearTimeout(subtitleTimer);const ms=Math.min(mission?14000:9000,Math.max(mission?6000:3500,2200+d.text.length*55));
+ subtitleTimer=setTimeout(hideSubtitle,ms) as any;});
+setInterval(()=>{if(subtitleAnchor&&Math.hypot(game.pos.x-subtitleAnchor.x,game.pos.z-subtitleAnchor.z)>9)hideSubtitle();},250);
 // ---- History API layers ----
 // Browser Back closes the top UI layer first (modal/phone/settings/
 // pause/credits/mobile gate), then leaves gameplay to the menu (room and
@@ -1007,10 +1015,21 @@ function buildCustomize(){const a={...game.appearance};const grid=$('#customGrid
  grid.querySelectorAll('[data-k]').forEach(inp=>inp.addEventListener('input',()=>{const k=(inp as HTMLElement).dataset.k as keyof Appearance;const v=(inp as HTMLInputElement).value;
    (a as any)[k]=inp.tagName==='SELECT'?Number(v):v;game.setAppearance(a);}));}
 // garage
-function buildGarage(){const grid=$('#garageGrid');grid.innerHTML=Object.values(VEHICLES).map(v=>{const owned=game.save.ownedVehicles.includes(v.kind);
+function buildGarage(){const grid=$('#garageGrid');
+ const theft=game.lifeState().theft;const hot=theft.stolen.length;
+ const note=$('#garageNote');if(note)note.textContent=hot
+  ?`Bạn đang giữ ${hot} xe bẩn. Gara hợp pháp từ chối lưu/độ/đổi biển các xe này; đưa tới kho cảng Đông Thành hoặc xưởng hẻm Vĩnh An để bán tháo lấy tiền bẩn.`
+  :'Gara hợp pháp chỉ lưu/độ xe bạn sở hữu. Xe bẩn lấy từ người dân không vào gara được — chỉ bán tháo ở xưởng kín để lấy tiền bẩn.';
+ grid.innerHTML=Object.values(VEHICLES).map(v=>{const owned=game.save.ownedVehicles.includes(v.kind);
  return `<div class="card"><h3>${v.name}</h3><p class="small">Tốc độ tối đa ${Math.round(v.maxSpeed*3.6)} km/h • ${v.seats} chỗ<br>${owned?'Đã sở hữu':'Giá '+v.price.toLocaleString('vi-VN')+' xu'}</p><button data-buy="${v.kind}">${owned?'Triệu hồi xe':'Mua xe'}</button></div>`;}).join('');
  grid.querySelectorAll('[data-buy]').forEach(b=>b.addEventListener('click',()=>{if(game.buyVehicle((b as HTMLElement).dataset.buy as VehicleKind))closeModal(garage);}));
- select('#garageKind').innerHTML=Object.values(VEHICLES).map(v=>`<option value="${v.kind}">${v.name}</option>`).join('');}
+ const ownedKinds=Object.values(VEHICLES).filter(v=>game.save.ownedVehicles.includes(v.kind));
+ select('#garageKind').innerHTML=ownedKinds.length
+  ?ownedKinds.map(v=>`<option value="${v.kind}">${v.name} (sở hữu)</option>`).join('')
+  :'<option value="">Chưa có xe sở hữu để tùy chỉnh</option>';
+ const canCustomize=ownedKinds.length>0;
+ (document.querySelector('#applyCar') as HTMLButtonElement).disabled=!canCustomize;
+ garage.querySelectorAll('[data-up]').forEach(b=>((b as HTMLButtonElement).disabled=!canCustomize));}
 $('#applyCar').addEventListener('click',()=>game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value));
 garage.querySelectorAll('[data-up]').forEach(b=>b.addEventListener('click',()=>game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value,(b as HTMLElement).dataset.up)));
 // ---- Nhà đất (vòng D): mua/thuê/vào nhà/mời bạn/trang trí nội thất ----
@@ -1208,10 +1227,22 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',()=>{
   <div class="app-meta"><span>Đã hoàn thành</span><b>${lf.heistDone} vụ (sạch: ${lf.heistGhost})</b></div>
   ${lf.dirtyMoney?`<button id="launderBtn" style="margin-top:8px" ${q.ok&&!lf.launderCooldownLeft?'':'disabled'}>Rửa tiền${q.ok?' — nhận '+q.clean.toLocaleString('vi-VN')+' xu (phí '+q.fee.toLocaleString('vi-VN')+')':''}</button>
   <p class="app-note">${lf.launderCooldownLeft?'Đầu mối nghỉ '+Math.ceil(lf.launderCooldownLeft/60)+' phút nữa.':esc(q.reason||'Tới đầu mối gần nhất theo điểm đánh dấu của ngân hàng, hoặc rửa ngay tại đây khi đủ an toàn.')}</p>`:''}</div>`
+  +`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Trộm xe hư cấu</span>
+   <p>Đứng cạnh xe đậu hoặc xe NPC đang dừng, giữ E để bẻ khóa. Còi báo động, chủ xe, người qua đường và cảnh sát đuổi đều là rủi ro thật. Xe bẩn không lưu gara hợp pháp; bán tháo tại kho cảng Đông Thành hoặc xưởng hẻm Vĩnh An để lấy tiền bẩn.</p>
+   <div class="app-meta"><span>Xe bẩn đang giữ</span><b>${lf.theft.stolen.length}</b></div>
+   <div class="app-meta"><span>Lấy xe / thất bại / bị bắt</span><b>${lf.theft.theftDone} / ${lf.theft.theftFailed} / ${lf.theft.theftBusted}</b></div>
+   <div class="app-meta"><span>Bán tháo</span><b>${lf.theft.chopDone} xe${lf.theft.chopCooldownLeft?' · xưởng nghỉ '+Math.ceil(lf.theft.chopCooldownLeft/60)+' phút':''}</b></div>
+   ${lf.theft.pursuit.active?`<div class="app-meta"><span>Cảnh sát đang đuổi</span><b>Nguy cơ bị bắt ${lf.theft.pursuit.capture}%</b></div>`:''}
+   ${lf.theft.stolen.map((r:any)=>`<p class="app-note">${esc(r.plate)} · ${esc(r.kind)} · tình trạng ${r.condition}% · nóng ${r.heat}★ · bán tháo ước tính ${r.quote.toLocaleString('vi-VN')} xu bẩn.</p>`).join('')}
+   ${lf.theft.chopShops.map((shop:any)=>`<button class="app-row" data-chop="${shop.id}"><span class="app-row-main">${esc(shop.name)}<small>${esc(shop.district)} · ${Math.round(Math.hypot(shop.x-game.pos.x,shop.z-game.pos.z))} m</small></span><span class="app-row-side">Điểm đến</span></button>`).join('')}
+  </div>`
   +lf.banks.map((b:any)=>`<button class="app-row" data-heist="${b.id}"><span class="app-row-main">${esc(b.name)}<small>${esc(b.variant)} Bảo vệ: ${b.guards}. ${b.cooldownLeft?'An ninh tăng cường, chờ '+Math.ceil(b.cooldownLeft/60)+' phút.':''}</small></span><span class="app-row-side">~${b.payout.toLocaleString('vi-VN')} xu bẩn</span></button>`).join('');
   body.innerHTML+=`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Tuyến truyện: nợ chợ Vĩnh An</span>
    <p>${s.story.debtPaid?'Nợ chợ đã trả. Triều Dương mất đòn bẩy siết đất Phố Cũ.':'Chợ nợ Quỹ tín dụng Vĩnh An '+s.story.debt.toLocaleString('vi-VN')+' xu. Triều Dương chờ mua lại khoản nợ để siết đất. Trả bằng tiền sạch thì cả hẻm nể; trả bằng tiền bẩn thì nhanh nhưng bà Sáu sẽ biết.'}</p>
    ${s.story.debtPaid?'':`<div class="row"><button id="debtClean">Trả nợ bằng xu sạch</button><button id="debtDirty" class="secondary">Trả bằng tiền bẩn</button></div>`}</div>`;
+  body.querySelectorAll('[data-chop]').forEach(x=>x.addEventListener('click',()=>{
+   const shop=lf.theft.chopShops.find((q:any)=>q.id===String((x as HTMLElement).dataset.chop));
+   if(shop){game.setWaypoint(shop.x,shop.z,shop.name);togglePhone(false);}}));
   body.querySelectorAll('[data-heist]').forEach(x=>x.addEventListener('click',()=>{game.startHeist(String((x as HTMLElement).dataset.heist));togglePhone(false);}));
   const lb=$('#launderBtn');if(lb)lb.addEventListener('click',()=>{game.launderMoney();togglePhone(false);});
   const dc=$('#debtClean');if(dc)dc.addEventListener('click',()=>{game.payMarketDebt(false);togglePhone(false);});
@@ -1327,6 +1358,9 @@ setInterval(()=>{const s=game.state();applyExposure();if(settings.classList.cont
    :`<div class="bar"><i style="width:${s.mission.progress}%"></i></div><span class="mission-pct">${s.mission.progress}%</span>`}</div>`);
  setHTML('#stats',`<span class="stats-name">${esc(game.save.name)}</span><i class="stats-sep"></i><span>Cấp ${s.level}</span><i class="stats-sep"></i><span class="stats-money">${s.money.toLocaleString('vi-VN')} xu</span><i class="stats-sep"></i><span class="stats-clock">${fmtTime(s.time)}</span><i class="stats-sep"></i><span>Máu ${s.life.health}${s.life.injured?' • chấn thương':''}</span>${s.life.wanted?`<i class="stats-sep"></i><span>Truy nã ${'★'.repeat(s.life.wanted)}</span>`:''}${s.life.dirtyMoney?`<i class="stats-sep"></i><span>Bẩn ${s.life.dirtyMoney.toLocaleString('vi-VN')}</span>`:''}${s.code?`<span class="stats-room">Phòng ${esc(s.code)}${s.persistent?' · lưu dài hạn':''}${s.restored?' · đã khôi phục':''} · ${s.netStatus==='reconnecting'?'Đang nối lại…':'Ping '+s.ping+' ms'}</span>`:''}`);
  const prompt=$('#prompt');if(s.interact){const key=/^(Lên|Xuống)/.test(s.interact)?'F':'E';setHTML('#prompt',`<kbd>${key}</kbd><span>${esc(s.interact)}</span>`);prompt.classList.remove('hidden');}else prompt.classList.add('hidden');
+ const pursuitEl=$('#pursuit'),pursuit=s.life.theft?.pursuit;
+ if(pursuit?.active){setHTML('#pursuit',`<span>Cảnh sát đang đuổi</span><div class="bar"><i style="width:${pursuit.capture}%"></i></div><b>${pursuit.capture}%</b>`);
+  pursuitEl.classList.remove('hidden');}else pursuitEl.classList.add('hidden');
  const speedEl=$('#speed');speedEl.classList.toggle('walk',!s.vehicle);
  setHTML('#speed',`<div class="speed-num"><strong>${s.speed}</strong><span>km/h</span></div>
   ${s.vehicle?`<div class="speed-meta">${esc(s.vehicle)} · Số ${s.gear}</div>`:''}

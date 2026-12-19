@@ -159,6 +159,8 @@ export class AudioManager {
   private lastEngineAt = 0;
   private lastCrashAt = 0;
   private lastHornAt = 0;
+  private lastAlarmAt = 0;
+  private lastSirenAt = 0;
   private stepSide = 1;
   private chainTimer = 0;
 
@@ -1009,6 +1011,36 @@ export class AudioManager {
     this.tone(p.horn[1], dur, 'square', gain * .8, dest, 0, 0, .012);
     this.tone(p.horn[0] * 2, dur * .8, 'triangle', gain * .35, dest, 0, 0, .012);
     this.noiseBurst(dur * .5, .012, 'bandpass', 1200, { dest });
+  }
+
+  /** Vehicle alarm: short two-tone chirps, spatial and rate-limited. */
+  vehicleAlarm(pos?: Vec3Like, seconds = 2.4) {
+    if (!this.ready()) return;
+    const now = performance.now();
+    if (now - this.lastAlarmAt < 900) return;
+    this.lastAlarmAt = now;
+    const dest = this.destFor(pos);
+    if (!dest) return;
+    const chirps = Math.max(2, Math.min(8, Math.round(seconds / .42)));
+    for (let i = 0; i < chirps; i++) {
+      this.tone(i % 2 ? 1180 : 1560, .16, 'square', .035, dest, i % 2 ? 920 : 1240, i * .42, .006);
+      this.tone(i % 2 ? 590 : 780, .16, 'triangle', .018, dest, 0, i * .42, .006);
+    }
+  }
+  /** Police siren phrase. Game calls it on a slow timer while a pursuit
+   *  is active; the rate limit keeps it from stacking oscillators. */
+  policeSiren(pos?: Vec3Like, intensity = 1) {
+    if (!this.ready()) return;
+    const now = performance.now();
+    if (now - this.lastSirenAt < 2600) return;
+    this.lastSirenAt = now;
+    const dest = this.destFor(pos);
+    if (!dest) return;
+    const gain = .018 + Math.min(1, Math.max(0, intensity)) * .026;
+    for (let i = 0; i < 3; i++) {
+      this.tone(720, .38, 'triangle', gain, dest, 1180, i * .82, .03);
+      this.tone(1180, .38, 'triangle', gain, dest, 720, i * .82 + .4, .03);
+    }
   }
 
   crash(intensity = 1, pos?: Vec3Like, material: 'vehicle' | 'boat' | 'soft' = 'vehicle') {

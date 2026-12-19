@@ -28,7 +28,12 @@ export type PlayerState = { id:string; name:string; avatar:string; appearance:Ap
    *  Lets either client build a complete room backup that can restore both
    *  seats after a server restart; the hash alone cannot authenticate. */
   tokenHash?:string };
-export type VehicleState = { id:string; kind:string; pos:Vec3; yaw:number; speed:number; steer:number; driver:string|null; passenger:string|null; color:string; plate:string; health:number };
+export type VehicleState = { id:string; kind:string; pos:Vec3; yaw:number; speed:number; steer:number; driver:string|null; passenger:string|null; color:string; plate:string; health:number;
+  /** Fictional stolen-vehicle state. Optional for old snapshots/backups.
+   *  `soldUntil` hides a canonical parked vehicle until it respawns;
+   *  dynamic traffic vehicles are removed instead of carrying it. */
+  stolen?:boolean; stolenBy?:string; sourceId?:string; heat?:number;
+  condition?:number; soldUntil?:number };
 export type MissionState = { id:string; title:string; stage:number; objective:string; target:Vec3; progress:number; completed:string[]; reward:number; choice?:string };
 export type RoomSnapshot = { type:'snapshot'; tick:number; serverTime:number; code:string; roomName:string; locked:boolean; players:PlayerState[]; vehicles:VehicleState[]; mission:MissionState; world:{time:number; weather:string; npcSeed:number}; events:string[];
   /** Persistent-room revision (monotonic per room) + last save time. Clients
@@ -596,6 +601,15 @@ export function sanitizeRoomRestore(v: unknown): RoomRestoreData | null {
         color: sanitizeColor(veh.color, '#e8e3d8'),
         plate: sanitizeText(veh.plate, 16, 'VD-2026'),
         health: isFiniteNumber(veh.health) ? clamp(veh.health, 0, 100) : 100,
+        ...(veh.stolen === true ? { stolen: true } : {}),
+        ...(typeof veh.stolenBy === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(veh.stolenBy)
+          ? { stolenBy: veh.stolenBy } : {}),
+        ...(typeof veh.sourceId === 'string' && /^[A-Za-z0-9-]{1,48}$/.test(veh.sourceId)
+          ? { sourceId: veh.sourceId } : {}),
+        ...(isFiniteNumber(veh.heat) ? { heat: clamp(Math.round(veh.heat), 1, 5) } : {}),
+        ...(isFiniteNumber(veh.condition) ? { condition: clamp(veh.condition, 0, 100) } : {}),
+        ...(isFiniteNumber(veh.soldUntil) && veh.soldUntil > 0
+          ? { soldUntil: Math.floor(veh.soldUntil) } : {}),
       });
     }
   }

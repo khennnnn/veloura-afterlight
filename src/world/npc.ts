@@ -117,11 +117,11 @@ const clothTex = (() => { // original procedural weave: grain + seams, multiplie
   for (let x = 0; x < 256; x += 3) { c.fillStyle = `rgba(255,255,252,${0.02 + rnd() * 0.03})`; c.fillRect(x, 0, 1, 256); }
   for (let i = 0; i < 1800; i++) { c.fillStyle = `rgba(${70 + rnd() * 60 | 0},${64 + rnd() * 52 | 0},56,${0.02 + rnd() * 0.04})`;
     c.fillRect(rnd() * 256, rnd() * 256, 2, 1); }
-  for (let i = 0; i < 14; i++) { c.fillStyle = `rgba(96,88,76,${0.015 + rnd() * 0.025})`;
+  for (let i = 0; i < 14; i++) { c.fillStyle = `rgba(96,88,76,${0.008 + rnd() * 0.014})`;
     c.beginPath(); c.ellipse(rnd() * 256, rnd() * 256, 14 + rnd() * 42, 8 + rnd() * 22, rnd() * 3, 0, 7); c.fill(); }
   const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
-const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, bumpMap: clothTex ?? null, bumpScale: 0.6, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, bumpMap: clothTex ?? null, bumpScale: 0.35, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
 const paintMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.22 });
 const wheelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.3 });
 const glassMat = new THREE.MeshStandardMaterial({ color: '#243845', roughness: 0.14, metalness: 0.3 });
@@ -130,20 +130,29 @@ const headlightMat = new THREE.MeshStandardMaterial({ color: '#e8e2c8', roughnes
 // Face texture per (skin tone, gender), shared by every near-LOD NPC.
 // SphereGeometry puts +Z (character forward) at u=0.25, canvas top at crown.
 const faceMatCache = new Map<string, THREE.MeshStandardMaterial>();
-function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial {
-  const key = skin + (female ? 'f' : 'm');
+function faceMaterial(skin: string, female: boolean, variant = 0): THREE.MeshStandardMaterial {
+  const key = skin + (female ? 'f' : 'm') + variant;
   let mat = faceMatCache.get(key); if (mat) return mat;
   const cv = document.createElement('canvas'); cv.width = 512; cv.height = 256;
   const c = cv.getContext('2d')!;
   c.fillStyle = skin; c.fillRect(0, 0, 512, 256);
   const cx = 128; // face centre
+  // Three face families per gender (eye spacing / brow / nose / mouth /
+  // age / stubble): one painted face recoloured by skin tone was the
+  // clone-crowd read at conversational distance. Cache is bounded by
+  // 7 skins x 2 x 3 and only built for combos actually spawned.
+  const eyeDx = [28, 25, 31][variant];
+  const browLift = [0, 3, -2][variant];
+  const noseW = [6, 7.5, 5][variant];
+  const mouthW = [14, 16, 12][variant];
+  const aged = variant === 2;
   const grad = c.createLinearGradient(0, 60, 0, 256);
   grad.addColorStop(0, 'rgba(255,255,255,0.10)'); grad.addColorStop(0.55, 'rgba(0,0,0,0)');
   grad.addColorStop(1, 'rgba(60,30,15,0.20)'); // jaw/neck shading
   c.fillStyle = grad; c.fillRect(0, 0, 512, 256);
   // Skin mottle + plane shading (temples, cheek hollows, jaw shadow):
   // a flat fill with painted features is the doll/clay read at 2-4 m.
-  let fseed = female ? 987654 : 123987;
+  let fseed = (female ? 987654 : 123987) + variant * 7919;
   const frnd = () => { fseed = (fseed * 16807) % 2147483647; return fseed / 2147483647; };
   for (let i = 0; i < 900; i++) {
     const x = frnd() * 512, y = frnd() * 256, r = 2 + frnd() * 9;
@@ -157,47 +166,64 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
       c.save(); c.translate(x, y); c.scale(1, ry / rx); c.translate(-x, -y);
       c.fillStyle = g; c.beginPath(); c.arc(x, y, rx, 0, 7); c.fill(); c.restore();
     };
-    sh(cx + sd * 52, 96, 26, 34, 0.20);   // temple hollow
-    sh(cx + sd * 40, 138, 24, 20, 0.16);  // cheek hollow under cheekbone
-    sh(cx + sd * 34, 178, 30, 26, 0.12);  // jaw shadow
-    sh(cx + sd * 28, 104, 20, 12, 0.18);  // eye socket
+    sh(cx + sd * 52, 102, 26, 34, 0.20);   // temple hollow
+    sh(cx + sd * 40, 144, 24, 20, aged ? 0.22 : 0.16);  // cheek hollow
+    sh(cx + sd * 34, 184, 30, 26, 0.12);  // jaw shadow
+    sh(cx + sd * eyeDx, 110, 20, 12, 0.18);  // eye socket
   }
-  const dark = 'rgba(38,24,18,0.92)', soft = 'rgba(70,42,28,0.55)';
+  // Male stubble / female lip tint variant; age lines on variant 2.
+  if (!female && variant === 1) {
+    c.fillStyle = 'rgba(46,32,24,0.20)';
+    c.beginPath(); c.ellipse(cx, 182, 42, 30, 0, 0, Math.PI); c.fill();
+    c.fillStyle = 'rgba(46,32,24,0.13)';
+    c.beginPath(); c.ellipse(cx, 158, 20, 7, 0, 0, Math.PI * 2); c.fill();
+  }
+  if (aged) {
+    c.strokeStyle = 'rgba(90,55,38,0.18)'; c.lineWidth = 1.6; c.lineCap = 'round';
+    for (const y of [84, 92]) { c.beginPath(); c.moveTo(cx - 30, y); c.quadraticCurveTo(cx, y - 4, cx + 30, y); c.stroke(); }
+    for (const sd of [-1, 1]) {
+      c.beginPath(); c.moveTo(cx + sd * 12, 148); c.quadraticCurveTo(cx + sd * 20, 160, cx + sd * 17, 172); c.stroke();
+      c.beginPath(); c.moveTo(cx + sd * (eyeDx - 10), 130); c.quadraticCurveTo(cx + sd * eyeDx, 134, cx + sd * (eyeDx + 10), 130); c.stroke();
+    }
+  }
+  const dark = aged ? 'rgba(70,52,42,0.85)' : 'rgba(38,24,18,0.92)', soft = 'rgba(70,42,28,0.55)';
   for (const s of [-1, 1]) {
-    const ex = cx + s * 28;
+    const ex = cx + s * eyeDx;
     // brow: straight, slightly angled — adult, not arched-cartoon
-    c.strokeStyle = dark; c.lineWidth = female ? 4.5 : 6; c.lineCap = 'round';
-    c.beginPath(); c.moveTo(ex - s * 15, 98); c.quadraticCurveTo(ex, 92, ex + s * 15, 96); c.stroke();
+    c.strokeStyle = dark; c.lineWidth = female ? 4.5 : aged ? 5 : 6; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(ex - s * 15, 104 - browLift);
+    c.quadraticCurveTo(ex, 98 - browLift - (variant === 1 ? 2 : 0), ex + s * 15, 102 - browLift); c.stroke();
     // eye: small almond, iris partly under the upper lid (a full round
     // iris + white ring is the painted-doll stare), lid shadow on top
     c.fillStyle = 'rgba(214,202,188,0.92)';
-    c.beginPath(); c.ellipse(ex, 113, 10, 4.0, 0, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#33200f'; c.beginPath(); c.arc(ex, 113.6, 4.4, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#120b06'; c.beginPath(); c.arc(ex, 113.6, 2.1, 0, Math.PI * 2); c.fill();
-    c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 112.4, 1.1, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(ex, 119, 10, 4.0, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = variant === 1 ? '#241408' : '#33200f';
+    c.beginPath(); c.arc(ex, 119.6, 4.4, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#120b06'; c.beginPath(); c.arc(ex, 119.6, 2.1, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 118.4, 1.1, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(90,58,40,0.35)';
-    c.beginPath(); c.ellipse(ex, 109.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(ex, 115.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
     c.strokeStyle = dark; c.lineWidth = 2.6;
-    c.beginPath(); c.ellipse(ex, 113, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
-    if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 111); c.lineTo(ex + s * 15, 108); c.stroke(); }
+    c.beginPath(); c.ellipse(ex, 119, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
+    if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 117); c.lineTo(ex + s * 15, 114); c.stroke(); }
     // cheek shading / faint blush
-    c.fillStyle = female ? 'rgba(190,110,90,0.16)' : 'rgba(120,70,45,0.10)';
-    c.beginPath(); c.ellipse(cx + s * 36, 135, 15, 9, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = female ? `rgba(190,110,90,${variant === 1 ? 0.22 : 0.16})` : 'rgba(120,70,45,0.10)';
+    c.beginPath(); c.ellipse(cx + s * 36, 141, 15, 9, 0, 0, Math.PI * 2); c.fill();
   }
   // nose: soft bridge shadow + nostrils, no outline cartoon
   c.strokeStyle = soft; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(cx - 4, 120); c.quadraticCurveTo(cx - 6, 134, cx - 5, 140); c.stroke();
+  c.beginPath(); c.moveTo(cx - 4, 126); c.quadraticCurveTo(cx - 6, 140, cx - 5, 146); c.stroke();
   c.strokeStyle = 'rgba(255,230,205,0.35)'; c.lineWidth = 4;
-  c.beginPath(); c.moveTo(cx + 1, 118); c.quadraticCurveTo(cx + 1, 132, cx, 139); c.stroke();
+  c.beginPath(); c.moveTo(cx + 1, 124); c.quadraticCurveTo(cx + 1, 138, cx, 145); c.stroke();
   c.fillStyle = 'rgba(90,50,32,0.28)';
-  c.beginPath(); c.ellipse(cx, 146, 10, 4, 0, 0, Math.PI * 2); c.fill(); // under-nose shadow
+  c.beginPath(); c.ellipse(cx, 152, noseW + 4, 4, 0, 0, Math.PI * 2); c.fill(); // under-nose shadow
   c.fillStyle = soft;
-  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * 6, 143, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
+  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * noseW, 149, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
   // mouth: muted lips, closed, slight width
-  c.fillStyle = female ? 'rgba(158,84,78,0.9)' : 'rgba(140,88,76,0.85)';
-  c.beginPath(); c.ellipse(cx, 159, female ? 15 : 14, female ? 4.6 : 3.8, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = female ? `rgba(158,84,78,${variant === 1 ? 0.95 : 0.9})` : 'rgba(140,88,76,0.85)';
+  c.beginPath(); c.ellipse(cx, 165, mouthW + (female ? 1 : 0), female ? 4.6 : aged ? 3.2 : 3.8, 0, 0, Math.PI * 2); c.fill();
   c.strokeStyle = 'rgba(90,45,40,0.7)'; c.lineWidth = 1.8;
-  c.beginPath(); c.moveTo(cx - 14, 159); c.quadraticCurveTo(cx, 161, cx + 14, 159); c.stroke();
+  c.beginPath(); c.moveTo(cx - mouthW, 165); c.quadraticCurveTo(cx, 167, cx + mouthW, 165); c.stroke();
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.58, metalness: 0 });
@@ -209,14 +235,14 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
 // painted face stays registered): jaw narrows to a chin, cheeks keep
 // width, crown slightly flattened. A plain ellipsoid + painted face is
 // the mannequin head in every crowd close-up.
-function headGeometry(w: number, h: number): THREE.BufferGeometry {
-  return cached(`head${w},${h}`, () => {
+function headGeometry(w: number, h: number, jawK = 0.30): THREE.BufferGeometry {
+  return cached(`head${w},${h},${jawK}`, () => {
     const g = new THREE.SphereGeometry(1, w, h);
     const pos = g.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
       const jaw = Math.max(0, Math.min(1, (-y - 0.08) / 0.72)); // 0 cheek -> 1 chin
-      x *= 1 - 0.30 * jaw * jaw;
+      x *= 1 - jawK * jaw * jaw;
       z *= 1 - 0.16 * jaw * jaw;
       if (z > 0) z += 0.05 * Math.exp(-((y + 0.86) ** 2) / 0.02) * Math.exp(-(x * x) / 0.08); // chin
       if (z > 0) z -= 0.035 * Math.exp(-((y - 0.30) ** 2) / 0.03); // brow plane settle
@@ -247,7 +273,7 @@ type Look = { female?: boolean; hair: HairStyle; hairColor: string; pants: strin
   // Silhouette variants so a crowd is not one body in recolours: sleeve
   // length (0 short, 1 long, 2 three-quarter), trouser length, skirt
   // length, untucked shirt hem, shoulder breadth.
-  sleeve?: 0 | 1 | 2; capri?: boolean; longSkirt?: boolean; untucked?: boolean; broad?: number;
+  sleeve?: 0 | 1 | 2; capri?: boolean; longSkirt?: boolean; untucked?: boolean; broad?: number; elder?: boolean;
   height: number; build: number; shoes?: string };
 const LOOKS: Record<string, Look> = {
   'co-ba':    { female: true, hair: 'bun', hairColor: '#3a2a22', pants: '#5b4a3f', apron: true, sleeve: 2, height: 0.96, build: 1.08, broad: 0.98 },
@@ -256,11 +282,11 @@ const LOOKS: Record<string, Look> = {
   'chu-tam':  { hair: 'short', hairColor: '#4a423c', pants: '#4d5548', hat: 'conical', height: 0.99, build: 1.0 },
   'mai':      { female: true, hair: 'long', hairColor: '#2c1e16', pants: '#a44a7a', dress: true, longSkirt: true, tote: '#c9b896', height: 0.99, build: 0.93 },
   'khoa':     { hair: 'sidepart', hairColor: '#191512', pants: '#2f3a45', hat: 'cap', hatColor: '#2e4a63', backpack: '#b3543f', height: 1.0, build: 0.98 },
-  'ba-sau':   { female: true, hair: 'bun', hairColor: '#8a8378', pants: '#54483a', hat: 'conical', sleeve: 1, longSleeve: true, height: 0.93, build: 0.97 },
+  'ba-sau':   { female: true, hair: 'bun', hairColor: '#8a8378', pants: '#54483a', hat: 'conical', sleeve: 1, longSleeve: true, height: 0.93, build: 0.97, elder: true },
   'thao':     { female: true, hair: 'ponytail', hairColor: '#201612', pants: '#2c3138', vest: true, sleeve: 1, longSleeve: true, height: 1.0, build: 0.97 },
   'duc':      { hair: 'short', hairColor: '#241a12', pants: '#4a5138', backpack: '#55663c', hat: 'bucket', hatColor: '#5d5546', capri: true, height: 1.02, build: 1.0, broad: 1.04 },
   'linh':     { female: true, hair: 'long', hairColor: '#4a2c1c', pants: '#3a4a63', backpack: '#7a4a6b', untucked: true, glasses: true, height: 0.98, build: 0.92 },
-  'ong-phat': { hair: 'buzz', hairColor: '#9a938a', pants: '#4a4038', longSleeve: true, sleeve: 1, scarf: '#7a5a6e', height: 0.95, build: 0.92 },
+  'ong-phat': { hair: 'buzz', hairColor: '#9a938a', pants: '#4a4038', longSleeve: true, sleeve: 1, scarf: '#7a5a6e', height: 0.95, build: 0.92, elder: true },
   'vy':       { female: true, hair: 'ponytail', hairColor: '#1e150f', pants: '#26303a', shorts: true, shoes: '#d5d5d0', height: 1.0, build: 0.96 },
 };
 const SKINS = ['#c98d64', '#b87a52', '#d9a077', '#a9714b', '#e0aa80', '#96603e', '#e8b98f'];
@@ -294,7 +320,10 @@ class LightNPC {
   private t: number; private phase: number;
   private walkAmt = 0; private sitAmt = 0; private exAmt = 0; private sleepAmt = 0; private workAmt = 0;
   private idleStance = 0; private idleArm = [0, 0]; private idleBend = [0, 0]; private idleShift = 0;
-  private poseKind = 0; private gestureSeed = 0;
+  private gestureSeed = 0;
+  private faceVariant = 0; private headW = 0.093; private headH = 0.110;
+  private jawK = 0.30; private slouch = 0; private hairSweep = 1;
+  private hairVol = 1; private poseSeed = 0; private armAsym = 0;
   seatY = 0.5; // world seat-top height when sitting (set by NPCSystem)
 
   constructor(def: NPCDef, idx: number, opts: { detail?: 'full' | 'ambient'; seed?: number } = {}) {
@@ -305,11 +334,17 @@ class LightNPC {
     this.idleArm = [(seedRng() - 0.5) * 0.40, (seedRng() - 0.5) * 0.40];
     this.idleBend = [0.10 + seedRng() * 0.55, 0.10 + seedRng() * 0.55];
     this.idleShift = (seedRng() - 0.5) * 0.09;
-    // Standing pose family per agent (neutral / hand-on-hip / folded arms /
-    // one arm raised holding something / hands clasped) so a waiting crowd
-    // is not a row of identical mannequins with arms pinned to their sides.
-    this.poseKind = (seedRng() * 5) | 0;
+    seedRng(); // (was fixed poseKind; idle pose now rotates in update)
     this.gestureSeed = seedRng() * 40;
+    this.faceVariant = (seedRng() * 3) | 0;
+    this.headW = 0.089 + seedRng() * 0.009;
+    this.headH = 0.106 + seedRng() * 0.009;
+    this.jawK = [0.24, 0.30, 0.37][this.faceVariant];
+    this.slouch = seedRng() * 0.05;
+    this.hairSweep = seedRng() < 0.5 ? -1 : 1;
+    this.hairVol = 0.96 + seedRng() * 0.09;
+    this.poseSeed = seedRng() * 100;
+    this.armAsym = 0.88 + seedRng() * 0.24;
     // Ambient townsfolk get a seeded look (no hand-authored LOOKS entry) and
     // skip the near face LOD + name tag: mid silhouette (with face texture)
     // is their closest LOD, which keeps 84 extra pedestrians cheap.
@@ -341,13 +376,14 @@ class LightNPC {
         stripe: r() < 0.3 ? pick(['#e6dcc8', '#3a4046', '#a85a4c', '#5d7d84']) : undefined,
         longSleeve: r() < 0.3, sleeve: (r() < 0.42 ? 0 : r() < 0.55 ? 2 : 1) as 0 | 1 | 2,
         capri: r() < 0.18, longSkirt: r() < 0.4, untucked: r() < 0.34,
-        broad: 0.92 + r() * 0.18,
-        height: 0.9 + r() * 0.16, build: 0.87 + r() * 0.26,
+        broad: 0.92 + r() * 0.18, elder: retiree,
+        height: retiree ? 0.88 + r() * 0.09 : 0.9 + r() * 0.16, build: 0.87 + r() * 0.26,
         shoes: r() < 0.42 ? pick(['#d5d5d0', '#8a8578', '#5d4a38', '#7a3b2e', '#3a4a63']) : undefined,
       };
     };
     const look = LOOKS[def.id] ?? ambientLook();
     this.look = look;
+    if (look.elder) { this.faceVariant = 2; this.jawK = 0.37; this.slouch += 0.075; }
     const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = mix(def.color, '#6b6259', 0.34), shirtDark = shade(shirt, 0.72);
     this.skinTone = skin; this.shirtTone = def.color;
     const pants = look.pants, hairC = look.hairColor, shoeC = look.shoes ?? (idx % 2 ? '#4a3626' : '#33302c');
@@ -357,7 +393,7 @@ class LightNPC {
     this.group.add(this.hips);
     this.headPivot.position.set(0, 0.585, 0); this.hips.add(this.headPivot);
     for (const s of [-1, 1]) {
-      const sh = new THREE.Group(); sh.position.set(s * 0.208 * (look.broad ?? 1), 0.505, 0); this.hips.add(sh);
+      const sh = new THREE.Group(); sh.position.set(s * 0.188 * (look.broad ?? 1), 0.498, 0); this.hips.add(sh);
       const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
       const lh = new THREE.Group(); lh.position.set(s * 0.095, -0.02, 0); this.hips.add(lh);
       const kn = new THREE.Group(); kn.position.y = -0.42; lh.add(kn);
@@ -374,8 +410,8 @@ class LightNPC {
       const hemY = look.dress ? 0.02 : look.untucked || look.shorts ? -0.105 : -0.018;
       const hemR = look.untucked || look.shorts ? 0.170 : 0.154;
       const prof: [number, number][] = f
-        ? [[hemR, hemY], [0.158, 0.06], [0.126, 0.20], [0.140, 0.30], [0.158, 0.40], [0.152, 0.47], [0.122, 0.54], [0.066, 0.585]]
-        : [[hemR - 0.004, hemY], [0.152, 0.06], [0.140, 0.20], [0.158, 0.31], [0.178, 0.42], [0.168, 0.48], [0.136, 0.54], [0.068, 0.585]];
+        ? [[hemR, hemY], [0.156, 0.06], [0.122, 0.20], [0.136, 0.30], [0.154, 0.40], [0.152, 0.47], [0.118, 0.54], [0.064, 0.585]]
+        : [[hemR - 0.004, hemY], [0.150, 0.06], [0.136, 0.20], [0.152, 0.31], [0.172, 0.42], [0.166, 0.48], [0.130, 0.54], [0.066, 0.585]];
       const parts: Part[] = [
         P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, (f ? 1.02 : 1.08) * broad, 1, 0.72)),
         P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, look.shorts ? -0.05 : -0.02, 0, 0, 0, 0, f ? 0.166 : 0.162, look.shorts ? 0.11 : 0.085, 0.105)),
@@ -387,7 +423,7 @@ class LightNPC {
       // the top of the upper arm: the old small cap left a bare skin ball
       // (cold-shoulder) in every lineup shot.
       for (const sd of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt,
-        M(sd * 0.190 * broad, 0.474, 0, 0, 0, sd * -0.30, 0.050, 0.076, 0.054)));
+        M(sd * 0.178 * broad, 0.462, 0, 0, 0, sd * -0.52, 0.033, 0.058, 0.044)));
       if (look.dress) {
         const hem = look.longSkirt ? -0.52 : -0.32;
         const skirt: [number, number][] = [[look.longSkirt ? 0.205 : 0.222, hem],
@@ -454,7 +490,7 @@ class LightNPC {
       const theta = { short: 1.80, sidepart: 1.86, bun: 2.0, ponytail: 1.96, long: 2.46, buzz: 1.54, bob: 2.14, fringe: 1.84 }[look.hair];
       // Hairline sits lower/forward than before: the old cap left a tall
       // bare forehead that read as a helmet on a mannequin head.
-      const hairM = M(0, dy + 0.139, -0.004, -0.16, 0, 0, 0.098, look.hair === 'long' ? 0.130 : 0.117, 0.106);
+      const hairM = M(0, dy + 0.139, -0.004, -0.16, 0, this.hairSweep * 0.03, 0.098 * this.hairVol, (look.hair === 'long' ? 0.130 : 0.117) * this.hairVol, 0.106);
       const parts: Part[] = [ // crown cap + back/side fall, leaving the face open
         P(sph(w, 4, 0, Math.PI * 2, 0, 1.24), hairC, hairM),
         P(sph(w, 5, Math.PI / 2 + 0.80, Math.PI * 2 - 1.60, 1.02, theta - 1.02), hairC, hairM),
@@ -473,9 +509,9 @@ class LightNPC {
         // one flat colour is the helmet. Deterministic per look (no rng
         // here: hairParts runs per LOD and must match across levels).
         const hc2 = shade(hairC, 1.35), hc3 = shade(hairC, 0.72);
-        const sweep = look.hair === 'sidepart' || look.hair === 'fringe' ? 0.030 : 0.012;
-        parts.push(P(sph(8, 5), hc2, M(sweep, dy + 0.208, 0.030, -0.38, 0, -0.22, 0.070, 0.030, 0.058)));
-        parts.push(P(sph(8, 5), hc3, M(-sweep * 0.7, dy + 0.214, -0.034, 0.22, 0, 0.16, 0.074, 0.028, 0.062)));
+        const sweep = (look.hair === 'sidepart' || look.hair === 'fringe' ? 0.030 : 0.012) * this.hairSweep;
+        parts.push(P(sph(8, 5), hc2, M(sweep, dy + 0.202, 0.030, -0.38, 0, -0.22, 0.068, 0.022, 0.056)));
+        parts.push(P(sph(8, 5), hc3, M(-sweep * 0.7, dy + 0.208, -0.034, 0.22, 0, 0.16, 0.072, 0.021, 0.060)));
         if (look.hair !== 'long' && look.hair !== 'bob')
           for (const sd of [-1, 1]) parts.push(P(cap(0.013, 0.045, 6), hairC,
             M(sd * 0.088, dy + 0.118, 0.038, 0.06, 0, sd * 0.05, 1, 1, 0.7))); // sideburns
@@ -505,19 +541,19 @@ class LightNPC {
     };
     // Tapered limb profiles (lathe): uniform capsules read as wooden
     // mannequin sticks with a pinch at every joint.
-    const armUpperProf: [number, number][] = [[0.038, -0.30], [0.050, -0.20], [0.058, -0.08], [0.060, 0.0], [0.048, 0.045], [0.001, 0.065]];
-    const armForeProf: [number, number][] = [[0.028, -0.26], [0.038, -0.16], [0.046, -0.05], [0.044, 0.01], [0.001, 0.03]];
+    const armUpperProf: [number, number][] = [[0.034, -0.30], [0.044, -0.20], [0.052, -0.08], [0.054, 0.0], [0.042, 0.045], [0.001, 0.065]];
+    const armForeProf: [number, number][] = [[0.025, -0.26], [0.034, -0.16], [0.042, -0.05], [0.040, 0.01], [0.001, 0.03]];
     // Sleeve strictly outside the skin profile at every height (the old
     // sleeve was thinner than the arm at the top -> skin ball poked out).
-    const sleeveProf: [number, number][] = [[0.056, -0.175], [0.062, -0.08], [0.064, 0.0], [0.054, 0.05], [0.001, 0.075]];
+    const sleeveProf: [number, number][] = [[0.052, -0.175], [0.058, -0.08], [0.057, 0.0], [0.046, 0.05], [0.001, 0.075]];
     const armParts = (level: number, whole: boolean): { upper: Part[]; fore: Part[] } => {
       const rad = [9, 7, 6][level];
       const sleeve = look.sleeve ?? (look.longSleeve ? 1 : 0);
       const hand = (dy: number): Part[] => [
         // palm + merged finger block (tapered, slightly curled forward)
         // instead of one mitten oval
-        P(sph(8, 6), skin, M(0, dy + 0.028, 0.002, 0.10, 0, 0, 0.036, 0.048, 0.020)),
-        P(sph(7, 5), skin, M(0, dy - 0.026, 0.010, 0.28, 0, 0, 0.032, 0.044, 0.016)),
+        P(sph(8, 6), skin, M(0, dy + 0.028, 0.002, 0.10, 0, 0, 0.033, 0.045, 0.018)),
+        P(sph(7, 5), skin, M(0, dy - 0.026, 0.010, 0.28, 0, 0, 0.029, 0.041, 0.014)),
         ...(level < 2 ? [P(sph(6, 5), skin, M(0.030, dy + 0.030, 0.016, 0.2, 0, -0.55, 0.013, 0.034, 0.014))] : []), // thumb
       ];
       if (whole) return { upper: [
@@ -533,18 +569,18 @@ class LightNPC {
         fore: sleeve === 1
           ? [P(lathe(armForeProf, rad), shirt), ...hand(-0.295)]
           : sleeve === 2
-            ? [P(lathe([[0.040, -0.15], [0.045, -0.05], [0.042, 0.01], [0.001, 0.03]], rad), shirt),
+            ? [P(lathe([[0.037, -0.15], [0.042, -0.05], [0.039, 0.01], [0.001, 0.03]], rad), shirt),
                P(lathe(armForeProf, rad), skin), ...hand(-0.295)]
             : [P(lathe(armForeProf, rad), skin), ...hand(-0.295),
                ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.037, 0.037, 0.028, 10, true), '#2c2c30', M(0, -0.235, 0))] : [])],
       };
     };
-    const thighProf: [number, number][] = [[0.056, -0.42], [0.068, -0.30], [0.083, -0.12], [0.089, -0.02], [0.066, 0.045], [0.001, 0.06]];
-    const shinProf: [number, number][] = [[0.037, -0.42], [0.046, -0.28], [0.061, -0.13], [0.059, -0.03], [0.044, 0.02], [0.001, 0.035]];
+    const thighProf: [number, number][] = [[0.052, -0.42], [0.064, -0.30], [0.079, -0.12], [0.085, -0.02], [0.063, 0.045], [0.001, 0.06]];
+    const shinProf: [number, number][] = [[0.034, -0.42], [0.043, -0.28], [0.057, -0.13], [0.055, -0.03], [0.041, 0.02], [0.001, 0.035]];
     // Trousers sit proud of the leg with a straight fall + hem break;
     // same profile as skin read as leggings/clay.
-    const pantsThigh: [number, number][] = [[0.066, -0.42], [0.076, -0.30], [0.091, -0.12], [0.096, -0.02], [0.072, 0.045], [0.001, 0.06]];
-    const pantsShin: [number, number][] = [[0.052, -0.425], [0.054, -0.34], [0.056, -0.20], [0.066, -0.08], [0.064, -0.02], [0.048, 0.02], [0.001, 0.035]];
+    const pantsThigh: [number, number][] = [[0.061, -0.42], [0.071, -0.30], [0.086, -0.12], [0.091, -0.02], [0.068, 0.045], [0.001, 0.06]];
+    const pantsShin: [number, number][] = [[0.048, -0.425], [0.050, -0.34], [0.052, -0.20], [0.061, -0.08], [0.059, -0.02], [0.045, 0.02], [0.001, 0.035]];
     const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[] } => {
       const rad = [9, 7, 6][level];
       const bare = look.dress || look.shorts;
@@ -583,7 +619,7 @@ class LightNPC {
       const add = (m: THREE.Object3D, parent: THREE.Object3D) => { parent.add(m); this.lodMeshes[level].push(m); return m; };
       if (level === 2) {
         // Far: torso+head merged into the hips, one-piece limbs.
-        const headParts = [P(headGeometry(9, 7), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)), ...hairParts(2, 0.585)];
+        const headParts = [P(headGeometry(9, 7, this.jawK), skin, M(0, 0.720, 0, 0, 0, 0, this.headW, this.headH, 0.100)), ...hairParts(2, 0.585)];
         add(mesh([...torsoParts(2), ...headParts], clothMat), this.hips);
       } else {
         const torso = mesh(torsoParts(level), clothMat, cast);
@@ -593,9 +629,9 @@ class LightNPC {
         // blank skin sphere at conversational distance was the strongest
         // mannequin/clone read in the crowd.
         {
-          const head = new THREE.Mesh(level === 0 ? headGeometry(17, 12) : headGeometry(13, 10),
-            faceMaterial(skin, f));
-          head.scale.set(0.093, 0.110, 0.100); head.position.y = 0.128;
+          const head = new THREE.Mesh(level === 0 ? headGeometry(17, 12, this.jawK) : headGeometry(13, 10, this.jawK),
+            faceMaterial(skin, f, this.faceVariant));
+          head.scale.set(this.headW, this.headH, 0.100); head.position.y = 0.128;
           head.castShadow = level === 0;
           add(head, this.headPivot);
           add(mesh(hairParts(level, 0), clothMat), this.headPivot);
@@ -606,7 +642,7 @@ class LightNPC {
           // are the foreground-NPC doll stare; 2 tiny meshes, no texture.
           for (const s of [-1, 1]) {
             const lid = mesh([P(sph(8, 6), shade(skin, 0.97),
-              M(s * 0.031, 0.158, 0.0935, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
+              M(s * 0.031 * [1, 0.89, 1.11][this.faceVariant], 0.152, 0.0935, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
             lid.scale.y = 0.12;
             this.eyelids.push(lid);
             add(lid, this.headPivot);
@@ -632,11 +668,11 @@ class LightNPC {
     {
       const arm = armParts(2, true), leg = legParts(2, true);
       const parts: Part[] = [...torsoParts(2),
-        P(headGeometry(9, 7), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)),
+        P(headGeometry(9, 7, this.jawK), skin, M(0, 0.720, 0, 0, 0, 0, this.headW, this.headH, 0.100)),
         ...hairParts(2, 0.585)];
       for (const sd of [-1, 1]) {
         for (const pt of arm.upper)
-          parts.push(P(pt.g, pt.c, M(sd * 0.208 * broad, 0.505, 0, 0, 0, sd * 0.08).multiply(pt.m)));
+          parts.push(P(pt.g, pt.c, M(sd * 0.188 * broad, 0.498, 0, 0, 0, sd * 0.08).multiply(pt.m)));
         for (const pt of leg.thigh)
           parts.push(P(pt.g, pt.c, M(sd * 0.095, -0.02, 0).multiply(pt.m)));
       }
@@ -665,8 +701,9 @@ class LightNPC {
     this.workAmt = lerpAmt(this.workAmt, anim === 'work', 3.5);
     // Stride amplitude follows speed; cadence from stride geometry so the
     // stance foot matches ground speed (no skating, no mincing at hurry).
-    const stride = Math.min(0.62, 0.34 + speed * 0.13);
-    if (anim === 'walk') this.phase += dt * Math.min(11.5, Math.max(4.0, speed / (0.62 * stride)));
+    const elderK = this.look.elder ? 0.8 : 1;
+    const stride = Math.min(0.52, 0.26 + speed * 0.11) * elderK;
+    if (anim === 'walk') this.phase += dt * Math.min(11.5, Math.max(4.0, speed / (0.62 * stride))) * (this.look.elder ? 0.9 : 1);
     const w = this.walkAmt, sit = this.sitAmt, ex = this.exAmt, sl = this.sleepAmt, wk = this.workAmt;
     const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl) * (1 - wk);
     const sw = Math.sin(this.phase), sw2 = Math.sin(this.phase + Math.PI);
@@ -675,18 +712,38 @@ class LightNPC {
     // 0.485, market stool 0.285, banyan stone 0.84). The old fixed drop put
     // hips at 0.49 — sunk through every bench, floating over every stool.
     const sitHipsY = (this.seatY + 0.085) / Math.max(0.8, this.look.height);
+    // Idle weight transfer: hold one hip ~9 s, ease across ~1.6 s,
+    // hold the other (hash per segment). A sine sway around centre
+    // never actually commits weight to a leg — the mannequin tell.
+    const wSeg = Math.floor((this.t + this.poseSeed) / 9);
+    const wHash = (n: number) => {
+      const x = Math.sin(n * 127.1 + this.poseSeed * 311.7) * 43758.5453;
+      return (x - Math.floor(x)) * 2 - 1;
+    };
+    const wT = Math.min(1, ((this.t + this.poseSeed) % 9) / 1.6);
+    const wEase = wT * wT * (3 - 2 * wT);
+    const shift = (wHash(wSeg - 1) + (wHash(wSeg) - wHash(wSeg - 1)) * wEase)
+      * idleAmt;
     this.hips.position.y = HIP_Y + (sitHipsY - HIP_Y) * sit
-      + Math.abs(Math.cos(this.phase)) * 0.030 * w + ex * exRaise * 0.05
-      + Math.sin(this.t * 0.55 + this.gestureSeed) * 0.006 * idleAmt; // idle weight sway
-    this.hips.position.x = this.idleShift * (1 - w) * (1 - sit) + Math.sin(this.phase) * 0.020 * w;
+      + (Math.pow(Math.abs(Math.cos(this.phase)), 1.4) * 0.034 - 0.008) * w
+      + ex * exRaise * 0.05 - Math.abs(shift) * 0.014
+      + Math.sin(this.t * 0.55 + this.gestureSeed) * 0.004 * idleAmt;
+    this.hips.position.x = this.idleShift * (1 - w) * (1 - sit)
+      + shift * 0.034 + Math.sin(this.phase) * 0.026 * w;
     this.hips.rotation.set(
-      w * 0.06 + sit * -0.03 + sl * 0.10 - ex * 0.04 + wk * (0.10 + 0.05 * Math.sin(this.t * 1.7 + this.gestureSeed)),
-      sw * 0.075 * w,
-      sw * 0.032 * w + (Math.sin(this.t * 0.5 + this.gestureSeed) * 0.016 + this.idleShift * 0.5) * (1 - w));
+      w * (0.06 + this.slouch) + sit * -0.03 + sl * 0.10 - ex * 0.04
+        + this.slouch * idleAmt
+        + wk * (0.10 + 0.05 * Math.sin(this.t * 1.7 + this.gestureSeed)),
+      sw * 0.08 * w + shift * 0.05,
+      sw * 0.038 * w + shift * 0.062
+        + Math.sin(this.t * 0.5 + this.gestureSeed) * 0.01 * idleAmt);
     const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.009 * (1 - w);
     for (const m of this.torsoMeshes) {
       m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
-      m.rotation.y = -sw * 0.055 * w + Math.sin(this.t * 0.4 + this.gestureSeed) * 0.03 * idleAmt; // chest counter-twist
+      m.rotation.set(this.slouch * (idleAmt + w * 0.7),
+        -sw * 0.06 * w - shift * 0.04
+          + Math.sin(this.t * 0.4 + this.gestureSeed) * 0.03 * idleAmt,
+        -sw * 0.042 * w - shift * 0.045); // chest counter-roll vs pelvis
     }
     // Blink (near LOD eyelids): per-NPC phase from the seeded clock,
     // fast close / slower open, occasional double-blink.
@@ -707,15 +764,22 @@ class LightNPC {
     const glanceEase = glanceT * glanceT * (3 - 2 * glanceT);
     const glance = glanceHash(glanceSeg - 1)
       + (glanceHash(glanceSeg) - glanceHash(glanceSeg - 1)) * glanceEase;
+    const glanceDown = Math.max(0, glanceHash(glanceSeg + 40)) * 0.16 * idleAmt;
+    this.headPivot.position.z = this.slouch * 0.38 * (1 - sit) * (1 - sl);
     this.headPivot.rotation.set(
-      sl * 0.44 + sit * 0.06 + wk * 0.22 + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.03
+      sl * 0.44 + sit * 0.06 + wk * 0.22 + glanceDown
+        + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.03
+        - this.slouch * 0.55 * (idleAmt + w)
         + Math.sin(this.phase * 2) * 0.013 * w,
-      glance * 0.34 * (1 - w) * (1 - sl) * (1 - wk * 0.7) + sw * 0.025 * w,
-      Math.sin(this.t * 0.5 + this.gestureSeed) * 0.025 * (1 - w) + Math.cos(this.phase) * 0.015 * w);
+      glance * 0.27 * (1 - w) * (1 - sl) * (1 - wk * 0.7) + sw * 0.025 * w
+        - shift * 0.05,
+      Math.sin(this.t * 0.5 + this.gestureSeed) * 0.025 * (1 - w)
+        + shift * 0.035 - Math.cos(this.phase) * 0.02 * w);
     // Occasional small idle gesture (shift weight, lift a hand) on a slow
     // per-agent cycle — stillness is what reads as "đơ cứng".
     const gCycle = (this.t + this.gestureSeed * 3.1) % 11;
     const gesture = idleAmt * (gCycle < 1.6 ? Math.sin(gCycle / 1.6 * Math.PI) : 0);
+    const gestSide = Math.floor((this.t + this.gestureSeed * 3.1) / 11) % 2;
     // Sit leg geometry from seat height: thigh slopes down from a high
     // bench, knees up on a low stool, feet planted either way.
     const sitThigh = Math.max(-1.62, Math.min(-0.72, -1.50 + (this.seatY - 0.485) * 1.05));
@@ -724,34 +788,59 @@ class LightNPC {
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1, s = swings[i];
       // Legs (negative rotation.x = swing forward)
+      // Free leg (opposite the weight shift) drifts forward, knee
+      // soft, foot turned out; loaded leg stays straight.
+      const free = idleAmt * Math.max(0, Math.min(1,
+        0.5 + (i === 0 ? shift : -shift) * 0.5));
       this.legHip[i].rotation.set(
         -s * stride * w * (1 - sit) + sit * sitThigh + ex * 0.05
-          + idleAmt * (i === 0 ? this.idleArm[0] * 0.30 : -this.idleArm[1] * 0.26),
-        sit * side * 0.10 + idleAmt * side * (0.04 + this.idleStance * 0.7),
-        side * (0.018 + this.idleStance * idleAmt + sit * 0.10 + ex * exRaise * 0.16));
+          - free * 0.09
+          + idleAmt * (i === 0 ? this.idleArm[0] * 0.18 : -this.idleArm[1] * 0.16),
+        sit * side * 0.10 + idleAmt * side * (0.03 + this.idleStance * 0.5)
+          + free * side * 0.13,
+        side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * 0.10 + ex * exRaise * 0.16));
       this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.40 + stride * 0.38) * w * (1 - sit)
-        + sit * sitKnee + ex * (1 - exRaise) * 0.42 + idleAmt * this.idleBend[i] * 0.16;
+        + Math.max(0, Math.sin(this.phase + (i ? Math.PI : 0) + 2.0)) * 0.16 * w // toe-off
+        + sit * sitKnee + ex * (1 - exRaise) * 0.42
+        + idleAmt * this.idleBend[i] * 0.10 + free * 0.17;
       // Arms: counter-swing walk; sit forearms rest toward thighs; work is
       // a two-hand task cycle (serve/type/sort), phase-offset per agent.
       const workPhase = this.t * 2.4 + this.gestureSeed;
       const workGesture = wk * (i === 1
         ? 0.62 + 0.26 * Math.sin(workPhase)
         : 0.48 + 0.22 * Math.sin(workPhase + 2.1));
-      // Idle pose family (shoulder x/z, elbow) per side.
-      let poseX = this.idleArm[i], poseZ = 0.07, poseElbow = this.idleBend[i], poseY = 0;
-      if (this.poseKind === 1 && i === 1) { poseX = 0.10; poseZ = 0.52; poseElbow = 1.85; poseY = 0.35; } // hand on hip
-      else if (this.poseKind === 2) { poseX = -0.30; poseZ = -0.18; poseElbow = 2.25; poseY = -side * 1.05; } // folded arms
-      else if (this.poseKind === 3 && i === 1) { poseX = -0.55; poseZ = 0.16; poseElbow = 1.55; } // holding phone/bag up
-      else if (this.poseKind === 4) { poseX = -0.34; poseZ = -0.16; poseElbow = 1.05; poseY = -side * 0.55; } // hands clasped
-      const gestArm = i === 1 ? gesture * 0.5 : gesture * 0.12;
+      // Idle pose family rotates every ~22 s per agent and eases
+      // across 2 s (a pose held forever is a statue, however natural
+      // the pose). Params: shoulder x/z, elbow, shoulder yaw.
+      const poseAt = (kind: number): [number, number, number, number] => {
+        if (kind === 1 && i === 1) return [0.16, 0.46, 1.62, 0.30]; // hand on hip
+        if (kind === 2) return [-0.22, -0.10, 1.95, -side * 0.92]; // folded arms
+        if (kind === 3 && i === 1) return [-0.48, 0.13, 1.38, 0.08]; // phone/bag up
+        if (kind === 4) return [-0.26, -0.12, 0.92, -side * 0.48]; // hands clasped
+        return [this.idleArm[i], 0.07, this.idleBend[i], 0];
+      };
+      const pSeg = Math.floor((this.t + this.poseSeed * 2.7) / 22);
+      const pHash = (n: number) => {
+        const x = Math.sin(n * 78.233 + this.poseSeed * 12.9) * 43758.5453;
+        return Math.floor(((x - Math.floor(x)) * 5)) % 5;
+      };
+      const pT = Math.min(1, ((this.t + this.poseSeed * 2.7) % 22) / 2);
+      const pEase = pT * pT * (3 - 2 * pT);
+      const pa = poseAt(pHash(pSeg - 1)), pb = poseAt(pHash(pSeg));
+      const poseX = pa[0] + (pb[0] - pa[0]) * pEase;
+      const poseZ = pa[1] + (pb[1] - pa[1]) * pEase;
+      const poseElbow = pa[2] + (pb[2] - pa[2]) * pEase;
+      const poseY = pa[3] + (pb[3] - pa[3]) * pEase;
+      const gestArm = i === gestSide ? gesture * 0.5 : gesture * 0.12;
       this.shoulder[i].rotation.set(
-        s * (0.40 + stride * 0.35) * w * (1 - sit) - sit * 0.52 - workGesture - ex * 0.12
+        s * (0.36 + stride * 0.32) * (i === 0 ? this.armAsym : 2 - this.armAsym)
+          * elderK * w * (1 - sit) - sit * 0.52 - workGesture - ex * 0.12
           + idleAmt * poseX - gestArm + Math.sin(this.t * 0.7 + i * 2.4) * 0.025 * idleAmt,
         idleAmt * (side * 0.05 + poseY),
-        side * (0.065 + sit * 0.10 + ex * (0.22 + exRaise * 1.85)) + idleAmt * side * (poseZ - 0.07)
+        side * (0.055 + sit * 0.03 + ex * (0.22 + exRaise * 1.85)) + idleAmt * side * (poseZ - 0.07)
           + Math.sin(this.t * 1.3 + i * 2) * 0.014 * (1 - w));
-      this.elbow[i].rotation.x = -(0.16 + idleAmt * poseElbow + gesture * (i === 1 ? 0.7 : 0.15)
-        + (0.22 + Math.max(0, s) * 0.55) * w + sit * 0.42
+      this.elbow[i].rotation.x = -(0.16 + idleAmt * poseElbow + gesture * (i === gestSide ? 0.7 : 0.15)
+        + (0.34 + Math.max(0, s) * 0.45) * (i === 0 ? this.armAsym : 2 - this.armAsym) * w + sit * 0.55
         + wk * (i === 1 ? 0.55 + 0.28 * Math.sin(workPhase + 0.8) : 0.48 + 0.24 * Math.sin(workPhase + 2.9))
         + ex * (0.22 + (1 - exRaise) * 0.35) + sl * 0.1);
     }
@@ -828,6 +917,7 @@ const HELMETS = ['#c8c8c8', '#2e4a63', '#8a3324', '#d8d8d8', '#33503d', '#b9832f
 class LightVehicle {
   group = new THREE.Group();
   speed = 0; steer = 0;
+  color: string;
   private body = new THREE.Group();
   private lodMeshes: THREE.Object3D[][] = [[], [], []];
   private spinPivots: THREE.Object3D[] = [];
@@ -839,6 +929,7 @@ class LightVehicle {
   constructor(public kind: TrafficKind, idx: number) {
     const palette = VEH_COLORS[kind];
     const color = palette[idx % palette.length];
+    this.color = color;
     const isBike = kind === 'motorbike' || kind === 'scooter';
     this.wheelR = isBike ? (kind === 'scooter' ? 0.28 : 0.30) : CAR_DIMS[kind].r;
     this.group.add(this.body);
@@ -1532,10 +1623,17 @@ type AgentInternal = NPCAgent & {
   framePhase: number; decisionTimer: number; arrived: boolean; homeHidden: boolean; pendingLine: string; pendingScore: number;
   scheduleOffset: number; lastState: string; crowdTier: number;
   heroSlot: number; curAnim: string; curSpeed: number; seatIdx: number;
+  crimeKind: '' | 'owner' | 'witness'; crimeTimer: number; crimeTarget: THREE.Vector3;
 };
 export type TrafficAgent = {
+  id: string;
   veh: LightVehicle; route: THREE.Vector3[]; idx: number; speed: number; wait: number;
   routeId: string; active: boolean; retiring: boolean; s: number; desired: number; braking: boolean;
+  claimedUntil?: number;
+};
+export type StoppedTrafficInfo = {
+  id: string; kind: TrafficKind; x: number; z: number; yaw: number;
+  speed: number; color: string; distance: number;
 };
 type TrafficInternal = TrafficAgent & {
   routeDef: RouteDef; lateral: number; lateralTarget: number; stuckTimer: number; hornTimer: number;
@@ -1608,7 +1706,7 @@ for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * Math.PI * 2;
 for (let i = 0; i < 14; i += 2) { const a = i / 14 * Math.PI * 2;
   KEEPOUTS.push([Math.cos(a) * 16.5, 24 + Math.sin(a) * 16.5, 0.98]); } // planter ring
 for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2 + Math.PI / 8;
-  KEEPOUTS.push([Math.cos(a) * 15.2, 24 + Math.sin(a) * 15.2, 0.92]); } // flower planters
+  KEEPOUTS.push([Math.cos(a) * 16.05, 24 + Math.sin(a) * 16.05, 0.92]); } // flower planters (r16.05: bench-end gap widened)
 for (let i = 0; i < 7; i++) { if (i === 3) continue;
   KEEPOUTS.push([-24 + i * 8, 39 + (i % 2) * 5, 1.28]); } // cafe sets
 KEEPOUTS.push([-20.5, 50.8, 1.95], [21, 50.8, 1.95]); // plaza stalls
@@ -1743,6 +1841,7 @@ export class NPCSystem {
         arrived: true, homeHidden: false, pendingLine: '', pendingScore: -1,
         scheduleOffset: (rng() - 0.5) * (def.important ? 0.35 : 0.9), lastState: 'work', crowdTier,
         heroSlot: -1, curAnim: 'idle', curSpeed: 0, seatIdx: -1,
+        crimeKind: '', crimeTimer: 0, crimeTarget: new THREE.Vector3(),
       };
       char.group.rotation.y = agent.faceYaw;
       this.agents.push(agent);
@@ -1773,6 +1872,7 @@ export class NPCSystem {
         const rng = rngFrom(hashSeed(seed, 'traffic', corridor.id, i));
         const s = routeDef.length * ((i + 0.5) / corridor.count) + (rng() - 0.5) * 18;
         const t: TrafficInternal = {
+          id: 'traffic-' + vehIdx,
           veh, route: routeDef.lane, idx: 0, speed: corridor.limit * VEHICLE_SIZE[kind].cruise * (0.88 + rng() * 0.2),
           wait: 0, routeId: corridor.id, active: vehIdx < 18, retiring: false, s,
           desired: 0, braking: false, routeDef, lateral: kind === 'motorbike' || kind === 'scooter' ? 0.55 : 0,
@@ -1966,6 +2066,82 @@ export class NPCSystem {
     }
   }
 
+  /** Stopped/queued traffic that can be taken over as a driveable vehicle.
+   *  Read-only: claiming is separate so a failed lockpick never despawns it. */
+  stoppedTrafficNear(pos: THREE.Vector3, radius = 5.2, maxSpeed = 1.15): StoppedTrafficInfo[] {
+    const out: StoppedTrafficInfo[] = [];
+    for (const t of this.traffic as TrafficInternal[]) {
+      if (!t.active || (t.claimedUntil && t.claimedUntil > this.simTime)) continue;
+      if (Math.abs(t.veh.speed) > maxSpeed) continue;
+      const p = t.veh.group.position;
+      const distance = Math.hypot(p.x - pos.x, p.z - pos.z);
+      if (distance > radius) continue;
+      out.push({ id: t.id, kind: t.veh.kind, x: p.x, z: p.z,
+        yaw: t.veh.group.rotation.y, speed: t.veh.speed,
+        color: t.veh.color, distance });
+    }
+    return out.sort((a, b) => a.distance - b.distance);
+  }
+  /** Remove one traffic vehicle from the pool after a successful theft.
+   *  It returns through normal density spawning after the claim expires,
+   *  far from the player, so the street does not refill in view. */
+  claimTraffic(id: string, seconds = 1200): StoppedTrafficInfo | null {
+    const t = (this.traffic as TrafficInternal[]).find(x => x.id === id);
+    if (!t) return null;
+    const p = t.veh.group.position;
+    const info: StoppedTrafficInfo = { id: t.id, kind: t.veh.kind, x: p.x, z: p.z,
+      yaw: t.veh.group.rotation.y, speed: t.veh.speed, color: t.veh.color, distance: 0 };
+    t.claimedUntil = this.simTime + Math.max(30, seconds);
+    t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
+    return info;
+  }
+  isTrafficClaimed(id: string): boolean {
+    const t = (this.traffic as TrafficInternal[]).find(x => x.id === id);
+    return !!t?.claimedUntil && t.claimedUntil > this.simTime;
+  }
+  /** Owner/witness reaction to a fictional vehicle theft. The nearest
+   *  visible pedestrian becomes the owner and confronts; everyone else in
+   *  earshot flees/steps away. Returns data for a compact subtitle. */
+  notifyCrime(pos: THREE.Vector3, radius = 34):
+    { ownerName: string; ownerDist: number; witnesses: number } {
+    let owner: AgentInternal | null = null, ownerDist = Infinity, witnesses = 0;
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.homeHidden || a.activity === 'sleep') continue;
+      const p = a.char.group.position;
+      const d = Math.hypot(p.x - pos.x, p.z - pos.z);
+      if (d > radius) continue;
+      witnesses++;
+      if (d < ownerDist) { owner = a; ownerDist = d; }
+    }
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.homeHidden || a.activity === 'sleep') continue;
+      const p = a.char.group.position;
+      const d = Math.hypot(p.x - pos.x, p.z - pos.z);
+      if (d > radius) continue;
+      a.crimeTarget.copy(pos);
+      a.faceYaw = Math.atan2(pos.x - p.x, pos.z - p.z);
+      if (a === owner) {
+        a.crimeKind = 'owner'; a.crimeTimer = 14;
+        a.reactKind = 'startle'; a.reactTimer = Math.max(a.reactTimer, 1.2);
+      } else {
+        a.crimeKind = 'witness'; a.crimeTimer = 5 + Math.max(0, 18 - d) * .12;
+        a.reactKind = 'flee'; a.reactTimer = Math.max(a.reactTimer, 1.4);
+        a.memory.hornScares++;
+      }
+    }
+    return { ownerName: owner?.def.name || 'Chủ xe', ownerDist,
+      witnesses: Math.max(0, witnesses - (owner ? 1 : 0)) };
+  }
+  crimeOwnerDistance(pos: THREE.Vector3): number {
+    let best = Infinity;
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.crimeKind !== 'owner' || a.crimeTimer <= 0) continue;
+      const p = a.char.group.position;
+      best = Math.min(best, Math.hypot(p.x - pos.x, p.z - pos.z));
+    }
+    return best;
+  }
+
   // ------------------------------------------------------------- navigation
   private planPath(a: AgentInternal, dest: [number, number]) {
     const pos = a.char.group.position;
@@ -2021,6 +2197,7 @@ export class NPCSystem {
     const distPlayer = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
     const rain = rainLevel(weather);
     a.greetCooldown -= dt; a.talkCooldown -= dt; a.nearMissCooldown -= dt; a.hornCooldown -= dt;
+    if (a.crimeTimer > 0) { a.crimeTimer -= dt; if (a.crimeTimer <= 0) a.crimeKind = ''; }
     a.decisionTimer -= dt; a.timer -= dt;
     if (distPlayer < 26) a.memory.lastSeenAt = this.simTime;
 
@@ -2126,6 +2303,12 @@ export class NPCSystem {
         }
       }
     }
+    if (a.crimeKind === 'witness' && a.crimeTimer > 0) {
+      fleeing = true; a.reactKind = 'flee'; a.reactTimer = Math.max(a.reactTimer, .8);
+      _to.copy(pos).sub(a.crimeTarget); _to.y = 0;
+      if (_to.lengthSq() < .01) _to.set(1, 0, 0);
+      a.avoid.copy(_to.normalize());
+    }
     if (!fleeing && distPlayer < 8.5 && playerSpeed < 3.2 && a.greetCooldown <= 0 && a.activity !== 'sleep') {
       a.greetCooldown = 24 + a.rng() * 18;
       a.memory.greetings++;
@@ -2145,6 +2328,14 @@ export class NPCSystem {
       pos.addScaledVector(a.avoid, moveSpeed * dt);
       a.faceYaw = Math.atan2(a.avoid.x, a.avoid.z);
       moving = true; anim = 'walk';
+    } else if (a.crimeKind === 'owner' && a.crimeTimer > 0) {
+      _to.copy(a.crimeTarget).sub(pos); _to.y = 0;
+      const d = _to.length();
+      a.faceYaw = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
+      if (d > 2.35) {
+        moveSpeed = 3.15; pos.addScaledVector(_to.normalize(), Math.min(d - 2.2, moveSpeed * dt));
+        moving = true; anim = 'walk';
+      } else anim = 'work'; // shouting/gesturing at the thief, no combat model
     } else if (!reacting && waypoint) {
       _to.copy(waypoint).sub(pos); _to.y = 0;
       const d = _to.length();
@@ -2292,7 +2483,7 @@ export class NPCSystem {
     let active = traffic.filter(t => t.active).length;
     if (active < this.trafficTarget) {
       // Activate far from the player with same-route spacing: no pop-in.
-      const candidates = traffic.filter(t => !t.active)
+      const candidates = traffic.filter(t => !t.active && !(t.claimedUntil && t.claimedUntil > this.simTime))
         .sort((x, y) => y.veh.group.position.distanceTo(playerPos) - x.veh.group.position.distanceTo(playerPos));
       for (const t of candidates) {
         if (active >= this.trafficTarget) break;
@@ -2309,7 +2500,7 @@ export class NPCSystem {
     } else if (active > this.trafficTarget) {
       const alreadyRetiring = traffic.filter(t => t.active && t.retiring).length;
       const excess = Math.max(0, active - this.trafficTarget - alreadyRetiring);
-      const farthest = traffic.filter(t => t.active && !t.retiring)
+      const farthest = traffic.filter(t => t.active && !t.retiring && !(t.claimedUntil && t.claimedUntil > this.simTime))
         .sort((x, y) => y.veh.group.position.distanceTo(playerPos) - x.veh.group.position.distanceTo(playerPos));
       farthest.slice(0, excess).forEach(t => {
         if (t.veh.group.position.distanceTo(playerPos) > 80) {
@@ -2357,6 +2548,10 @@ export class NPCSystem {
     for (const list of this.routeLists.values()) if (list.length > 1) list.sort((x, y) => x.s - y.s);
 
     for (const t of traffic) {
+      if (t.claimedUntil && t.claimedUntil > this.simTime) {
+        t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false; continue;
+      }
+      if (t.claimedUntil && t.claimedUntil <= this.simTime) t.claimedUntil = 0;
       if (!t.active) { t.veh.group.visible = false; continue; }
       const pos = t.veh.group.position;
       const size = VEHICLE_SIZE[t.veh.kind];

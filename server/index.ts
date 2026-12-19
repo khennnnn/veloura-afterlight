@@ -343,18 +343,39 @@ function tokenHash(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+const CANONICAL_VEHICLES = [
+  { x: 8, z: 34, k: 'motorbike' }, { x: -10, z: 36, k: 'sedan' }, { x: -176, z: 44, k: 'scooter' },
+  { x: 196, z: 76, k: 'suv' }, { x: 238, z: 132, k: 'boat' }, { x: 205, z: -58, k: 'pickup' },
+  { x: 24, z: 48, k: 'hatchback' }, { x: -28, z: -196, k: 'sportscar' },
+];
+const CANONICAL_COLORS = ['#b64f3d', '#315d7d', '#e8e3d8', '#3f5a4a', '#e8e3d8', '#8a8f94', '#d29a3a', '#b64f3d'];
+const THEFT_KINDS = new Set(['motorbike', 'scooter', 'sportbike', 'dirtbike',
+  'sedan', 'hatchback', 'suv', 'pickup', 'sportscar', 'supercar', 'truck', 'delivery']);
+const CHOP_SHOPS = [{ x: 205, z: -52 }, { x: -196, z: 66 }];
 function vehicles(): VehicleState[] {
-  const spots = [
-    { x: 8, z: 34, k: 'motorbike' }, { x: -10, z: 36, k: 'sedan' }, { x: -176, z: 44, k: 'scooter' },
-    { x: 196, z: 76, k: 'suv' }, { x: 238, z: 132, k: 'boat' }, { x: 205, z: -58, k: 'pickup' },
-    { x: 24, z: 48, k: 'hatchback' }, { x: -28, z: -196, k: 'sportscar' },
-  ];
-  return spots.map((s, i) => ({
+  return CANONICAL_VEHICLES.map((s, i) => ({
     id: 'veh-' + i, kind: s.k, pos: { x: s.x, y: 0, z: s.z }, yaw: i * .7, speed: 0, steer: 0,
     driver: null, passenger: null,
-    color: ['#b64f3d', '#315d7d', '#e8e3d8', '#3f5a4a', '#e8e3d8', '#8a8f94', '#d29a3a', '#b64f3d'][i],
+    color: CANONICAL_COLORS[i],
     plate: 'VD-' + (2026 + i), health: 100,
   }));
+}
+/** A chopped/impounded canonical vehicle respawns at its authored spot
+ *  after the cooldown. Dynamic traffic vehicles are removed outright. */
+function reviveSoldVehicles(room: Room, now = Date.now()) {
+  for (const v of room.vehicles) {
+    if (!v.soldUntil || v.soldUntil > now) continue;
+    const idx = /^veh-(\d)$/.exec(v.id);
+    if (!idx) continue;
+    const i = Number(idx[1]), spot = CANONICAL_VEHICLES[i];
+    if (!spot) continue;
+    v.kind = spot.k; v.pos = { x: spot.x, y: 0, z: spot.z }; v.yaw = i * .7;
+    v.speed = 0; v.steer = 0; v.driver = null; v.passenger = null;
+    v.color = CANONICAL_COLORS[i]; v.plate = 'VD-' + (2026 + i); v.health = 100;
+    delete v.stolen; delete v.stolenBy; delete v.sourceId;
+    delete v.heat; delete v.condition; delete v.soldUntil;
+    room.updatedAt = now;
+  }
 }
 function mission(): MissionState {
   return { id: 'coop-delivery-1', title: 'Chuyến hàng đầu tiên', stage: 0, objective: 'Đến điểm nhận hàng ở quảng trường Ánh Dương (đồng đội có thể vào sau)', target: { x: 14, y: 0, z: 28 }, progress: 0, completed: [], reward: 650 };
@@ -424,8 +445,15 @@ function applyRestore(room: Room, data: RoomRestoreData) {
     // Keep the canonical fleet; overlay saved position/color/health by id.
     for (const saved of data.vehicles) {
       const v = room.vehicles.find(x => x.id === saved.id);
-      if (v) { v.pos = { ...saved.pos }; v.yaw = saved.yaw; v.color = saved.color; v.health = saved.health; v.speed = 0; v.steer = 0; v.driver = null; v.passenger = null; }
+      if (v) { v.pos = { ...saved.pos }; v.yaw = saved.yaw; v.color = saved.color; v.health = saved.health; v.speed = 0; v.steer = 0; v.driver = null; v.passenger = null;
+        v.stolen = saved.stolen; v.stolenBy = saved.stolenBy; v.sourceId = saved.sourceId;
+        v.heat = saved.heat; v.condition = saved.condition; v.soldUntil = saved.soldUntil; }
+      else if (saved.stolen && THEFT_KINDS.has(saved.kind) && room.vehicles.length < 16) {
+        room.vehicles.push({ ...saved, pos: { ...saved.pos }, speed: 0, steer: 0,
+          driver: null, passenger: null });
+      }
     }
+    reviveSoldVehicles(room);
   }
   room.world = { ...data.world };
   room.progress = new Map(data.progress.map(p => [p.key, { by: p.by, at: p.at }]));
@@ -689,6 +717,7 @@ loadRooms();
 /** Per-recipient snapshot. Hide-and-seek: the seeker must not learn the
  *  hider's position through player state OR through the vehicle they sit in. */
 function snapshot(room: Room, forPlayerId = '', includeProgress = true): RoomSnapshot {
+  reviveSoldVehicles(room);
   const hs = room.hideSeek;
   const hideActive = !!hs && Date.now() < hs.until && forPlayerId === hs.seeker;
   const dummy = { x: 0, y: 0, z: 40 };
@@ -934,6 +963,7 @@ function refillCredit(client: Client, maxSpeed: number, now: number): number {
 }
 
 function handleInput(room: Room, client: Client, player: PlayerState, msg: Extract<ClientMessage, { type: 'input' }>) {
+  reviveSoldVehicles(room);
   if (!isVec3(msg.pos) || !isFiniteNumber(msg.seq)) return;
   const seq = Math.floor(msg.seq);
   if (player.seq > 0 && seq <= player.seq) return; // stale/duplicate (loss + retry, reordered timers)
@@ -957,7 +987,7 @@ function handleInput(room: Room, client: Client, player: PlayerState, msg: Extra
   const seat = msg.seat === 0 || msg.seat === 1 ? msg.seat : null;
   if (typeof msg.vehicleId === 'string' && msg.vehicleId) {
     const v = room.vehicles.find(v => v.id === msg.vehicleId);
-    if (!v || seat === null) {
+    if (!v || seat === null || (v.soldUntil && v.soldUntil > now)) {
       clearVehicleSeats(room, player.id);
       player.vehicleId = null;
     } else {
@@ -1112,6 +1142,7 @@ function housingRateNotice(client: Client, now: number) {
 
 function handleInteract(room: Room, client: Client, player: PlayerState, msg: Extract<ClientMessage, { type: 'interact' }>) {
   const now = Date.now();
+  reviveSoldVehicles(room, now);
   const target = sanitizeText(msg.target, 64);
   const action = typeof msg.action === 'string' ? msg.action : '';
   const data = (msg.data && typeof msg.data === 'object' ? msg.data : {}) as Record<string, unknown>;
@@ -1142,7 +1173,8 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
   }
   if (now - client.interactWindowStart > 5000) { client.interactWindowStart = now; client.interactCount = 0; }
   if (++client.interactCount > 12) return; // legit bursts are 1-2; this only stops spam/griefing
-  if (!target || !['mission', 'weather', 'time', 'progress', 'hide-seek', 'waypoint'].includes(action)) return;
+  if (!target || !['mission', 'weather', 'time', 'progress', 'hide-seek', 'waypoint',
+    'theft-claim', 'theft-spawn', 'theft-chop', 'theft-impound'].includes(action)) return;
 
   // Physical interaction conflict: one player at a time per target. World
   // settings and progress are exempt — they have their own authority rules
@@ -1209,6 +1241,114 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
     case 'waypoint':
       notice(room, `${player.name} đã chia sẻ một điểm đến.`);
       break;
+    case 'theft-claim': case 'theft-spawn': case 'theft-chop': case 'theft-impound': {
+      // Server authority for the fictional stolen-vehicle loop. The client
+      // owns lockpick timing/wanted/payout rules; the server owns whether
+      // this room vehicle exists, is hot, is sold/impounded, and who took
+      // it — so a partner race cannot chop (pay out) the same car twice.
+      const near = (x: number, z: number, r: number) =>
+        Math.hypot(player.pos.x - x, player.pos.z - z) <= r;
+      const heat = isFiniteNumber(data.heat) ? clamp(Math.round(data.heat), 1, 5) : 1;
+      const condition = isFiniteNumber(data.condition) ? clamp(data.condition, 5, 100) : 88;
+      const ack = (event: string, v: VehicleState, extra = '') =>
+        send(client, { type: 'notice',
+          message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || heat}|${v.stolenBy || ''}${extra}|server` });
+      const peerNotice = (event: string, v: VehicleState, extra = '') => {
+        const peer = connectedPeer(room, player.id);
+        if (peer) send(peer, { type: 'notice',
+          message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || heat}${extra}|${player.id}` });
+      };
+      const reject = (event: string, id: string, why: string) =>
+        send(client, { type: 'notice', message: `§M|${event}|${id}|${why}|server` });
+      if (action === 'theft-spawn') {
+        const kind = typeof data.kind === 'string' ? data.kind : '';
+        const sourceId = typeof data.sourceId === 'string' && /^traffic-\d{1,3}$/.test(data.sourceId)
+          ? data.sourceId : '';
+        const x = isFiniteNumber(data.x) ? clamp(data.x, -WORLD_LIMIT, WORLD_LIMIT) : NaN;
+        const z = isFiniteNumber(data.z) ? clamp(data.z, -WORLD_LIMIT, WORLD_LIMIT) : NaN;
+        const id = sourceId ? 'stolen-' + sourceId : '';
+        if (!THEFT_KINDS.has(kind) || !sourceId || !Number.isFinite(x) || !Number.isFinite(z)
+            || !near(x, z, 18)) { reject('theft-reject', id || 'traffic', 'invalid'); break; }
+        let v = room.vehicles.find(v => v.id === id);
+        if (v && v.stolen && !v.soldUntil) { ack('theft-ack', v); break; } // idempotent retry
+        if (room.vehicles.length >= 16
+            || room.vehicles.filter(v => v.stolen && !v.soldUntil).length >= 6) {
+          reject('theft-reject', id, 'cap'); break;
+        }
+        const color = typeof data.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.color)
+          ? data.color.toLowerCase() : '#8a8f94';
+        v = { id, kind, pos: { x, y: 0, z },
+          yaw: isFiniteNumber(data.yaw) ? data.yaw : 0, speed: 0, steer: 0,
+          driver: null, passenger: null, color,
+          plate: sanitizeText(data.plate, 12, 'VD-2026'), health: condition,
+          stolen: true, stolenBy: player.id, sourceId, heat, condition };
+        room.vehicles.push(v);
+        room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
+        ack('theft-ack', v); peerNotice('theft-stolen', v);
+        break;
+      }
+      const v = room.vehicles.find(v => v.id === target);
+      if (!v || !THEFT_KINDS.has(v.kind) || (v.soldUntil && v.soldUntil > now)) {
+        reject('theft-reject', target, 'missing'); break;
+      }
+      if (action === 'theft-claim') {
+        const occupiedByOther = [v.driver, v.passenger]
+          .some(id => id && id !== player.id);
+        if (!near(v.pos.x, v.pos.z, 16) || occupiedByOther) {
+          reject('theft-reject', v.id, occupiedByOther ? 'occupied' : 'far'); break;
+        }
+        const already = !!v.stolen;
+        v.stolen = true; v.stolenBy = v.stolenBy || player.id;
+        v.heat = Math.max(v.heat || 0, heat); v.condition = condition;
+        v.health = condition;
+        room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
+        ack('theft-ack', v);
+        if (!already) peerNotice('theft-stolen', v);
+        break;
+      }
+      if (!v.stolen) { reject('theft-reject', v.id, 'not-stolen'); break; }
+      const aboard = v.driver === player.id || v.passenger === player.id;
+      if (action === 'theft-chop') {
+        const atShop = CHOP_SHOPS.some(shop =>
+          Math.hypot(v.pos.x - shop.x, v.pos.z - shop.z) <= 20);
+        if (!atShop || (!aboard && !near(v.pos.x, v.pos.z, 18)) || Math.abs(v.speed) > 4) {
+          reject('theft-chop-reject', v.id, !atShop ? 'shop' : 'far'); break;
+        }
+        const partnerDirty = isFiniteNumber(data.partnerDirty)
+          ? clamp(Math.round(data.partnerDirty), 0, 10000) : 0;
+        const sold = { ...v, pos: { ...v.pos } };
+        if (/^veh-\d$/.test(v.id)) {
+          v.soldUntil = now + 20 * 60_000; v.speed = 0; v.steer = 0;
+          v.driver = null; v.passenger = null;
+          for (const p of room.players.values())
+            if (p.vehicleId === v.id) p.vehicleId = null;
+        } else {
+          room.vehicles = room.vehicles.filter(x => x.id !== v.id);
+          for (const p of room.players.values())
+            if (p.vehicleId === v.id) p.vehicleId = null;
+        }
+        room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
+        ack('theft-chop-ack', sold, '|' + partnerDirty);
+        peerNotice('theft-chopped', sold, '|' + partnerDirty);
+        break;
+      }
+      // theft-impound (police bust / owner recovery)
+      if (!aboard && !near(v.pos.x, v.pos.z, 24)) {
+        reject('theft-reject', v.id, 'far'); break;
+      }
+      const impounded = { ...v, pos: { ...v.pos } };
+      if (/^veh-\d$/.test(v.id)) {
+        v.soldUntil = now + 20 * 60_000; v.speed = 0; v.steer = 0;
+        v.driver = null; v.passenger = null;
+      } else room.vehicles = room.vehicles.filter(x => x.id !== v.id);
+      for (const p of room.players.values())
+        if (p.vehicleId === v.id) p.vehicleId = null;
+      room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
+      ack('theft-impound-ack', impounded);
+      peerNotice('theft-impounded', impounded);
+      break;
+    }
+
   }
 }
 

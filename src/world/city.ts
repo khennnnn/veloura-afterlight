@@ -4,8 +4,10 @@ import { seededRandom } from '../core/systems';
 
 // hw/hd: axis-aligned extents (spatial hash/camera/LOS). r: exact radius
 // for round solids — life.ts tests those circle-vs-circle so the square
-// corners never block empty air (tower/fountain/lighthouse).
-export type Collider={x:number;z:number;hw:number;hd:number;y0:number;y1:number;id:string;r?:number};
+// corners never block empty air (tower/fountain/lighthouse). obb: exact
+// rotated footprint for long props (bench/planter/fence) — life.ts tests
+// circle-vs-OBB so segment-square corners never seal a passable gap.
+export type Collider={x:number;z:number;hw:number;hd:number;y0:number;y1:number;id:string;r?:number;obb?:{ux:number;uz:number;hl:number;hw:number}};
 export type Interactable={id:string;label:string;x:number;y:number;z:number;kind:string;data?:any};
 export type District={name:string;x:number;z:number;radius:number;desc:string;ambient:string};
 export const DISTRICTS:District[]=[
@@ -41,9 +43,9 @@ function facadeTexture(base:string,trim:string,seed:number){ const rnd=seededRan
  for(let i=0;i<1500;i++){c.fillStyle=`rgba(${40+rnd()*60|0},${35+rnd()*45|0},${30+rnd()*35|0},${.02+rnd()*.05})`;c.fillRect(rnd()*w,rnd()*h,2,2);}
  // large tonal patchwork first: repaired render fields, never one flat fill
  for(let i=0;i<11;i++){const x=rnd()*w,y=rnd()*h,pw=70+rnd()*170,ph=50+rnd()*130;
-   c.fillStyle=rnd()>.5?`rgba(255,250,238,${.06+rnd()*.08})`:`rgba(52,46,38,${.06+rnd()*.09})`;
+   c.fillStyle=rnd()>.5?`rgba(255,250,238,${.1+rnd()*.12})`:`rgba(52,46,38,${.1+rnd()*.13})`;
    c.fillRect(x,y,pw,ph);c.strokeStyle='rgba(66,58,48,.18)';c.lineWidth=1;c.strokeRect(x,y,pw,ph);}
- c.strokeStyle='rgba(70,62,52,.10)';c.lineWidth=1.2; // faint vertical panel seams
+ c.strokeStyle='rgba(70,62,52,.2)';c.lineWidth=1.6; // vertical panel seams, readable at street distance
  for(let x=64;x<w;x+=128){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}
  if(variant===2){c.strokeStyle='rgba(70,60,50,.11)';c.lineWidth=1.2; // tiled old-town wall
    for(let y=0;y<h;y+=26){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
@@ -59,7 +61,7 @@ function facadeTexture(base:string,trim:string,seed:number){ const rnd=seededRan
    c.fillStyle=`rgba(118,90,70,${.06+rnd()*.09})`;c.fillRect(x,y,pw,ph);
    c.strokeStyle='rgba(70,52,40,.28)';c.lineWidth=1;
    for(let yy=y+8;yy<y+ph;yy+=9){c.beginPath();c.moveTo(x,yy);c.lineTo(x+pw,yy);c.stroke();}}
- for(let i=0;i<14;i++){c.fillStyle=`rgba(55,48,40,${.04+rnd()*.09})`;const x=rnd()*w; // rain streaks
+ for(let i=0;i<20;i++){c.fillStyle=`rgba(55,48,40,${.07+rnd()*.11})`;const x=rnd()*w; // rain streaks
    c.fillRect(x,rnd()*h*.4,2+rnd()*6,60+rnd()*220);}
  for(let i=0;i<6;i++){c.strokeStyle=`rgba(52,46,40,${.16+rnd()*.14})`;c.lineWidth=1.2; // hairline cracks
    let x=rnd()*w,y=rnd()*h*.6;c.beginPath();c.moveTo(x,y);
@@ -524,12 +526,12 @@ function sprayTexture(kind:'leaf'|'pine'){
   // leaf detail on top, not a see-through fan of stickers. Zero extra tri.
   // Sparse dark speckle only: the old 1900-ellipse underlayer passed
   // alphaTest as one solid fan = the flat 'plate' canopy read.
-  for(let i=0;i<1150;i++){const a=(rnd()-.5)*2.7,reach=Math.pow(rnd(),.62);
+  for(let i=0;i<2400;i++){const a=(rnd()-.5)*2.7,reach=Math.pow(rnd(),.55);
     const x=w/2+Math.sin(a)*238*reach,y=h-46-Math.cos(a)*330*reach;
     const rim=Math.hypot((x-w/2)/250,(y-h*.5)/254);
-    if(rim>.88&&rnd()<(rim-.88)*3.4)continue;
-    c.fillStyle=darkTones[(rnd()*3)|0];c.globalAlpha=.26+rnd()*.18;
-    c.beginPath();c.ellipse(x,y,5+rnd()*7,3.5+rnd()*5,rnd()*3.14,0,7);c.fill();}
+    if(rim>.84&&rnd()<(rim-.84)*4.2)continue; // ragged rim, dense heart
+    c.fillStyle=darkTones[(rnd()*3)|0];c.globalAlpha=.5+rnd()*.3;
+    c.beginPath();c.ellipse(x,y,4+rnd()*5.5,3+rnd()*4,rnd()*3.14,0,7);c.fill();}
   c.globalAlpha=1;
   for(let layer=0;layer<2;layer++)for(let tw=0;tw<74;tw++){
     if(rnd()>.985)continue; // rare missing twig: gaps live between cards, not inside them
@@ -538,14 +540,14 @@ function sprayTexture(kind:'leaf'|'pine'){
     c.strokeStyle=layer?'rgba(88,74,56,.92)':'rgba(64,54,42,.85)';
     c.lineWidth=layer?3:3.8;c.beginPath();
     c.moveTo(w/2,h-36);c.quadraticCurveTo(w/2+Math.sin(a)*108,h-184,ex,ey);c.stroke();
-    for(let i=0;i<170;i++){const t=.05+.95*Math.pow(rnd(),.8);
+    for(let i=0;i<210;i++){const t=.05+.95*Math.pow(rnd(),.8);
       const bx=w/2+(ex-w/2)*t,by=(h-36)+(ey-h+36)*t;
       // ragged card silhouette: leaves thin out toward the card rim so the
       // quad edge never reads as a cut-out plate against the sky
       const rim=Math.hypot((bx-w/2)/248,(by-h*.52)/252);
       if(rim>.86&&rnd()<(rim-.86)*2.4)continue;
       for(const sd of[-1,1]){if(rnd()>.76)continue;
-        const la=a+sd*(.5+rnd()*.85),ll=(18+rnd()*12)*(layer?1:.9),lw=ll*.46;
+        const la=a+sd*(.5+rnd()*.85),ll=(15+rnd()*10)*(layer?1:.9),lw=ll*.6; // wider, shorter leaves: spray mass, not hanging plates
         const tx=bx+Math.sin(la)*ll,ty=by-Math.cos(la)*ll;
         const px=Math.cos(la)*lw,py=Math.sin(la)*lw;
         c.fillStyle=rnd()>.965?'#c2b28c':(layer?tones:darkTones)[(rnd()*(layer?7:3))|0];
@@ -917,13 +919,13 @@ export class CityBuilder {
  private sprayMats=new Map<string,THREE.Material>(); private sprayMatSet=new Set<THREE.Material>();
  sprayMat(kind:'leaf'|'pine'){let m=this.sprayMats.get(kind);
    if(!m){const tex=sprayTexture(kind);
-     m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.26,
+     m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.2,
        vertexColors:true,side:THREE.DoubleSide,roughness:.94,metalness:0,
        envMapIntensity:.38,emissive:0xffffff,emissiveIntensity:.025}),true);
      (m as THREE.MeshStandardMaterial).color.setRGB(1.06,1.12,1.0);
      this.sprayMats.set(kind,m);this.sprayMatSet.add(m);
      this.depthMats.set(m,new THREE.MeshDepthMaterial({
-       depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.3}));}
+       depthPacking:THREE.RGBADepthPacking,map:tex,alphaTest:.22}));}
    return m;}
  leafCluster(x:number,y:number,z:number,r:number,_mat?:THREE.Material,sx=1,sy=.72,sz=1,kind:'leaf'|'pine'='leaf'){
    this.stats.leafClusters++;
@@ -935,10 +937,10 @@ export class CityBuilder {
    // Near canopy denser with SMALLER cards (centre shots read sparse/twiggy:
    // see-through crowns, bright plates); far canopy pays with fewer, bigger
    // cards. Streaming LOD then thins earlier, so Low/Medium tri still falls.
-   const near=d2<5625, lod=near?1.72:d2<16900?.035:d2<42025?.01:d2<108900?.004:.003; // far canopy pays for denser near cards
+   const near=d2<5625, lod=near?1.55:d2<16900?.035:d2<42025?.01:d2<108900?.004:.003; // wider cards + denser spray texture carry coverage, fewer quads pay for plaza density
    // Same quad count, more coverage per quad: bigger/wider cards over a
    // denser spray texture. Centre crowns read as bare twigs + sparse plates.
-   const quadScale=near?1.3:d2<16900?3.3:d2<42025?5.2:d2<108900?6.4:7.6; // near cards ~0.42m: more, smaller sprays, no plates
+   const quadScale=near?1.3:d2<16900?2.7:d2<42025?3.8:d2<108900?4.6:5.4; // far cards shrank: giant pale plates on the horizon read as white confetti
    const small=r<.78; // planter/bush/pot clusters: big cards overflowed the rim
    const n=Math.max(flat?(near?15:4):(near?(small?15:26):4),
      Math.min(near?82:16,Math.round(28*Math.pow(r,1.2)*(flat?.42:small?.95:near?.72:1)*(kind==='pine'?.9:1)*lod)
@@ -946,15 +948,15 @@ export class CityBuilder {
    this.stats.leafQuads+=n;
    // Palette as sRGB bytes (the stored vertex-colour encoding): lerp + shade in
    // byte space, no THREE.Color churn, pushGeo takes the uint8 fast path.
-   const dark=kind==='pine'?[50,80,58]:[54,84,58], mid=kind==='pine'?[80,118,86]:[86,122,84],
-     lite=kind==='pine'?[128,160,114]:[138,168,116], dry=[118,100,70], warm=[138,124,80]; // deep desaturated greens, no lime plates
+   const dark=kind==='pine'?[52,82,60]:[58,88,62], mid=kind==='pine'?[82,120,88]:[92,128,88],
+     lite=kind==='pine'?[130,162,116]:[146,174,122], dry=[118,100,70], warm=[138,124,80]; // lifted/desaturated: crowns were near-black against sky
    const ns=9+((this.rnd()*5)|0),centers=new Float32Array(ns*3); // fewer, wider lobes = clumpy crown with real gaps between
    for(let i=0;i<ns;i++){const a=this.rnd()*Math.PI*2,rr=(.14+this.rnd()*.66)*r;
      centers[i*3]=Math.cos(a)*rr*sx;centers[i*3+1]=(this.rnd()-.4)*r*sy*1.3;
      centers[i*3+2]=Math.sin(a)*rr*sz;}
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6),uv=new Float32Array(n*8);
-   const spread=near?.4:.52;
+   const spread=near?.36:.46; // tighter lobes: cards overlap into mass instead of floating apart
    for(let i=0;i<n;i++){const ci=((this.rnd()*ns)|0)*3;
      const g3=()=>(this.rnd()+this.rnd()+this.rnd()-1.5)/1.5; // cheap gaussian
      let px=centers[ci]+g3()*r*spread*sx,py=centers[ci+1]+g3()*r*spread*sy,
@@ -966,17 +968,17 @@ export class CityBuilder {
      // read as a hollow ball of plates; layered depth reads as a real crown.
      const layerR=this.rnd();
      // Fewer hidden core cards, more mid/rim where the eye actually lands.
-     const layer=flat?1:layerR<.1?0:layerR<.66?1:2;
+     const layer=flat?1:layerR<.14?0:layerR<.72?1:2; // mid mass carries the crown; rim is a ragged edge, not the whole tree
      if(flat)py*=.52; // scrub mats keep vertical relief, not a flat plate
-     if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.28:layer===1?.56+this.rnd()*.27:.78+this.rnd()*.16;
+     if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.26:layer===1?.52+this.rnd()*.26:.7+this.rnd()*.15; // rim cards stay attached to the crown
        const k=shell/en;px*=k;py*=k;pz*=k;en=Math.min(1,shell);}
-     const layerCard=(layer===0?.72:layer===2?.84:.94)*(small?1.02:flat?.72:1);
+     const layerCard=(layer===0?.72:layer===2?.74:.94)*(small?.78:flat?.72:1); // planter/pot cards overflowed rims as plates
      const layerTone=layer===0?-.3:layer===2?.16:0;
      let ox=px/(sx*sx),oy=py/Math.max(sy,.3),oz=pz/(sz*sz);
      let ol=Math.hypot(ox,oy,oz);
      if(ol<.1){ox=this.rnd()-.5;oy=1;oz=this.rnd()-.5;ol=Math.hypot(ox,oy,oz);}
      ox/=ol;oy/=ol;oz/=ol;
-     let nx=ox*.92+(this.rnd()-.5)*.55,ny=oy*.72+.38+this.rnd()*.3,nz=oz*.92+(this.rnd()-.5)*.55; // spherical+up normals: no random black cards
+     let nx=ox*.92+(this.rnd()-.5)*.5,ny=oy*.72+.5+this.rnd()*.3,nz=oz*.92+(this.rnd()-.5)*.5; // spherical+up normals: no random black cards
      if(flat){nx*=.45;nz*=.45;ny=Math.abs(ny)+.75;} // scrub mats hug the ground
      const nl=Math.hypot(nx,ny,nz)||1;nx/=nl;ny/=nl;nz/=nl;
      // tangent = normal x ref
@@ -991,7 +993,7 @@ export class CityBuilder {
      // Random roll around the twig axis: cards used to all face tangentially
      // outward, so a crown read as flat plates aimed at the camera. Rolled
      // cards intersect at varied angles = volumetric mass from every side.
-     {const roll=(this.rnd()-.5)*(flat?1.05:1.7),cr2=Math.cos(roll),sr2=Math.sin(roll);
+     {const roll=(this.rnd()-.5)*(flat?1.05:1.15),cr2=Math.cos(roll),sr2=Math.sin(roll); // extreme roll hung cards vertical like plates
       const dot=tx*lx+ty*ly+tz*lz;
       const cxr=ly*tz-lz*ty,cyr=lz*tx-lx*tz,czr=lx*ty-ly*tx;
       tx=tx*cr2+cxr*sr2+lx*dot*(1-cr2);ty=ty*cr2+cyr*sr2+ly*dot*(1-cr2);
@@ -1000,7 +1002,7 @@ export class CityBuilder {
      // toward the tip, tip curled out of plane, rim cards droop a little.
      const L=(kind==='pine'?.44+this.rnd()*.16:.33+Math.pow(this.rnd(),1.5)*.14)*(flat?.66:1)
        *Math.min(1.15,Math.max(.58,r*1.05))*quadScale*layerCard;
-     const W=L*(kind==='pine'?.6:.54+this.rnd()*.12),cx=x+px,cy=y+py,cz=z+pz,o=i*12;
+     const W=L*(kind==='pine'?.62:.62+this.rnd()*.12),cx=x+px,cy=y+py,cz=z+pz,o=i*12; // wider cards overlap: coverage per tri up
      const flip=this.rnd()>.5?1:-1,tw=(this.rnd()-.5)*W*.34;
      const bx=cx-lx*L/2,by=cy-ly*L/2,bz=cz-lz*L/2;
      const ex=cx+lx*L/2+nx*L*.16,ey=cy+ly*L/2+ny*L*.16,ez=cz+lz*L/2+nz*L*.16;
@@ -1021,7 +1023,7 @@ export class CityBuilder {
      else if(sunT<.5){const t=sunT*2;cr=dark[0]+(mid[0]-dark[0])*t;cg=dark[1]+(mid[1]-dark[1])*t;cb=dark[2]+(mid[2]-dark[2])*t;}
      else{const t=(sunT-.5)*2;cr=mid[0]+(lite[0]-mid[0])*t;cg=mid[1]+(lite[1]-mid[1])*t;cb=mid[2]+(lite[2]-mid[2])*t;
        if(en>.82&&py>0){const w2=(en-.82)*1.6;cr+=(warm[0]-cr)*w2;cg+=(warm[1]-cg)*w2;cb+=(warm[2]-cb)*w2;}}
-     const flatDim=flat?.82:1;cr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim);
+     const flatDim=(flat?.82:1)*(near?1:.58); // far canopy much darker: distant crowns washed white against the skycr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim); // far canopy darker: sunlit giant cards washed white
      col[o]=cr*.8;col[o+1]=cg*.8;col[o+2]=cb*.8; // shaded twig base -> lit tip gradient
      col[o+3]=cr*.92;col[o+4]=cg*.92;col[o+5]=cb*.92;
      col[o+6]=Math.min(255,cr*1.1);col[o+7]=Math.min(255,cg*1.1);col[o+8]=Math.min(255,cb*1.1);
@@ -1041,7 +1043,7 @@ export class CityBuilder {
  frond(x:number,y:number,z:number,len:number,wid:number,a:number,droop:number,roll=0){
    this.stats.fronds++;
    let d2=1e18;for(const d of DISTRICTS){const dx=x-d.x,dz=z-d.z,dd=dx*dx+dz*dz;if(dd<d2)d2=dd;}
-   const pairs=d2<25600?28:9,n=pairs*2+3; // near palms: dense feather (wider leaflets pay for fewer pairs); far: silhouette only
+   const pairs=d2<25600?34:9,n=pairs*2+3; // near palms: dense feather; far: silhouette only
    this.stats.leafQuads+=n;
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6);
@@ -1063,7 +1065,7 @@ export class CityBuilder {
        const sweep=.62-t*.18; // leaflets angle toward the tip
        let dx=Math.sin(sweep),dy=-.1-t*.42,dz=sd*Math.cos(sweep);
        const dl=Math.hypot(dx,dy,dz);dx/=dl;dy/=dl;dz/=dl;
-       const wdt=.035+wid*.02,sx2=-dz*wdt,sz2=dx*wdt; // wider leaflets cover the fewer pairs, sky gaps remain
+       const wdt=.018+wid*.011,sx2=-dz*wdt,sz2=dx*wdt; // narrow leaflets: wide ones read as green paper triangles
        const mix=Math.min(1,.25+t*.55+this.rnd()*.25),tc=t>.82?tipC:lite;
        quad([px,py,0, px+sx2,py+.02,sz2, px+dx*ll,py+dy*ll,dz*ll, px-sx2,py+.02,-sz2],
          0,.88,sd*.48,
@@ -1224,7 +1226,7 @@ export class CityBuilder {
      for(const dz of[-.21,.21]){this.tube(cx2-face*.24,gy+.02,z+dz,cx2-face*.26,gy+.98,z+dz,.026,this.mat('#3a4046',.45,.6),4);
        this.tube(cx2+face*.22,gy+.02,z+dz,cx2+face*.2,gy+.46,z+dz,.026,this.mat('#3a4046',.45,.6),4);
        this.tube(cx2-face*.26,gy+.66,z+dz,cx2+face*.22,gy+.66,z+dz,.022,this.mat('#3a4046',.45,.6),4);}}
-   this.contact(x,z,1.55,.8);this.collider(x,z,1.5,.72,gy+1.05);}
+   this.contact(x,z,1.55,.8);this.colliderCircle(x,z,.66,gy+1.05);for(const dx of[-1.12,1.12])this.collider(x+dx,z,.29,.27,gy+1.05);}
  // Concrete planter: plinth feet, drainage slots, rim lip, recessed soil and
  // a two-layer shrub (dark base mass + lighter top sprays) rooted below the
  // rim. Centres stay inside the rim footprint; only alpha-card spill crosses
@@ -1254,7 +1256,7 @@ export class CityBuilder {
    for(let i=0;i<5;i++){const lx=(this.rnd()-.5)*1.15*s,lz=(this.rnd()-.5)*.34*s;
      const [px2,pz2]=L(lx,lz);
      this.sphere(px2,gy+(.92+this.rnd()*.16)*s,pz2,.035*s,this.mat(['#b98a92','#c9b18a','#a8b09a'][i%3],.85));}
-   this.contact(x,z,1.08*s,.62,ry);this.colliderSegs(x,z,c,-sn,.93*s,.5*s,gy+.85*s);}
+   this.contact(x,z,1.08*s,.62,ry);this.colliderSegs(x,z,c,-sn,.93*s,.49*s,gy+.85*s);}
  // Cylinder stretched between two world points: wires, rails, bike frames, crane cables.
  private tubeA=new THREE.Vector3(); private tubeB=new THREE.Vector3();
  private tubeQ=new THREE.Quaternion(); private static UP=new THREE.Vector3(0,1,0);
@@ -1341,16 +1343,16 @@ export class CityBuilder {
    this.collider(x,z,.4,.4,gy+6*scale);}
  collider(x:number,z:number,hw:number,hd:number,y1=30){this.colliders.push({x,z,hw,hd,y0:0,y1,id:'c'+(++this.id)});}
  colliderCircle(x:number,z:number,r:number,y1=30){this.colliders.push({x,z,hw:r,hd:r,y0:0,y1,id:'c'+(++this.id),r});}
- // Rotated long prop (bench/planter/bike/boat/fence...): colliders are
- // axis-aligned, so one box at the centre either leaves the ends
- // walk-through (ry~90deg) or blocks empty corners. A short chain of
- // square segments along the prop's long axis tracks the visual at any
- // angle with no OBB plumbing through Game/camera/LOS.
+ // Rotated long prop (bench/planter/bike/boat/fence...): one exact OBB
+ // (life.ts circle-vs-OBB). The old chain of square AABB segments
+ // inflated ends/corners by up to ~0.2m and sealed bench-planter gaps
+ // that look passable. hw/hd stay the OBB's axis-aligned bounds for
+ // spatial hash / camera / LOS consumers.
  colliderSegs(x:number,z:number,dirX:number,dirZ:number,halfLen:number,halfWid:number,y1=30){
-   const n=Math.max(1,Math.ceil(halfLen/Math.max(.18,halfWid)));
-   const half=Math.max(halfWid,halfLen/n)*1.04;
-   for(let i=0;i<n;i++){const t=n===1?0:-halfLen+halfLen*2*(i+.5)/n;
-     this.collider(x+dirX*t,z+dirZ*t,half,half,y1);}}
+   const len=Math.hypot(dirX,dirZ)||1,ux=dirX/len,uz=dirZ/len;
+   this.colliders.push({x,z,hw:Math.abs(ux)*halfLen+Math.abs(uz)*halfWid,
+     hd:Math.abs(uz)*halfLen+Math.abs(ux)*halfWid,y0:0,y1,id:'c'+(++this.id),
+     obb:{ux,uz,hl:halfLen,hw:halfWid}});}
  interact(id:string,label:string,x:number,z:number,kind:string,data?:any,y=1){this.interactables.push({id,label,x,y,z,kind,data});}
  // Sign atlas: every unique sign used to be its own texture+material+bucket
  // (31 draws in the centre chunks). Signs now paint into 2048px atlas pages
@@ -1408,21 +1410,35 @@ export class CityBuilder {
  private facadeMat(style:number,x:number,z:number){
    // Vietnamese street palette: mint, ochre, terracotta, cream, dusty blue,
    // sage, rose clay — hue-diverse but weathered, never candy or macaron.
-   const palettes=[['#a3967e','#6b5a48'],['#7d9688','#4a6658'],['#9c7a5c','#71543f'],['#758a99','#475e6c'],['#ab9c82','#75644e'],['#91806c','#625244'],
-     ['#879578','#5a6a50'],['#a07c68','#75584a'],['#778e9a','#4a606c'],['#b3a48c','#74644e'],['#8c7c64','#5e5040'],['#9a7e64','#6a5442'],
-     ['#7a8f80','#52665a'],['#a08e6e','#6c5c44'],['#8f8288','#5e545a'],['#6d8594','#455c6a']];
+   // Palette entries are TARGET final albedo (sRGB), light and hue-diverse:
+   // only 3 of 16 are warm brown/ochre, the rest cream/mint/sage/dusty-blue/
+   // greige/rose so a whole district never reads as one orange field.
+   const palettes=[['#c9bda6','#7a6a55'],['#9fb8a6','#5d7466'],['#ac8a76','#7d5a44'],['#93a9b8','#5a707e'],['#d3c3a5','#7d6c52'],['#b3a894','#6e6455'],
+     ['#a3b195','#64735a'],['#bda69c','#7d5f54'],['#879cab','#546a76'],['#d8c8ab','#827052'],['#a99a86','#6a5f4e'],['#bfa27e','#7d6444'],
+     ['#93ac9c','#5a6e62'],['#d6c39c','#7d6a4c'],['#aca0a4','#6a5f66'],['#7f97a6','#4e626e']];
    const pi=((style%palettes.length)+palettes.length)%palettes.length;
    // 4 neutral plaster variants (tiled/stone/pilaster/plain) tinted per palette
    // by vertex colour: 24 facade materials/textures -> 4, same colour variety.
-   const variant=(pi+(Math.abs(Math.floor(x*1.7+z*2.3+style*7))%2))%4, k=pi+'|'+variant;
+   let variant=(pi+(Math.abs(Math.floor(x*1.7+z*2.3+style*7))%2))%4;
+   // Brick was ~1/4 of all facades and its fired-clay map multiplied by a
+   // warm palette tint made whole streets orange. Brick is now an accent
+   // (~1/10 of buildings, deterministic per lot); the rest fall back to
+   // plaster so mint/blue/cream lots stay their own hue.
+   if(variant===2&&Math.abs(Math.sin(x*12.9898+z*78.233+style*3.7)*43758.5453)%1>.38)variant=0;
+   const k=pi+'|'+variant;
    if(!this.facadeMats.has(k)){
-     const col=new THREE.Color(palettes[pi][0]);
-     col.r=Math.min(1,col.r*1.02);col.g=Math.min(1,col.g*1.03);col.b=Math.min(1,col.b*1.05); // compensate neutral base, keep hue
-     {const g=(col.r+col.g+col.b)/3;col.r=(col.r+(g-col.r)*.3)*1.0;col.g=(col.g+(g-col.g)*.3)*1.0;col.b=(col.b+(g-col.b)*.3)*1.02;} // weathered but hue-true: .62 grey-out turned mint/blue/sage lots into one brown slab field
+     // Vertex colour multiplies the diffuse map. The old code fed the raw
+     // palette colour (linear ~.34/.20/.11 for a mid brown) into a mid-grey
+     // map, so albedo landed ~half the intended value at double saturation
+     // = dark orange slabs. Divide the target albedo by the map's average
+     // colour (measured: plaster 204/200/193, brick 167/142/114, painted
+     // canvas ~201/197/186) so the wall actually renders at palette value.
+     const mapAvg=variant===2?[.66,.56,.45]:variant===0?[.80,.78,.76]:[.79,.77,.73];
+     const col=new THREE.Color(palettes[pi][0]).convertLinearToSRGB();
+     if(variant===2){col.r=col.r*.3+mapAvg[0]*.7;col.g=col.g*.3+mapAvg[1]*.7;col.b=col.b*.3+mapAvg[2]*.7;} // brick hue leads, palette only nudges
+     col.r=Math.min(1,col.r/mapAvg[0]);col.g=Math.min(1,col.g/mapAvg[1]);col.b=Math.min(1,col.b/mapAvg[2]);
+     col.convertSRGBToLinear();
      if(variant===0||variant===2){const pre=variant===2?'brick':'plaster';
-       // Brick keeps more of its own fired-clay hue: palette tint is softened
-       // toward white so mint/blue buildings do not turn muddy brown.
-       if(variant===2){col.lerp(new THREE.Color(1,1,1),.42);col.multiplyScalar(1.18);} // keep fired-clay depth, not pale wash
        this.facadeMats.set(k,this.vcProxy(col,this.sharedMat({rough:.94,metal:.01,
          map:cc0Texture(pre+'_diffuse.webp',true),
          normalMap:cc0Texture(pre+'_normal.webp'),normalScale:variant===2?.8:.5,
@@ -1567,9 +1583,9 @@ export class CityBuilder {
    const shadeWall=(g:THREE.BufferGeometry)=>{
      const pos=g.attributes.position as THREE.BufferAttribute;
      const col=new Float32Array(pos.count*3);
-     const warm=.97+hash*.06;
+     const warm=.94+hash*.12,val=.9+((hash*7.31)%1)*.2; // per-building value + warm/cool drift: neighbours stop matching
      for(let i=0;i<pos.count;i++){const t=pos.getY(i)+.5; // unit box local y
-       const v=.78+.3*Math.pow(t,1.4);
+       const v=(.78+.3*Math.pow(t,1.4))*val;
        col[i*3]=v*warm;col[i*3+1]=v;col[i*3+2]=v*(2-warm)*.99;}
      g.setAttribute('color',new THREE.BufferAttribute(col,3));return g;};
    const wall=(ww:number,hh:number,dd:number,wx:number,wy:number,wz:number)=>{
@@ -1832,11 +1848,11 @@ export class CityBuilder {
        if(!far)this.leafCluster(ex+Math.cos(a+.7)*.66*scale,ey+(.3+this.rnd()*.4)*scale,ez+Math.sin(a+.7)*.66*scale,
          (.82+this.rnd()*.28)*scale,undefined,1.3,.8,1.1);
        if(!far)this.leafCluster(mx+Math.cos(a)*.42*scale,my+.72*scale,mz+Math.sin(a)*.42*scale,
-         (.62+this.rnd()*.22)*scale,undefined,1.3,.76,1.05);}
+         (.8+this.rnd()*.24)*scale,undefined,1.3,.8,1.08);} // mid-branch mass: bare spokes were the sparse read
      if(!far)for(let i=0;i<4;i++){const a=i/4*6.28+this.rnd()*.9,rr=(1.3+this.rnd()*.95)*scale;
        this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.08+this.rnd()*.72)*scale,forkZ+Math.sin(a)*rr,
-         (.52+this.rnd()*.22)*scale,undefined,1.3,.82,1.12);} // low skirt ring, varied heights: no flat canopy plate
-     if(!far)this.leafCluster(forkX,forkY+.8*scale,forkZ,1.05*scale,undefined,1.32,.88,1.16); // shaded heart under the fork
+         (.68+this.rnd()*.24)*scale,undefined,1.3,.84,1.12);} // low skirt ring, varied heights: no flat canopy plate
+     if(!far)this.leafCluster(forkX,forkY+.8*scale,forkZ,1.22*scale,undefined,1.32,.9,1.16); // shaded heart under the fork
      this.leafCluster(forkX,forkY+2.18*scale,forkZ,1.55*scale,undefined,1.42,.9,1.28);
      if(!far)this.leafCluster(forkX+bx*.72*scale,forkY+2.68*scale,forkZ+bz*.72*scale,.78*scale,undefined,1.14,.72,.98);
      // weathered tree pit: stone ring segments + soil (near trees only)
@@ -1878,7 +1894,7 @@ export class CityBuilder {
      const [px2,pz2]=L(dx,-.5);this.box(px2,gy+.78,pz2,.11,.62,.1,this.mat('#2f363c',.5,.55),ry);
      for(const dz of[-.3,.3]){const [fx,fz]=L(dx,dz);this.cyl(fx,gy+.04,fz,.11,.13,.08,this.mat('#2f363c',.55,.5),7);}}
    this.contact(x,z,1.45,.55,ry);
-   this.colliderSegs(x,z,c,-s,1.22,.56,gy+1.2);}
+   this.colliderSegs(x,z,c,-s,1.21,.58,gy+1.2);}
  stall(x:number,z:number,label:string,color='#9a5a48'){const gy=groundHeight(x,z);
    this.texBox(x,gy+.55,z,3.6,1.1,1.7,'wood',0,.72);
    this.box(x,gy+.18,z+.88,3.6,.36,.1,this.mat('#4e3d2c',.92)); // scuffed kick board
@@ -2477,7 +2493,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // --- Trung Tâm Ánh Dương ---
  // landmark tower with tapered shaft, ring and spire
  yield*ck();
- b.cyl(34,31,-34,7,10,62,b.mat('#55666f',.58,.24),18);
+ {const shaft=new THREE.CylinderGeometry(7,10,62,24,6,true);
+   const sp=shaft.attributes.position as THREE.BufferAttribute,sc=new Float32Array(sp.count*3);
+   for(let i=0;i<sp.count;i++){const t=sp.getY(i)/62+.5,v=.62+.5*t; // grime-dark foot -> pale crown, no flat grey tube
+     sc[i*3]=v*.94;sc[i*3+1]=v;sc[i*3+2]=v*1.06;}
+   shaft.setAttribute('color',new THREE.BufferAttribute(sc,3));
+   b.addGeo(shaft,b.mat('#7d8f99',.62,.18),34,31,-34);}
+ b.cyl(34,61.8,-34,7.05,7.05,.5,b.mat('#5d6e78',.55,.3),18); // crown cap ring
  yield*ck();
  for(let i=0;i<14;i++){yield*ck();const a=i/14*Math.PI*2;b.tube(34+Math.cos(a)*9.7,2,-34+Math.sin(a)*9.7,34+Math.cos(a)*7.25,58,-34+Math.sin(a)*7.25,.17,b.mat('#36454f',.45,.4),5);}
  // Shaft radius at height wy is 10-wy*.048; window centres must sit on it
@@ -2485,8 +2507,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(let lvl=0;lvl<10;lvl++)for(let i=0;i<14;i++){const a=i/14*Math.PI*2,wy=6.5+lvl*5.4,wr=10.02-wy*.048;
    if((i+lvl*3)%7===3)continue; // dark / unlit bays break the grid
-   b.box(34+Math.cos(a)*wr,wy,-34+Math.sin(a)*wr,1.35,2.7,.16,b.mat((i*7+lvl)%4?'#263d49':'#334e5a',.46,.14),-a+Math.PI/2);
-   b.box(34+Math.cos(a)*(wr+.05),wy+1.52,-34+Math.sin(a)*(wr+.05),1.6,.2,.18,b.mat('#33424c',.45,.4),-a+Math.PI/2);} // spandrel shadow line per floor
+   // Curved pane segment hugging the tapered shaft. Flat boxes floated
+   // their corners off the curve and caught the sun as beige plates.
+   const tl=1.5/wr,ry=Math.PI/2-a;
+   const pane=new THREE.CylinderGeometry(wr-.065+.05,wr+.065+.05,2.7,3,1,true,-tl/2,tl);
+   b.addGeo(pane,b.mat((i*7+lvl)%5?'#31434f':'#3d525f',.48,.12),34,wy,-34,0,ry,0,1,1,1,false); // matte dark glass: reflective panes blew out as beige plates in the sun
+   const spand=new THREE.CylinderGeometry(wr-.075+.06,wr+.075+.06,.2,3,1,true,-tl*.58,tl*1.16);
+   b.addGeo(spand,b.mat('#3d4c56',.5,.35),34,wy+1.52,-34,0,ry,0,1,1,1,false);} // spandrel shadow line per floor
  yield*ck();
  for(const ty of[16,30,44]){yield*ck();b.cyl(34,ty,-34,9.3-ty*.045,9.3-ty*.045,.55,b.mat('#7d94a2',.3,.35),18);}
  yield*ck();
@@ -2630,9 +2657,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
       .13+((i*29)%10)*.012,b.mat('#cfdcd6',.5),1.7,.32,1,0);}
   for(let i=0;i<8;i++){yield*ck();if(i===5||i===6)continue;const a=i/8*Math.PI*2+Math.PI/8; // flower arcs between benches; north arcs omitted: they sealed a collider pocket at (4,10)
     for(let k=-1;k<=1;k++){yield*ck();const aa=a+k*.132;
-      b.planter(Math.cos(aa)*15.2,24+Math.sin(aa)*15.2,-aa-Math.PI/2,1.02);}
+      b.planter(Math.cos(aa)*16.05,24+Math.sin(aa)*16.05,-aa-Math.PI/2,1.02);}
     for(let k=0;k<9;k++){yield*ck();const aa=a+(k-4)*.055;
-      b.sphere(Math.cos(aa)*15.2,.98,24+Math.sin(aa)*15.2,.04,
+      b.sphere(Math.cos(aa)*16.05,.98,24+Math.sin(aa)*16.05,.04,
         b.mat(['#b98a92','#c9b18a','#a85a6a','#d8d2c0'][k%4],.8));}}
   for(let i=0;i<10;i++){yield*ck();const a=i/10*Math.PI*2+.31,x=Math.cos(a)*24.6,z=24+Math.sin(a)*24.6;
     if(z>42)continue; // keep cafe row clear
@@ -2675,7 +2702,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  {for(const sd of[-1,1]){
     b.tree(sd*13.5,49.5,false,1.05);
-    b.bench(sd*7.5,46.5,Math.PI);b.planter(sd*7.5,48.1,0,1.05);
+    b.bench(sd*7.5,46.5,Math.PI);b.planter(sd*7.5,48.85,0,1.05); // 1.27m visual gap: 48.1 left a .52m slot that read passable but blocked
     b.planter(sd*4.6,50.6,0,.95);
     b.cafeSet(sd*19.5,47,sd>0?3:5);b.umbrella(sd*19.5,47,0,1.7,CANVAS[sd>0?2:4],sd*.04);} // clear of cafe-row umbrellas + stalls
   for(let i=0;i<7;i++){const x=-18+i*6;if(Math.abs(x)<3)continue;b.bollard(x,53.2);}
@@ -2690,6 +2717,24 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
      for(let k=0;k<4;k++)b.box(gx-.36+k*.24,.095,gz,.09,.03,.56,b.mat('#22282c',.7,.4),0,false);}
   for(let i=0;i<8;i++){const x=-21+i*6; // ground lights along south edge
     b.cyl(x,.058,51.8,.06,.06,.03,b.mat('#cbb98e',.4,0,.1),8,0,0,false);}}
+ // plaza density v4: the south foreground and east/west aprons were empty
+ // paving. Cafe pairs, bench-planter groups and a two-tone granite checker
+ // inlay fill them; centre walkway (x -3..3), spawn (0,40), cafe interact
+ // (-22,48), stalls and the fountain rings stay clear. Merged buckets only.
+ yield*ck();
+ {for(const sd of[-1,1]){
+    b.cafeSet(sd*21,36,sd>0?2:6);b.umbrella(sd*21,36,0,1.75,CANVAS[sd>0?1:3],sd*.04);
+    b.bench(sd*19,20.5,sd>0?-1.15:1.15);b.planter(sd*20.6,18.6,sd*.5,1.05);
+    b.planter(sd*12,42,0,1.05);b.planter(sd*26,44.5,0,1);
+    b.bench(sd*19,42.9,Math.PI);b.planter(sd*18,45.6,0,1); // 1.14m bench-planter gap (was .52m slot), staggered clear of cafe chairs + NPC leisure anchor (-16,47)
+    b.tree(sd*29,33,false,.9);}
+  // two-tone granite checker inlay across the south apron (texture planes,
+  // 2 tri each): breaks the single flat slab field without dark mats
+  for(let ix=-3;ix<4;ix++)for(let iz=0;iz<2;iz++){
+    if(ix===0)continue; // centre walkway stays plain
+    b.groundPlane(ix*4.6,47.6+iz*4.6,4.6,4.6,(ix+iz)%2?'concrete':'pavement',0,.05);} // concrete, not cobble: stone squares read as dark mats
+  for(const sd of[-1,1])for(let i=0;i<3;i++) // radial inlay spokes, east/west aprons
+    b.groundPlane(sd*(23.5+i*3.4),24,3.2,.5,'stone',0,.052);}
  // bus stop shelter, route sign, bench, ad panel
  yield*ck();
  {const x=-34,z=19;b.box(x,.18,z,7,.36,3,b.mat('#918b7e',.9));
