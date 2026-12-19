@@ -383,13 +383,23 @@ export function applyRespawn(life: LifeState, money: number, nowMs: number,
 // of B back into A, oscillating every frame ("kẹt vật"). Iterate the
 // push-out, and if still embedded, search outward rings for the nearest
 // free spot so the player/vehicle always ends outside every collider.
-export interface AabbLike { x: number; z: number; hw: number; hd: number; y0?: number; y1?: number; }
+// hw/hd are always the axis-aligned extents (camera/LOS/spatial-hash
+// consumers rely on that). Round solids (fountain, tower, lighthouse,
+// banyan) also carry `r`: the exact test is then circle-vs-circle, so
+// the square corners of hw=hd=r do not become invisible blockers.
+export interface AabbLike { x: number; z: number; hw: number; hd: number; y0?: number; y1?: number; r?: number; }
 const COLLIDER_EPS = 1e-4;
 export function insideAnyCollider(x: number, z: number, radius: number,
   colliders: AabbLike[], y = 0): boolean {
-  return colliders.some(c => !(y > (c.y1 ?? Infinity))
-    && Math.abs(x - c.x) < c.hw + radius - COLLIDER_EPS
-    && Math.abs(z - c.z) < c.hd + radius - COLLIDER_EPS);
+  return colliders.some(c => {
+    if (y > (c.y1 ?? Infinity)) return false;
+    if (c.r !== undefined) {
+      const rr = c.r + radius - COLLIDER_EPS;
+      return (x - c.x) ** 2 + (z - c.z) ** 2 < rr * rr;
+    }
+    return Math.abs(x - c.x) < c.hw + radius - COLLIDER_EPS
+      && Math.abs(z - c.z) < c.hd + radius - COLLIDER_EPS;
+  });
 }
 export function resolveColliderPocket(pos: { x: number; z: number }, radius: number,
   colliders: AabbLike[], y = 0): boolean {
@@ -399,6 +409,14 @@ export function resolveColliderPocket(pos: { x: number; z: number }, radius: num
   for (let pass = 0; pass < 8; pass++) {
     for (const c of relevant) {
       const dx = pos.x - c.x, dz = pos.z - c.z;
+      if (c.r !== undefined) { // radial push-out for round solids
+        const rr = c.r + radius, d = Math.hypot(dx, dz);
+        if (d < rr - COLLIDER_EPS) {
+          const s = (rr + 0.001) / (d || 1);
+          pos.x = c.x + (d ? dx : 1) * s; pos.z = c.z + dz * s;
+        }
+        continue;
+      }
       const px = c.hw + radius - Math.abs(dx), pz = c.hd + radius - Math.abs(dz);
       if (px > COLLIDER_EPS && pz > COLLIDER_EPS) {
         // Land a hair outside the expanded AABB: landing exactly on the
@@ -429,4 +447,42 @@ export function resolveColliderPocket(pos: { x: number; z: number }, radius: num
     if (best) { pos.x = best.x; pos.z = best.z; return true; }
   }
   return true; // still embedded in a >24m solid: caller re-queries wider
+}
+
+// ---- Vehicle footprint ----
+// A single centre circle of radius max(width, length*.32) (the old
+// Game.updateVehicle call) is wrong both ways for a car: sedan r=1.85
+// blocks ~0.93m of empty air on each flank yet lets the nose/tail
+// (half-length 2.33) sink ~0.48m into walls. Two circles on the
+// centreline (front/rear quarters) match the body: flank clearance
+// ~width/2, nose reach ~length/2. Returns true if any push happened;
+// the caller translates the whole vehicle by the resolved centre.
+// Game wiring (1 line, replacing the collide() call in updateVehicle):
+//   resolveVehicleColliders(v.group.position, v.group.rotation.y,
+//     spec.length, spec.width, this.colliders.query(pos.x,pos.z,48), pos.y)
+export function vehicleCircles(length: number, width: number):
+  { offset: number; radius: number }[] {
+  if (length < 2.6) return [{ offset: 0, radius: Math.max(width / 2, length * 0.34) }];
+  const radius = width * 0.58;
+  const offset = Math.max(0, length / 2 - radius);
+  return [{ offset, radius }, { offset: -offset, radius }];
+}
+export function resolveVehicleColliders(
+  pos: { x: number; z: number }, yaw: number, length: number, width: number,
+  colliders: AabbLike[], y = 0): boolean {
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
+  let hit = false;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (const c of vehicleCircles(length, width)) {
+      const probe = { x: pos.x + fx * c.offset, z: pos.z + fz * c.offset };
+      if (resolveColliderPocket(probe, c.radius, colliders, y)) {
+        pos.x += probe.x - (pos.x + fx * c.offset);
+        pos.z += probe.z - (pos.z + fz * c.offset);
+        hit = true; moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return hit;
 }

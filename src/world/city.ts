@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { seededRandom } from '../core/systems';
 
-export type Collider={x:number;z:number;hw:number;hd:number;y0:number;y1:number;id:string};
+// hw/hd: axis-aligned extents (spatial hash/camera/LOS). r: exact radius
+// for round solids — life.ts tests those circle-vs-circle so the square
+// corners never block empty air (tower/fountain/lighthouse).
+export type Collider={x:number;z:number;hw:number;hd:number;y0:number;y1:number;id:string;r?:number};
 export type Interactable={id:string;label:string;x:number;y:number;z:number;kind:string;data?:any};
 export type District={name:string;x:number;z:number;radius:number;desc:string;ambient:string};
 export const DISTRICTS:District[]=[
@@ -1191,7 +1194,7 @@ export class CityBuilder {
      this.tube(x+leanX,topY+r*.08,z,ex,topY-r*.17,ez,.014,this.mat('#4c4238',.7,.3),3);}
    this.cyl(x+leanX,topY+r*.17,z,.028,.04,r*.16,this.mat('#5d4630',.8),6,0,tilt);
    this.sphere(x+leanX,topY+r*.28,z,.055,this.mat('#6b543e',.8),1,1.35,1);
-   this.contact(x,z,r*.95);}
+   this.contact(x,z,r*.95);this.colliderCircle(x,z,Math.max(.3,r*.3),gy+r*1.1);}
  // Granite bollard: tapered, bevelled cap, recessed reflective band, base plate.
  bollard(x:number,z:number){
    const gy=groundHeight(x,z);
@@ -1202,7 +1205,7 @@ export class CityBuilder {
    this.cyl(x,gy+.62,z,.104,.106,.03,this.mat('#26241f',.92),11);
    this.cyl(x,gy+.7,z,.1,.1,.035,this.mat('#9a927c',.42,.3,.06),11); // reflective band
    this.cyl(x,gy+.82,z,.055,.1,.09,this.mat('#3c3831',.88),11); // bevelled cap
-   this.contact(x,z,.42);}
+   this.contact(x,z,.42);this.colliderCircle(x,z,.17,gy+.88);}
  // Café set: stone-top table with metal rim, slatted chairs, cups left behind.
  cafeSet(x:number,z:number,i:number){
    const gy=groundHeight(x,z);
@@ -1249,7 +1252,7 @@ export class CityBuilder {
    for(let i=0;i<5;i++){const lx=(this.rnd()-.5)*1.15*s,lz=(this.rnd()-.5)*.34*s;
      const [px2,pz2]=L(lx,lz);
      this.sphere(px2,gy+(.92+this.rnd()*.16)*s,pz2,.035*s,this.mat(['#b98a92','#c9b18a','#a8b09a'][i%3],.85));}
-   this.contact(x,z,1.08*s,.62,ry);this.collider(x,z,.95*s,.52*s,gy+.85*s);}
+   this.contact(x,z,1.08*s,.62,ry);this.colliderSegs(x,z,c,-sn,.93*s,.5*s,gy+.85*s);}
  // Cylinder stretched between two world points: wires, rails, bike frames, crane cables.
  private tubeA=new THREE.Vector3(); private tubeB=new THREE.Vector3();
  private tubeQ=new THREE.Quaternion(); private static UP=new THREE.Vector3(0,1,0);
@@ -1274,7 +1277,7 @@ export class CityBuilder {
  rock(x:number,z:number,r:number,yBase?:number){const gy=yBase??groundHeight(x,z);
    this.cluster(x,gy+r*.3,z,r,this.groundMat('rock'),1.18,.66,.94);
    if(r>.8)this.cluster(x+r*.75,gy+r*.16,z+r*.3,r*.42,this.groundMat('stone'),1.1,.6,.9);
-   if(r>1.6)this.collider(x,z,r*.8,r*.8,gy+r*1.1);}
+   if(r>.55)this.colliderCircle(x,z,r*.78,gy+r*1.05);}
  bush(x:number,z:number,s=1,flower=false,baseY?:number){const gy=baseY??groundHeight(x,z);
    this.taperedTube([[x,gy-.05,z],[x+.08*s,gy+.36*s,z+.05*s]],[.05*s,.022*s],this.barkMat(),3);
    this.leafCluster(x,gy+.48*s,z,.62*s,this.mat(LEAF[1],.97),1.18,.72,1.02);
@@ -1283,7 +1286,7 @@ export class CityBuilder {
        this.mat(LEAF[(i+2)%LEAF.length],.97),1.1,.72,.95);}
    if(flower)for(let i=0;i<4;i++){const a=this.rnd()*6.28;this.sphere(x+Math.cos(a)*.5*s,gy+(.62+this.rnd()*.22)*s,z+Math.sin(a)*.5*s,.05*s,
      this.mat(['#b98a92','#c9b18a','#d8d2c0'][i%3],.85));}
-   this.contact(x,z,.85*s,1,0,.058,gy);}
+   this.contact(x,z,.85*s,1,0,.058,gy);if(s>=.7)this.colliderCircle(x,z,.52*s,(baseY??gy)+.95*s);}
  grassTuft(x:number,z:number,s=1,dry=false,baseY?:number){const gy=baseY??groundHeight(x,z);
    // 9 thin bent blades (9 tri): the old 8 wide radial triangles read as a
    // cartoon crown at reading distance. Blades cluster tight, lean with a
@@ -1335,6 +1338,17 @@ export class CityBuilder {
    this.contact(x,z,1.5*scale,1,0,.058,gy);
    this.collider(x,z,.4,.4,gy+6*scale);}
  collider(x:number,z:number,hw:number,hd:number,y1=30){this.colliders.push({x,z,hw,hd,y0:0,y1,id:'c'+(++this.id)});}
+ colliderCircle(x:number,z:number,r:number,y1=30){this.colliders.push({x,z,hw:r,hd:r,y0:0,y1,id:'c'+(++this.id),r});}
+ // Rotated long prop (bench/planter/bike/boat/fence...): colliders are
+ // axis-aligned, so one box at the centre either leaves the ends
+ // walk-through (ry~90deg) or blocks empty corners. A short chain of
+ // square segments along the prop's long axis tracks the visual at any
+ // angle with no OBB plumbing through Game/camera/LOS.
+ colliderSegs(x:number,z:number,dirX:number,dirZ:number,halfLen:number,halfWid:number,y1=30){
+   const n=Math.max(1,Math.ceil(halfLen/Math.max(.18,halfWid)));
+   const half=Math.max(halfWid,halfLen/n)*1.04;
+   for(let i=0;i<n;i++){const t=n===1?0:-halfLen+halfLen*2*(i+.5)/n;
+     this.collider(x+dirX*t,z+dirZ*t,half,half,y1);}}
  interact(id:string,label:string,x:number,z:number,kind:string,data?:any,y=1){this.interactables.push({id,label,x,y,z,kind,data});}
  // Sign atlas: every unique sign used to be its own texture+material+bucket
  // (31 draws in the centre chunks). Signs now paint into 2048px atlas pages
@@ -1374,7 +1388,12 @@ export class CityBuilder {
   // Major signs planted after their district trees in build order:
   // pre-seeded so tree() sightline guard covers them too.
   {x:224,z:123.9,w:3.7},{x:238,z:116,w:5},{x:-185,z:2,w:12.5},
-  {x:206,z:-29.6,w:11},{x:34,z:-23.4,w:10.5},{x:0,z:74,w:12}];
+  {x:202,z:-30.3,w:11},{x:34,z:-23.4,w:10.5},{x:0,z:74,w:12},
+  // TRUNG TÂM THƯƠNG MẠI shop signs (centre ring i=4/12/20): road()
+  // plants its street trees/lamps before the ring buildings register
+  // their signs, so without these seeds a road tree at (39,52.1) grew
+  // straight over the i=4 sign face ('TRUNG TÂM THƯ...N' read).
+  {x:36.9,z:53,w:8.4},{x:-46.6,z:19.3,w:8.4},{x:9.9,z:-51.2,w:8.4}];
  sign(text:string,x:number,y:number,z:number,w:number,ry:number,bg='#173f4f'){
    const h=w*.175,nx=Math.sin(ry),nz=Math.cos(ry);
    this.signSpots.push({x,z,w});
@@ -1553,7 +1572,7 @@ export class CityBuilder {
      const uv=g.attributes.uv as THREE.BufferAttribute; // per-building stain offset
      for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)+hash*2.7,uv.getY(i)+hash*1.3);
      this.addGeo(g,mat,wx,wy,wz,0,ry,0,ww,hh,dd);};
-   if(!enterable){ wall(w,h,d,x,gy+h/2,z); this.collider(x,z,w/2+.25,d/2+.25,gy+h); }
+   if(!enterable){ wall(w,h,d,x,gy+h/2,z); this.collider(x,z,w/2+.18,d/2+.18,gy+h); } // plinth face is +.175
    else { const t=.45;
      // Perimeter walls sit INSIDE the footprint (outer face flush with
      // w/2, d/2 like a solid building). Centring them on the perimeter
@@ -1562,8 +1581,8 @@ export class CityBuilder {
      wall(w,h,t,x,gy+h/2,z-d/2+t/2); wall(t,h,d,x-w/2+t/2,gy+h/2,z); wall(t,h,d,x+w/2-t/2,gy+h/2,z);
      const seg=(w-2.4)/2; wall(seg,h,t,x-(1.2+seg/2),gy+h/2,z+d/2-t/2); wall(seg,h,t,x+(1.2+seg/2),gy+h/2,z+d/2-t/2);
      wall(2.4,h-3,t,x,gy+3+(h-3)/2,z+d/2-t/2);
-     this.collider(x,z-d/2,w/2,.4,gy+h);this.collider(x-w/2,z,.4,d/2,gy+h);this.collider(x+w/2,z,.4,d/2,gy+h);
-     this.collider(x-(1.2+seg/2),z+d/2,seg/2,.4,gy+h);this.collider(x+(1.2+seg/2),z+d/2,seg/2,.4,gy+h);
+     this.collider(x,z-d/2+t/2,w/2,.3,gy+h);this.collider(x-w/2+t/2,z,.3,d/2,gy+h);this.collider(x+w/2-t/2,z,.3,d/2,gy+h);
+     this.collider(x-(1.2+seg/2),z+d/2-t/2,seg/2,.3,gy+h);this.collider(x+(1.2+seg/2),z+d/2-t/2,seg/2,.3,gy+h);
      this.plane(x,gy+.06,z,w-1,d-1,this.mat('#8a6a4e',.65)); this.furniture(x,z,style);
    }
    // plinth, cornice, corner pilasters, floor bands: real relief on the box
@@ -1577,6 +1596,7 @@ export class CityBuilder {
        Math.max(.6,bw2/(variant===2?2.15:variant===0?3.6:6.4)),
        Math.max(.6,h/(variant===2?1.65:variant===0?3.6:6.4))));
      this.addGeo(bg,mat,bx,gy+h/2,z+d/2+.21,0,ry,0,bw2,h,.42);
+     this.collider(bx,z+d/2+.21,bw2/2+.05,.27,gy+h);
      this.box(bx,gy+h-.1,z+d/2+.24,bw2+.3,.34,.62,this.mat(trim,.85),ry,false);
      for(const sd of[-1,1])this.box(bx+sd*(bw2/2-.14),gy+h/2,z+d/2+.44,.28,h,.1,this.mat(trim,.88),ry,false);
      const bStep2=h>34?3.18:3.05,bBase2=(sign||enterable)?5.05:2.75;
@@ -1722,8 +1742,14 @@ export class CityBuilder {
      for(const sd of[-1,1]){this.box(x+sd*w*.42,gy+3.62,z+d/2+.18,.16,.3,.16,this.mat('#2d3438',.5,.55),ry);
        this.sphere(x+sd*w*.42,gy+3.44,z+d/2+.24,.11,this.mat('#ffd9a0',.3,0,.75),1,1,1,1);}}
    if(sign){const sw=Math.min(8.4,w*.8);
-     for(const sd of[-1,1])this.tube(x+sd*sw*.38,gy+4.62,z+d/2+.02,x+sd*sw*.38,gy+4.62,z+d/2+.34,.035,this.mat('#3e4548',.45,.6),5);
-     this.sign(sign,x,gy+4.58,z+d/2+.3,sw,0,['#1d3f4a','#6e3a2e','#274d3a','#40364e'][((style%4)+4)%4]);}
+     // Corner bay tower (above) protrudes .42m in front of the facade
+     // and always overlaps the sign width: at the old +.3 offset it
+     // swallowed the bay-side end of the board (TRUNG TÂM THƯƠNG MẠI
+     // read '...THƯƠN', THÁP ÁNH DƯƠNG lost 'NG'). Mount bay-building
+     // signs proud of the bay face; plain facades keep the flush +.3.
+     const bay=!far&&!simple&&h>12&&hash>.22,signZ=z+d/2+(bay?.58:.3);
+     for(const sd of[-1,1])this.tube(x+sd*sw*.38,gy+4.62,z+d/2+.02,x+sd*sw*.38,gy+4.62,signZ+.04,.035,this.mat('#3e4548',.45,.6),5);
+     this.sign(sign,x,gy+4.58,signZ,sw,0,['#1d3f4a','#6e3a2e','#274d3a','#40364e'][((style%4)+4)%4]);}
  }
  furniture(x:number,z:number,style=0){ const gy=groundHeight(x,z); // indoors: never casts
    this.box(x-2.4,gy+.55,z-1.5,3.2,.55,1.25,this.mat('#315d6b',.9),0,false);
@@ -1806,8 +1832,17 @@ export class CityBuilder {
        this.texBox(x+Math.cos(a)*.92*scale,gy+.09,z+Math.sin(a)*.92*scale,.9*scale,.18,.26*scale,'stone',-a+Math.PI/2,.42);}
      this.cyl(x,gy+.06,z,.88*scale,.94*scale,.12,this.mat('#3e3428',1),12);}
      this.contact(x,z,2.3*scale,1.15,dirA);}
-   this.collider(x,z,.42,.42,gy+5); }
- lamp(x:number,z:number){const gy=groundHeight(x,z);this.cyl(x,gy+.3,z,.3,.38,.6,this.mat('#4a5157',.6,.5),7);
+   this.colliderCircle(x,z,.5,gy+5); }
+ lamp(x:number,z:number){
+   // Same sign-sightline guard as tree(): a road lamp at (39,51.7)
+   // stood 1.3m in front of the TRUNG TÂM THƯƠNG MẠI face, pole
+   // crossing the letters once the occluding tree moved. Pole is
+   // thin, so clearing the sign edge by 1.6m is enough.
+   for(let guard=0;guard<4;guard++){
+     const hit=this.signSpots.find(sp=>Math.abs(x-sp.x)<sp.w/2+1.6&&Math.abs(z-sp.z)<7);
+     if(!hit)break;
+     x=hit.x+(x>=hit.x?1:-1)*(hit.w/2+1.6);}
+   const gy=groundHeight(x,z);this.cyl(x,gy+.3,z,.3,.38,.6,this.mat('#4a5157',.6,.5),7);
    this.cyl(x,gy+2.9,z,.08,.12,5.2,this.mat('#30383d',.42,.7),6);
    this.tube(x,gy+5.45,z,x+.95,gy+5.72,z,.06,this.mat('#30383d',.42,.7),6);
    this.box(x+1.05,gy+5.68,z,.62,.13,.3,this.mat('#2d3438',.45,.6));
@@ -1820,7 +1855,7 @@ export class CityBuilder {
        transparent:true,depthWrite:false,blending:THREE.AdditiveBlending});}}
    const pool=this.unitPlane.clone();pool.scale(7.2,7.2,1);pool.rotateX(-Math.PI/2);
    this.addGeo(pool,this.poolMatCache,x+1.05,gy+.075,z,0,0,0,1,1,1,false); // warm pool under head, night read
-   this.collider(x,z,.22,.22,gy+5.6);}
+   this.colliderCircle(x,z,.34,gy+5.6);}
  bench(x:number,z:number,ry=0){const gy=groundHeight(x,z);
    const c=Math.cos(ry),s=Math.sin(ry),L=(lx:number,lz:number)=>[x+lx*c+lz*s,z-lx*s+lz*c] as const;
    for(let i=0;i<3;i++){const [bx,bz]=L(0,-.3+i*.3);this.texBox(bx,gy+.52,bz,2.4,.09,.23,'wood',ry,.72);}
@@ -1831,7 +1866,7 @@ export class CityBuilder {
      const [px2,pz2]=L(dx,-.5);this.box(px2,gy+.78,pz2,.11,.62,.1,this.mat('#2f363c',.5,.55),ry);
      for(const dz of[-.3,.3]){const [fx,fz]=L(dx,dz);this.cyl(fx,gy+.04,fz,.11,.13,.08,this.mat('#2f363c',.55,.5),7);}}
    this.contact(x,z,1.45,.55,ry);
-   this.collider(x,z,1.25,.55,gy+1.2);}
+   this.colliderSegs(x,z,c,-s,1.22,.56,gy+1.2);}
  stall(x:number,z:number,label:string,color='#9a5a48'){const gy=groundHeight(x,z);
    this.texBox(x,gy+.55,z,3.6,1.1,1.7,'wood',0,.72);
    this.box(x,gy+.18,z+.88,3.6,.36,.1,this.mat('#4e3d2c',.92)); // scuffed kick board
@@ -1852,7 +1887,8 @@ export class CityBuilder {
    this.box(x+2.05,gy+.4,z+.5,.8,.8,.8,this.mat('#8a6f4e',.9),.4);this.cyl(x-2.05,gy+.45,z+.4,.34,.3,.9,this.mat('#4a6274',.62,.3),9);
    this.contact(x,z,2.3,.72);
    for(const sd of[-1,1])this.tube(x+sd*1.4,gy+2.86,z+1.3,x+sd*1.4,gy+2.62,z+1.46,.025,this.mat('#3e4548',.5,.6),4);
-   this.sign(label,x,gy+2.34,z+1.48,3.4,0,color);this.collider(x,z,1.9,1,gy+3.2);}
+   this.sign(label,x,gy+2.34,z+1.48,3.4,0,color);this.collider(x,z,1.9,1,gy+3.2);
+   this.collider(x+2.05,z+.5,.46,.46,gy+.85);this.colliderCircle(x-2.05,z+.4,.36,gy+.95);}
  // ---- shared street / yard props (all merged geometry) ----
  crateStack(x:number,z:number,n=3,ry=0){const gy=groundHeight(x,z);
    for(let i=0;i<n;i++){const cx=x+(i%2)*.98-.46,cy=gy+.44+Math.floor(i/2)*.9,cz=z+((i*7)%3-1)*.16,a=ry+i*.24;
@@ -1867,14 +1903,16 @@ export class CityBuilder {
      this.box(cx,cy+.46,cz,.94,.07,.94,this.mat('#65503a',.9),a); // top rim
      if(i===n-1)this.leafCluster(cx,cy+.58,cz,.34,undefined,1.15,.4,1.05);} // produce peeking out
    this.contact(x,z,1.3);
-   this.collider(x,z,1,1,gy+2);}
+   this.colliderSegs(x,z,Math.cos(ry),-Math.sin(ry),.95,.62,gy+2);}
  barrel(x:number,z:number,color='#4a6274'){const gy=groundHeight(x,z);
    this.cyl(x,gy+.46,z,.33,.33,.92,this.mat(color,.55,.35),10);
-   this.cyl(x,gy+.72,z,.345,.345,.07,this.mat('#2d3438',.5,.5),10);this.cyl(x,gy+.22,z,.345,.345,.07,this.mat('#2d3438',.5,.5),10);}
+   this.cyl(x,gy+.72,z,.345,.345,.07,this.mat('#2d3438',.5,.5),10);this.cyl(x,gy+.22,z,.345,.345,.07,this.mat('#2d3438',.5,.5),10);
+   this.colliderCircle(x,z,.37,gy+.95);}
  trafficCone(x:number,z:number){const gy=groundHeight(x,z);
    this.box(x,gy+.035,z,.5,.07,.5,this.mat('#3a3733',.9));this.cone(x,gy+.4,z,.25,.74,this.mat('#9a5a3c',.84));
    this.cyl(x,gy+.44,z,.155,.185,.15,this.mat('#c4bda6',.8),8);
-   this.cyl(x,gy+.1,z,.24,.27,.09,this.mat('#7d4a32',.88),8);} // scuffed base collar
+   this.cyl(x,gy+.1,z,.24,.27,.09,this.mat('#7d4a32',.88),8); // scuffed base collar
+   this.colliderCircle(x,z,.27,gy+.8);}
  signpost(x:number,z:number,boards:[string,string][],ry=0){const gy=groundHeight(x,z);
    this.cyl(x,gy+1.5,z,.06,.08,3,this.mat('#4a4238',.7,.3),7);
    boards.forEach(([txt,bg],i)=>{const a=ry+(i%2?.5:-.35);
@@ -1889,7 +1927,9 @@ export class CityBuilder {
      const ax=x1+(x2-x1)*t0,az=z1+(z2-z1)*t0,bx=x1+(x2-x1)*t1,bz=z1+(z2-z1)*t1;
      this.tube(ax,groundHeight(ax,az)+hy,az,bx,groundHeight(bx,bz)+hy,bz,style==='rail'?.045:.055,postMat,6);}
    if(style==='wood')for(let i=0;i<n*2;i++){const t=(i+.5)/(n*2),x=x1+(x2-x1)*t,z=z1+(z2-z1)*t;
-     this.box(x,groundHeight(x,z)+.55,z,.1,1.05,.3,this.mat(i%2?'#7a5a3c':'#8a6a4e',.9),a);}}
+     this.box(x,groundHeight(x,z)+.55,z,.1,1.05,.3,this.mat(i%2?'#7a5a3c':'#8a6a4e',.9),a);}
+   const fgy=Math.max(groundHeight(x1,z1),groundHeight(x2,z2));
+   this.colliderSegs((x1+x2)/2,(z1+z2)/2,(x2-x1)/len,(z2-z1)/len,len/2,.3,fgy+1.15);}
  bike(x:number,z:number,ry=0,color='#4a6274'){const gy=groundHeight(x,z),c=Math.cos(ry),s=Math.sin(ry);
    const L=(lx:number,ly:number,lz:number)=>[x+lx*c+lz*s,gy+ly,z-lx*s+lz*c] as const;
    const frame=this.mat(color,.4,.55),dark=this.mat('#22262a',.6,.4);
@@ -1904,7 +1944,7 @@ export class CityBuilder {
    const [hx,hy,hz]=L(0,1.06,.52);this.box(hx,hy,hz,.58,.05,.07,dark,ry); // handlebar
    const [kx,ky,kz]=L(0,.78,.68);this.box(kx,ky,kz,.52,.4,.34,this.mat('#a07a52',.85),ry); // front basket
    const [rx2,ry2,rz2]=L(0,.72,-.72);this.box(rx2,ry2,rz2,.44,.06,.5,this.mat('#6f7578',.45,.6),ry); // rear rack
-   this.collider(x,z,.55,.95,gy+1.1);}
+   this.colliderSegs(x,z,s,c,.92,.42,gy+1.1);}
  scooter(x:number,z:number,ry=0,color='#9a5a48'){const gy=groundHeight(x,z),c=Math.cos(ry),s=Math.sin(ry);
    const lean=.055,L=(lx:number,ly:number,lz:number)=>[x+(lx+ly*lean)*c+lz*s,gy+ly,z-(lx+ly*lean)*s+lz*c] as const;
    const body=this.mat(color,.34,.28),dark=this.mat('#22262a',.72,.25),chrome=this.mat('#b9bfc2',.32,.75);
@@ -1942,7 +1982,7 @@ export class CityBuilder {
    const st1=L(-.18,.42,-.1),st2=L(-.46,.02,-.22);
    this.tube(st1[0],st1[1],st1[2],st2[0],st2[1],st2[2],.026,dark,6);              // side stand
    this.contact(x,z,1.05,1.7,ry);
-   this.collider(x,z,.5,1,gy+1.4);}
+   this.colliderSegs(x,z,s,c,1.02,.44,gy+1.4);}
  boat(x:number,z:number,ry=0,color='#4a6274',scale=1,yBase=0){const gy=yBase+groundHeight(x,z),c=Math.cos(ry),sn=Math.sin(ry);
    const L=(lx:number,ly:number,lz:number)=>[x+(lx*c+lz*sn)*scale,gy+ly*scale,z+(-lx*sn+lz*c)*scale] as const;
    const hull=this.mat(color,.62,.12),trim=this.mat('#c9bda2',.72),dark=this.mat('#3a322a',.92);
@@ -1981,7 +2021,7 @@ export class CityBuilder {
    p=L(.48,1.02,2.5);this.addGeo(new THREE.TorusGeometry(.28*scale,.085*scale,4,10),this.mat('#b3925a',.95),p[0],p[1],p[2],Math.PI/2,0,0);
    p=L(.72,1.8,-3.8);this.lantern(p[0],p[1],p[2],'#b98f56',.85*scale);
    this.contact(x,z,2.1*scale,2.1,ry,.05,gy+.02);
-   if(yBase<=.05)this.collider(x,z,1.5*scale,3.4*scale,gy+1.6*scale);}
+   if(yBase<=.05)this.colliderSegs(x,z,sn,c,3.6*scale,1.25*scale,gy+1.6*scale);}
  // Conforming ribbon (road / sidewalk / stream): segmented so it follows groundHeight
  // and each <=42m piece buckets into its own chunk for streaming.
  ribbon(x1:number,z1:number,x2:number,z2:number,width:number,mat:THREE.Material,yOff:number,uvScale=9,uRepeat?:number){
@@ -2147,7 +2187,7 @@ export class CityBuilder {
       col[i*3]=cc.r;col[i*3+1]=cc.g;col[i*3+2]=cc.b;}
     g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));}
    this.pushGeo(g,this.ridgeMat,x,z,true);
-   this.collider(x,z,r*.5,r*.43,gy+h);
+   this.colliderCircle(x,z,r*.42,gy+h); // round core only: the old AABB square corners were invisible walls across the waterfall/camp approaches
    // forest + scrub + rock planted ON the slope surface
    const rnd=seededRandom(seed*7919+13);
    for(let i=0;i<plant;i++){yield* rck();const a=rnd()*Math.PI*2,rf=.38+rnd()*.54;
@@ -2440,11 +2480,11 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(const ty of[23,37,51]){yield*ck();b.cyl(34,ty,-34,8.9-ty*.045,8.9-ty*.045,2.6,b.mat('#33505e',.16,.3),18);b.cyl(34,64,-34,10.5,8,6,b.mat('#8f764e',.48,.45),16);b.cone(34,76,-34,3.2,18,b.mat('#31485c',.42,.45));}
  yield*ck();
- b.sign('THÁP ÁNH DƯƠNG',34,12,-23.4,10.5,0,'#173f4f');b.collider(34,-34,10,10,80);
+ b.sign('THÁP ÁNH DƯƠNG',34,12,-23.4,10.5,0,'#173f4f');b.colliderCircle(34,-34,10.1,80);
  yield*ck();
  const centerSigns=['CÀ PHÊ SÔNG LAM','NHÀ SÁCH ÁNH DƯƠNG','PHỞ GIA TRUYỀN','KHÁCH SẠN VỊNH DƯƠNG','TRUNG TÂM THƯƠNG MẠI','BÁNH MÌ CÔ BA','PHÒNG GYM SỨC TRẺ','RẠP CHIẾU PHIM SAO MAI'];
  yield*ck();
- for(let i=0;i<26;i++){yield*ck();const a=i/26*Math.PI*2;const r=48+(i%3)*17;const x=Math.cos(a)*r,z=Math.sin(a)*r*.78+4;if(Math.abs(x)<15&&z>0)continue;
+ for(let i=0;i<26;i++){yield*ck();const a=i/26*Math.PI*2;const r=48+(i%3)*17;const x=Math.cos(a)*r,z=Math.sin(a)*r*.78+4;if(Math.abs(x)<15&&z>0)continue; if([0,1,2,3,7,10,11,12,13,17,19,20,21,24,25].includes(i))continue; // ring lots sitting on road centrelines (main/pass/north streets)
    // i=5/8: ring z=63.8 laid the 16m-deep south pair across the z=58 street
    // and its parking row (veh-6 spawn 30,61.8 sat inside i=5). +10.2 puts
    // their north face at z~65.8, behind the south sidewalk/bike lane.
@@ -2484,9 +2524,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.addGeo(new THREE.CylinderGeometry(1.44,1.56,.85,20,1,true),jetMat,0,2.28,24,0,0,0,1,1,1,false);
   b.sphere(0,1.02,24,1.15,mistMat,1.35,.22,1.35,0);}
  yield*ck();
- b.contact(0,24,6.6);
+ b.contact(0,24,6.6);b.colliderCircle(0,24,5.95,1.0);
  yield*ck();
- for(let i=0;i<8;i++){yield*ck();const a=(i+.5)/8*Math.PI*2;b.bench(Math.cos(a)*13,24+Math.sin(a)*13,-a);b.tree(Math.cos(a)*18,24+Math.sin(a)*18,false,.95);}
+ for(let i=0;i<8;i++){yield*ck();const a=(i+.5)/8*Math.PI*2;if(i!==6)b.bench(Math.cos(a)*13,24+Math.sin(a)*13,-a);b.tree(Math.cos(a)*18,24+Math.sin(a)*18,false,.95);} // i=6 bench sealed north pocket with flower/planter rings
  // café tables, umbrellas, planters, bollards, crosswalk and string lights around the plaza
  yield*ck();
  for(let i=0;i<7;i++){yield*ck();if(i===3)continue;const x=-24+i*8,z=39+(i%2)*5;
@@ -2507,13 +2547,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  {const poleX=[-62,-38,18,42,66]; // north street edge; -38..18 span keeps the plaza sightline pole-free
   for(let i=0;i<poleX.length;i++){yield*ck();const x=poleX[i];
    b.cyl(x,3.6,15.8,.07,.09,7.2,b.mat('#333a3f',.45,.6),7);
-   b.box(x,6.95,15.8,1.7,.1,.1,b.mat('#333a3f',.45,.6));b.contact(x,15.8,.55);
+   b.box(x,6.95,15.8,1.7,.1,.1,b.mat('#333a3f',.45,.6));b.contact(x,15.8,.55);b.colliderCircle(x,15.8,.16,7.2);
    if(i<poleX.length-1){const nx=poleX[i+1],sag=(nx-x)*.045;
      b.wire(x-.8,7.05,15.8,nx-.8,7.05,15.8,sag,.013);b.wire(x+.8,7.05,15.8,nx+.8,7.05,15.8,sag,.013);}}}
  yield*ck();
  for(const x of[-37.45,18.55]){yield*ck();b.box(x,5.7,15.8,.62,.95,.42,b.mat('#4a5157',.55,.5));} // transformers on poles
  yield*ck();
- for(const [x,z] of [[-20,12],[20,12],[-20,58],[20,58]] as [number,number][]){yield*ck();b.cyl(x,2.6,z,.09,.11,5.2,b.mat('#2d3438',.45,.6),8);b.box(x,5.15,z,.42,1.05,.32,b.mat('#20262c',.6));
+ for(const [x,z] of [[-20,7],[20,7],[-20,53.5],[20,53.5]] as [number,number][]){yield*ck();b.colliderCircle(x,z,.17,5.2);b.cyl(x,2.6,z,.09,.11,5.2,b.mat('#2d3438',.45,.6),8);b.box(x,5.15,z,.42,1.05,.32,b.mat('#20262c',.6));
    b.sphere(x,5.48,z+.19,.11,b.mat('#ff3b30',.3,0,.7));b.sphere(x,5.15,z+.19,.11,b.mat('#c9a45e',.3,0,.35));b.sphere(x,4.82,z+.19,.11,b.mat('#35d07f',.3,0,.8));}
  yield*ck();
  b.interact('plaza-photo','Chụp ảnh tại quảng trường',0,33,'photo');b.interact('cafe-center','Vào Cà phê Sông Lam',-22,48,'shop');
@@ -2522,9 +2562,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
 
  // tower podium, entrance canopy, lit crown ring
  yield*ck();
- b.box(34,.5,-24,20,1,9,b.mat('#8a8578',.9));b.box(34,4.6,-23.6,13,.35,5.5,b.mat('#4a6274',.4,.5));
+ b.box(34,.5,-24,20,1,9,b.mat('#8a8578',.9));b.box(34,4.6,-23.6,13,.35,5.5,b.mat('#4a6274',.4,.5));b.collider(34,-24,10.05,4.55,1.02);
  yield*ck();
- for(const dx of[-5.6,5.6]){yield*ck();b.cyl(34+dx,2.3,-21.4,.14,.16,4.6,b.mat('#9aa0a3',.4,.6),8);}
+ for(const dx of[-5.6,5.6]){yield*ck();b.cyl(34+dx,2.3,-21.4,.14,.16,4.6,b.mat('#9aa0a3',.4,.6),8);b.colliderCircle(34+dx,-21.4,.2,4.6);}
  yield*ck();
  b.cyl(34,60.5,-34,8.6,8.6,.7,b.mat('#e8c98a',.35,0,.32),18);
  yield*ck();
@@ -2537,7 +2577,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.addGeo(ring,b.mat('#a8895a',.38,.6),-27,5.1,24,0,.5,0);
   b.sphere(-27,5.1,24,.8,b.mat('#c9a45e',.36,.5,.28),1,1,1,1);}
  yield*ck();
- b.contact(-27,24,2.9);
+ b.contact(-27,24,2.9);b.colliderCircle(-27,24,2.65,1.0);
  // planter ring around the fountain (concrete + shrub clumps, gaps at the paths)
  yield*ck();
  for(let i=0;i<16;i++){yield*ck();const a=i/16*Math.PI*2;if(i%4===0)continue;
@@ -2562,7 +2602,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   for(let i=0;i<22;i++){yield*ck();const a=i/22*Math.PI*2+((i*37)%10)*.05; // broken foam flecks, not a torus
     b.sphere(Math.cos(a)*(4.35+((i*53)%10)*.035),.95,24+Math.sin(a)*(4.35+((i*53)%10)*.035),
       .13+((i*29)%10)*.012,b.mat('#cfdcd6',.5),1.7,.32,1,0);}
-  for(let i=0;i<8;i++){yield*ck();const a=i/8*Math.PI*2+Math.PI/8; // flower arcs between benches
+  for(let i=0;i<8;i++){yield*ck();if(i===5||i===6)continue;const a=i/8*Math.PI*2+Math.PI/8; // flower arcs between benches; north arcs omitted: they sealed a collider pocket at (4,10)
     for(let k=-1;k<=1;k++){yield*ck();const aa=a+k*.132;
       b.planter(Math.cos(aa)*15.2,24+Math.sin(aa)*15.2,-aa-Math.PI/2,1.02);}
     for(let k=0;k<9;k++){yield*ck();const aa=a+(k-4)*.055;
@@ -2575,18 +2615,19 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
     b.leafCluster(x,1.72,z,.78,undefined,.95,1.08,.92);
     b.leafCluster(x+.34,2.18,z+.18,.44,undefined,.85,.95,.85);
     b.leafCluster(x-.36,1.34,z-.14,.42,undefined,.9,.8,.88);
-    b.contact(x,z,1.05);}
+    b.contact(x,z,1.05);b.colliderCircle(x,z,.72,1.15);}
   for(let i=0;i<20;i++){yield*ck();const a=i/20*Math.PI*2; // recessed ground lights
     b.cyl(Math.cos(a)*22.4,.058,24+Math.sin(a)*22.4,.08,.08,.03,b.mat('#d8c69c',.4,0,.18),8,0,0,false);}
   for(const sd of[-1,1]){yield*ck();b.tree(sd*26,16,false,.95);b.planter(sd*12,14.5,0,.95);
-    b.tree(sd*18,15.5,false,.9);b.bench(sd*10,18,Math.PI);b.planter(sd*5,17,0,.95);
+    b.tree(sd*18,15.5,false,.9);b.bench(sd*10,18,Math.PI); // no planter at sd*5,17: it sealed a pocket against the fountain planter ring (player trapped at -5,16)
     b.plane(sd*14,.052,20.5,9,.34,b.mat('#a08e72',.88),sd*.5);}
   for(const fx of[-29,29]){yield*ck();b.cyl(fx,4.4,9,.07,.1,8.8,b.mat('#9aa0a3',.4,.6),7); // flag poles, north edge
     b.box(fx+1.05,8.15,9,2.1,1.15,.05,b.mat(fx<0?'#4d6b62':'#9a5a48',.85),.12);
-    b.sphere(fx,8.95,9,.13,b.mat('#c9a45e',.35,.6),1,1,1,1);b.contact(fx,9,.7);}
+    b.sphere(fx,8.95,9,.13,b.mat('#c9a45e',.35,.6),1,1,1,1);b.contact(fx,9,.7);b.colliderCircle(fx,9,.16,8.8);}
   {const x=25.5,z=35;b.box(x,1.35,z,.24,2.7,1.5,b.mat('#2e3438',.55,.4),-.4); // info totem
    b.box(x-.1,1.6,z+.62,.06,1.7,1.1,b.mat('#7fa8b8',.2,.3),-.4);
-   b.sign('QUẢNG TRƯỜNG ÁNH DƯƠNG',x,2.95,z+.4,3.1,-.4,'#173f4f');b.contact(x,z,.9,.6,-.4);}
+   b.sign('QUẢNG TRƯỜNG ÁNH DƯƠNG',x,2.95,z+.4,3.1,-.4,'#173f4f');b.contact(x,z,.9,.6,-.4);
+   b.colliderSegs(x,z,Math.sin(-.4),Math.cos(-.4),.78,.3,2.75);}
   for(let i=0;i<14;i++){yield*ck();const a=rnd()*6.28,rr=21.8+rnd()*5.4,x=Math.cos(a)*rr,z=24+Math.sin(a)*rr;
     if(z>40)continue;const ry=rnd()*6.28; // pigeons pecking the paving
     b.sphere(x,.17,z,.15,b.mat(i%3?'#7d8288':'#5d6468',.9),1,.85,1.35);
@@ -2622,6 +2663,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  {const x=-34,z=19;b.box(x,.18,z,7,.36,3,b.mat('#918b7e',.9));
   for(const dx of[-3.2,3.2]){yield*ck();b.cyl(x+dx,1.7,z-1.1,.09,.09,3.4,b.mat('#4a6274',.45,.55),8);}
   b.box(x,3.5,z,7.6,.18,3.4,b.mat('#4d6b62',.6,.3));b.box(x,1.8,z-1.25,6.8,2.6,.1,b.mat('#7fa8b8',.18,.3));
+  b.collider(x,z-1.25,3.45,.18,3.1);for(const dx of[-3.2,3.2])b.colliderCircle(x+dx,z-1.1,.15,3.4);
+  b.colliderCircle(x+4.6,z,.14,3);
   b.bench(x,z-.3,0);b.sign('BẾN XE ÁNH DƯƠNG',x,4.15,z+.4,5.6,0,'#173f4f');
   b.box(x+4.6,1.5,z,.14,3,.14,b.mat('#4a5157',.5,.5));b.sign('TUYẾN 01 • 05 • 12',x+4.6,3.1,z,2.6,.4,'#245b43');}
  // news kiosk + magazine rack
@@ -2644,15 +2687,15 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // bins, hydrant, manholes, bollard row, flag banners
  yield*ck();
  for(const [x,z] of [[-18,33],[18,33],[-24,47],[24,47],[-12,15],[12,15]] as [number,number][]){yield*ck();
-   b.cyl(x,.48,z,.36,.3,.96,b.mat('#2f4f3c',.6,.35),10);b.cyl(x,.99,z,.39,.39,.09,b.mat('#243d2f',.6,.35),10);}
+   b.cyl(x,.48,z,.36,.3,.96,b.mat('#2f4f3c',.6,.35),10);b.cyl(x,.99,z,.39,.39,.09,b.mat('#243d2f',.6,.35),10);b.colliderCircle(x,z,.42,1.05);}
  yield*ck();
  b.cyl(-15.5,.42,18,.24,.3,.84,b.mat('#84504a',.55,.3),10);b.sphere(-15.5,.95,18,.22,b.mat('#8a554c',.55,.3),1,.8,1);
  yield*ck();
- b.cyl(-15.5,.62,18,.34,.34,.14,b.mat('#8a4632',.55,.3),10);
+ b.cyl(-15.5,.62,18,.34,.34,.14,b.mat('#8a4632',.55,.3),10);b.colliderCircle(-15.5,18,.36,1.05);
  yield*ck();
  for(const [x,z] of [[-8,12],[14,58],[-30,58],[40,20]] as [number,number][]){yield*ck();b.cyl(x,.075,z,.62,.62,.05,b.mat('#4a5157',.55,.55),12);}
  yield*ck();
- for(let i=0;i<8;i++){yield*ck();const x=-42+i*12;if(Math.abs(x)<8)continue;b.cyl(x,3.4,54,.07,.09,6.8,b.mat('#9aa0a3',.4,.6),8);
+ for(let i=0;i<8;i++){yield*ck();const x=-42+i*12;if(Math.abs(x)<8)continue;b.colliderCircle(x,54,.15,6.8);b.cyl(x,3.4,54,.07,.09,6.8,b.mat('#9aa0a3',.4,.6),8);
    for(let k=0;k<3;k++)b.box(x+.85+k*.06,5.9-k*.9,54,1.6,.78,.06,b.mat(['#9a5a48','#4d6b62','#a8895a'][(i+k)%3],.82),k*.14);}
  // street density: planter rows, parked scooters/bikes, crates along both plaza streets
  yield*ck();
@@ -2676,15 +2719,17 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield 'Phố Cũ Vĩnh An';
  // --- Phố Cũ Vĩnh An ---
  yield*ck();
- b.sign('CHỢ VĨNH AN',-185,7.2,2,12.5,0,'#7a3326');b.box(-185,6.2,1.6,20,1.2,1.2,b.mat('#8a4632',.8));for(const dx of[-9,9])b.box(-185+dx,3,1.6,1.1,6,1.1,b.mat('#6b4a32',.85));
+ b.sign('CHỢ VĨNH AN',-185,7.2,2,12.5,0,'#7a3326');b.box(-185,6.2,1.6,20,1.2,1.2,b.mat('#8a4632',.8));for(const dx of[-9,9]){b.box(-185+dx,3,1.6,1.1,6,1.1,b.mat('#6b4a32',.85));b.collider(-185+dx,1.6,.62,.62,6);}
  yield*ck();
  const oldSigns=['CƠM TẤM DÌ TƯ','SỬA XE ANH HÙNG','TẠP HÓA CÔ LAN','HỦ TIẾU NAM VANG','TIỆM MAY XƯA','CHÈ BA MÀU','ĐIỆN NƯỚC MINH PHÁT','QUÁN ỐC ĐÊM'];
  yield*ck();
  for(let i=0;i<30;i++){yield*ck();const row=i%3,col=Math.floor(i/3);const x=-238+col*12+(row%2)*3,z=8+row*25+(i%2)*3;if(Math.abs(x+185)<10&&row===1)continue;
    if(Math.abs(x+185)<8&&row===2)continue; // keep the district arrival point out of a wall (audit 02)
+   if(row===1&&x>-190)continue; // main road (-185,35)->(-95,22) runs through this row: buildings here walled the street
    b.building(x,z,9.5,11,11+((i*5)%17),i+2,oldSigns[i%oldSigns.length],i%7===0);}
  yield*ck();
- for(let i=0;i<7;i++){yield*ck();b.stall(-214+i*10,52,['RAU SẠCH','TRÁI CÂY','BÁNH CUỐN','CÁ TƯƠI','HOA TƯƠI','ĐỒ KHÔ','NƯỚC MÍA'][i],['#4d6b45','#b98f56','#9a5a48','#4d6b62','#8a6274','#7a5638','#5a7350'][i]);}
+ for(let i=0;i<7;i++){yield*ck();b.stall(-214+i*10+(i===2?-2:0),52, // i=2 shifted west so its crate clears the rural lane
+     ['RAU SẠCH','TRÁI CÂY','BÁNH CUỐN','CÁ TƯƠI','HOA TƯƠI','ĐỒ KHÔ','NƯỚC MÍA'][i],['#4d6b45','#b98f56','#9a5a48','#4d6b62','#8a6274','#7a5638','#5a7350'][i]);}
  yield*ck();
  b.path([[-225,78],[-198,66],[-185,82],[-158,70]],5.5); // motorbike alley / shortcut
  yield*ck();
@@ -2692,7 +2737,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
 
  // courtyard where the row breaks: gate, shade tree, stools, pots (arrival point stays open)
  yield*ck();
- b.fenceRun(-196,52.5,-190,52.5,'wood');b.fenceRun(-180,52.5,-174,52.5,'wood');
+ b.fenceRun(-196,52.5,-192.5,52.5,'wood');b.fenceRun(-180,52.5,-174,52.5,'wood'); // gap aligns with stall gap x=-189 the rural lane uses
  yield*ck();
  b.tree(-191,61,false,1.05);b.bush(-178,60,1.1,true);
  yield*ck();
@@ -2703,7 +2748,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // tangled power poles + sagging wire web over both old streets, lanterns on cross spans
  yield*ck();
  for(const z of[20.5,45.5])for(let i=0;i<8;i++){const x=-232+i*13.5;
-   b.cyl(x,3.6,z,.11,.15,7.2,b.mat('#4c4238',.9),7);b.box(x,6.9,z,2.6,.14,.14,b.mat('#4c4238',.9));
+   b.cyl(x,3.6,z,.11,.15,7.2,b.mat('#4c4238',.9),7);b.colliderCircle(x,z,.2,7.2);b.box(x,6.9,z,2.6,.14,.14,b.mat('#4c4238',.9));
    b.box(x,6.35,z,1.9,.12,.12,b.mat('#4c4238',.9));
    if(i<7){b.wire(x,7.05,z,x+13.5,7.05,z,.8,.018);}}
  yield*ck();
@@ -2723,7 +2768,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.sign(oldSigns[i%oldSigns.length],x,3.85,z+(i%2?1.7:-1.7),2.5,Math.PI/2,['#7a3326','#245b43','#173f4f','#5a3d73'][i%4]);}
  // alley-edge props: crates, baskets, pots, parked bikes/scooters, stools
  yield*ck();
- for(let i=0;i<14;i++){yield*ck();const x=-234+i*7.4,z=i%2?42.6:17.8;if(Math.abs(x+185)<7||Math.abs(x+176)<5)continue;
+ for(let i=0;i<14;i++){yield*ck();const x=-234+i*7.4,z=i%2?42.6:16.6;if(Math.abs(x+185)<7||Math.abs(x+176)<5)continue;
    if(i%4===0)b.crateStack(x,z,3,i*.4);else if(i%4===1){b.cyl(x,.4,z,.42,.3,.8,b.mat('#a07a52',.92),10);b.bush(x,z,.7,i%8===1,.5);}
    else if(i%4===2)b.barrel(x,z,['#4a6274','#4d6b62','#7a4a6b'][i%3]);
    else{b.cyl(x,.3,z,.52,.36,.6,b.mat('#a8895a',.95),9);
@@ -2732,9 +2777,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(const x of[-216,-196,-174,-156]){yield*ck();b.planter(x,47.5,0,.95);b.tree(x+5,15.5,false,.82);}
  yield*ck();
- b.scooter(-206,43.5,.15,'#ddd6c6');b.scooter(-204.2,43.5,-.1,'#4a6274');b.bike(-158,18.6,1.35,'#9a5a48');
+ b.scooter(-206,43.5,.15,'#ddd6c6');b.scooter(-204.2,43.5,-.1,'#4a6274');b.bike(-158,16.9,1.35,'#9a5a48');
  yield*ck();
- b.bike(-156.4,18.6,1.5,'#4d6b62');b.scooter(-140,43.8,.2,'#a8895a');
+ b.bike(-156.4,16.9,1.5,'#4d6b62');b.scooter(-140,43.8,.2,'#a8895a');
  // market dressing: ground mats, produce crates, parasols, lantern row over stalls
  yield*ck();
  for(let i=0;i<7;i++){yield*ck();const x=-214+i*10;
@@ -2751,6 +2796,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // old-house gate by the secret point + small street shrine to the south-east
  yield*ck();
  b.box(-209,1.5,24,.5,3,.5,b.mat('#8a6a52',.9));b.box(-201,1.5,24,.5,3,.5,b.mat('#8a6a52',.9));
+ b.collider(-209,24,.32,.32,3);b.collider(-201,24,.32,.32,3);
  yield*ck();
  b.box(-205,3.25,24,9.4,.45,.8,b.mat('#6b4632',.88));b.box(-205,3.62,24,7.6,.32,.65,b.mat('#9a5a44',.9));
  yield*ck();
@@ -2769,10 +2815,10 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.groundPlane(205,54,150,34,'pavement',0,.035);
  yield*ck();
- for(let i=0;i<11;i++){yield*ck();const x=145+i*12,z=48+(i%2)*10;b.building(x,z,11+(i%3)*1.6,10+(i%2)*2.5,11+((i*6)%19),i+1,i%3?'KHÁCH SẠN BIỂN XANH':'HẢI SẢN VỊNH LAM',i%8===0,(i%3-1)*.03,false);}
+ for(let i=0;i<11;i++){yield*ck();const x=145+i*12,z=36+(i%2)*10;b.building(x,z,11+(i%3)*1.6,10+(i%2)*2.5,11+((i*6)%19),i+1,i%3?'KHÁCH SẠN BIỂN XANH':'HẢI SẢN VỊNH LAM',i%8===0,(i%3-1)*.03,false);}
  // palm clusters framing (not sprinkled over) the beach: boardwalk ends, huts, pier head
  yield*ck();
- for(const [x,z] of [[142,124],[146,132],[158,118],[176,124],[196,117],[222,120],[248,118],[268,126],[276,138],[150,168],[262,166],[286,104],[138,104],[232,108]] as [number,number][]){yield*ck();
+ for(const [x,z] of [[142,124],[146,132],[158,118],[176,124],[196,117],[236,132],[248,118],[268,126],[276,138],[150,168],[262,166],[286,104],[138,104],[232,108]] as [number,number][]){yield*ck();
    b.tree(x+(rnd()-.5)*3,z+(rnd()-.5)*3,true,.85+rnd()*.4);}
 
  // boardwalk: weathered planks on joists + posts sunk in sand, edge beams, contact shade
@@ -2788,15 +2834,15 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(let x=150;x<=270;x+=12){yield*ck();b.contact(x,128,4.6,.62,0,.07);}
  yield*ck();
- for(let x=154;x<=266;x+=16){yield*ck();b.lamp(x,126.2);b.bench(x+6,129.6,0);}
+ for(let x=154;x<=266;x+=16){yield*ck();if(x>=202&&x<=234)continue;b.lamp(x,126.2);b.bench(x+6,129.6,0);} // keep coastal road (205,82)->(218,145) clear: lamp/bench row walled the race checkpoint approach
  yield*ck();
- b.sign('BÃI TẮM VỊNH LAM',224,2.5,123.9,3.7,0,'#245b6b');
+ b.sign('BÃI TẮM VỊNH LAM',246,2.5,123.9,3.7,0,'#245b6b'); // east of coastal road, was on race line
  yield*ck();
- for(const dx of[-1.65,1.65]){yield*ck();b.cyl(224+dx,1.15,123.9,.13,.16,2.3,b.mat('#4c4238',.8,.25),8);}
+ for(const dx of[-1.65,1.65]){yield*ck();b.cyl(246+dx,1.15,123.9,.13,.16,2.3,b.mat('#4c4238',.8,.25),8);b.colliderCircle(246+dx,123.9,.2,2.3);}
  yield*ck();
- b.box(224,1.42,123.9,3.9,.14,.18,b.mat('#5d4a36',.88)); // timber rail under the board
+ b.box(246,1.42,123.9,3.9,.14,.18,b.mat('#5d4a36',.88)); // timber rail under the board
  yield*ck();
- b.box(224,3.02,123.9,4.15,.12,.55,b.mat('#6b4a32',.88)); // weather cap over the board
+ b.box(246,3.02,123.9,4.15,.12,.55,b.mat('#6b4a32',.88)); // weather cap over the board
  yield*ck();
  b.box(224,2.92,124.12,4.15,.16,.08,b.mat('#54402e',.9));
  yield*ck();
@@ -2833,7 +2879,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    const g=new THREE.SphereGeometry(1,8,6);g.scale(.4,1.6,.085);g.rotateX(lean);g.rotateY(ry);g.translate(x,1.45,z);
    b.pushGeo(g,b.mat(color,.45,.06),x,z,true);
    const g2=new THREE.SphereGeometry(1,7,5);g2.scale(.12,1.45,.095);g2.rotateX(lean);g2.rotateY(ry);g2.translate(x,1.45,z+.02);
-   b.pushGeo(g2,b.mat('#d8cdb4',.52),x,z,false);b.contact(x,z,.75);};
+   b.pushGeo(g2,b.mat('#d8cdb4',.52),x,z,false);b.contact(x,z,.75);b.colliderCircle(x,z,.42,2.6);};
  surf(257.6,144.6,.2,'#a85a4c');surf(258.7,144.8,.1,'#5d7d8a');surf(259.8,144.6,0,'#c9b284');surf(266.4,144.7,-.15,'#5d7a68');
  surf(228,158,.7,'#b07a52',.12);
  yield*ck();
@@ -2855,11 +2901,12 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.addGeo(new THREE.TorusGeometry(.48,.16,6,12,1.5),b.mat('#a85a4c',.72),x+1.75,4.4,z+.4,0,Math.PI/2,0);
    b.contact(x,z,2.6);
    b.cyl(x,7.3,z,.04,.04,2.4,b.mat('#6f7578',.45,.6),6);b.box(x+.62,8.15,z,1.25,.62,.05,b.mat('#a85a4c',.8));
-   b.sign('CỨU HỘ',x,3.05,z+1.72,2.2,0,'#9a5a48');b.collider(x,z,1.9,1.7,6.4);};
+   b.sign('CỨU HỘ',x,3.05,z+1.72,2.2,0,'#9a5a48');b.collider(x,z,1.9,1.7,6.4);
+   b.colliderSegs(x,z+3.9,0,1,2.4,1.55,2.2);}; // ramp
  lifeguard(178,156);lifeguard(246,154);
  // volleyball court: sand lines, posts, net, ball, score flip board
  yield*ck();
- {const cx=216,cz=152;b.plane(cx,.06,cz,17,9.5,b.mat('#cbb28a',.96));
+ {const cx=230,cz=162;b.plane(cx,.06,cz,17,9.5,b.mat('#cbb28a',.96));
   for(const [lx,lz,w2,d2] of [[0,-4.6,17,.26],[0,4.6,17,.26],[-8.4,0,.26,9.5],[8.4,0,.26,9.5]] as [number,number,number,number][]){yield*ck();
     b.plane(cx+lx,.09,cz+lz,w2,d2,b.mat('#ddd6c6',.85));}
   for(const dz of[-5.4,5.4]){yield*ck();b.cyl(cx,1.35,cz+dz,.07,.09,2.7,b.mat('#4a6274',.45,.55),8);b.collider(cx,cz+dz,.2,.2,2.8);}
@@ -2867,7 +2914,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
     cx,2.05,cz,0,Math.PI/2,0,1,1,1,false);
   b.sphere(cx+3.4,.32,cz+2.6,.32,b.mat('#ddd6c6',.62),1,1,1,1);
   b.sphere(cx+3.4,.32,cz+2.6,.325,b.mat('#5d7d8a',.62),.55,1,.55,1);
-  b.box(cx-9.6,.85,cz,.14,1.7,1.3,b.mat('#2d3438',.6));b.sign('12 : 09',cx-9.6,1.45,cz+.72,1.5,0,'#173f4f');}
+  b.box(cx-9.6,.85,cz,.14,1.7,1.3,b.mat('#2d3438',.6));b.sign('12 : 09',cx-9.6,1.45,cz+.72,1.5,0,'#173f4f');
+  b.collider(cx-9.6,cz,.16,.7,1.75);}
  // towels, parasols, beach bags, coolers — lived-in sand, clear of court/boardwalk
  yield*ck();
  const towelSpots:[number,number,number][]=[[154,158,.4],[168,166,-.3],[188,162,.9],[204,170,.2],[232,166,-.6],[254,164,.5],[270,156,-.2],[160,150,1.2],[240,172,.8],[206,158,-1]];
@@ -2904,7 +2952,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  for(const [x,z,r] of [[152,146,3.2],[186,150,2.6],[224,146,3.6],[258,150,2.8],[170,176,3.4],[244,178,3],[282,146,2.4]] as [number,number,number][])
    b.cluster(x,.18,z,r,b.mat('#bfa87e',.98),1.5,.16,1); // low dune mounds break the flat sand
  yield*ck();
- for(let i=0;i<8;i++){yield*ck();b.planter(156+i*15,72,0,.95);if(i%2===0)b.bike(162+i*15,68.5,.2,['#9a5a48','#4d6b62','#4a6274'][i%3]);}
+ for(let i=0;i<8;i++){yield*ck();if(i>=1&&i<=4)continue;b.planter(156+i*15,72,0,.95);if(i%2===0)b.bike(162+i*15,68.5,.2,['#9a5a48','#4d6b62','#4a6274'][i%3]);} // road (95,38)->(205,82) crosses this row at x171-216
  yield*ck();
  b.plane(210,.045,183,190,7,b.mat('#8f7a58',.38,.03));
  yield*ck();
@@ -2917,7 +2965,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // tide pools, scalloped foam, buoys, kayaks, sandcastle, footprints, kite.
  // Visual only (no new colliders); court/boardwalk/hut fronts stay clear.
  yield*ck();
- for(const [x,z] of [[134,116],[140,124],[136,140],[148,112],[166,114],[188,112],[210,113],[252,112],[272,114],[284,124],[288,140],[282,156],[144,156],[152,120]] as [number,number][]){yield*ck();
+ for(const [x,z] of [[134,116],[140,124],[136,140],[148,112],[166,114],[188,112],[198,108],[252,112],[272,114],[284,124],[288,140],[282,156],[144,156],[152,120]] as [number,number][]){yield*ck();
    b.tree(x+(rnd()-.5)*2.4,z+(rnd()-.5)*2.4,true,.9+rnd()*.45);}
  yield*ck();
  for(let i=0;i<26;i++){yield*ck();const x=140+rnd()*148,z=i%2?134.5+rnd()*4:171+rnd()*9; // sea-grape dune scrub (not on promenade)
@@ -2945,6 +2993,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.box(x,.82,148.5,.5,.12,2.2,b.mat('#3e4548',.6),.06);}
  yield*ck();
  b.box(151.5,.35,146.6,9,.16,.3,b.mat('#6b4a32',.9));b.box(151.5,.35,150.4,9,.16,.3,b.mat('#6b4a32',.9));
+ b.collider(151.5,148.5,4.6,1.75,1.0);
  yield*ck();
  {const x=196,z=174; // sandcastle with moat, towers, flag
   b.cyl(x,.22,z,1.7,1.95,.44,b.mat('#c4aa7c',.97),14);
@@ -2955,7 +3004,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.box(x+.34,2.12,z,.68,.4,.04,b.mat('#a85a4c',.85),.2);
   b.cyl(x+2.3,.3,z+1.2,.3,.24,.6,b.mat('#5d7d8a',.6),9); // bucket + spade
   b.tube(x+2.7,.12,z+1.7,x+3.25,.3,z+2.15,.035,b.mat('#c9a45e',.7),5);
-  b.contact(x,z,2.3);}
+  b.contact(x,z,2.3);b.colliderCircle(x,z,1.85,1.3);}
  yield*ck();
  for(let i=0;i<22;i++){yield*ck();const t=i/22,x=176+t*44+Math.sin(t*9)*1.6,z=166+t*14; // footprint trail to the water
    b.plane(x+(i%2?.34:-.34),.072,z,.3,.52,b.mat('#9a8663',.97),.5+(i%2?.16:-.16));}
@@ -2997,7 +3046,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    if(i%2===0){b.lamp(234.8,124+i*7.6);b.cyl(241.2,1.55,124+i*7.6,.22,.26,.7,b.mat('#2d3438',.55,.5),10);}}
  yield*ck();
  for(const dx of[-3.7,3.7]){yield*ck();b.tube(238+dx,2.15,116,238+dx,2.15,186,.05,b.mat('#6b4a32',.88),6);
-   for(let z=118;z<=186;z+=8.5)b.cyl(238+dx,1.65,z,.06,.06,1.05,b.mat('#6b4a32',.88),6);}
+   for(let z=118;z<=186;z+=8.5){b.cyl(238+dx,1.65,z,.06,.06,1.05,b.mat('#6b4a32',.88),6);b.colliderCircle(238+dx,z,.13,2.2);}}
  yield*ck();
  b.crateStack(235.6,132,3,.2);b.barrel(240.6,140,'#4d6b62');b.barrel(240.6,141.1,'#4a6274');
  yield*ck();
@@ -3020,7 +3069,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.addGeo(new THREE.TorusGeometry(3.55,.055,4,16),b.mat('#2d3438',.5,.6),238,18.92,188,Math.PI/2,0,0,1,1,1,false);
  yield*ck();
- b.contact(238,188,7);
+ b.contact(238,188,7);b.colliderCircle(238,188,6.45,2.25);b.colliderCircle(238,188,4.15,17.5);
  yield*ck();
  b.cyl(238,19.1,188,1.9,2.15,2.5,b.mat('#ffd9a0',.25,0,.75),12);
  yield*ck();
@@ -3034,7 +3083,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.sign('CẦU TÀU VỊNH LAM',238,3.5,116,5,0,'#245b6b');
  yield*ck();
- for(const dx of[-2.1,2.1]){yield*ck();b.cyl(238+dx,1.9,116,.1,.12,3,b.mat('#4c4238',.8,.25),8);b.interact('pier-fish','Câu cá ở cầu tàu',238,176,'activity');b.interact('sunset','Ngắm hoàng hôn Vịnh Lam',218,168,'photo');}
+ for(const dx of[-2.1,2.1]){yield*ck();b.cyl(238+dx,1.9,116,.1,.12,3,b.mat('#4c4238',.8,.25),8);b.colliderCircle(238+dx,116,.17,3.4);b.interact('pier-fish','Câu cá ở cầu tàu',238,176,'activity');b.interact('sunset','Ngắm hoàng hôn Vịnh Lam',218,168,'photo');}
  yield 'Đèo Hải Vân';
  // --- Đèo Hải Vân ---
  yield*ck();
@@ -3084,6 +3133,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
      const dropSide=hL<hR?1:-1;
      const gx=x+px*dropSide*7.1,gz=z+pz*dropSide*7.1,gy=groundHeight(gx,gz);
      b.cyl(gx,gy+.42,gz,.09,.11,.85,b.mat('#6f7578',.45,.6),7);
+     b.colliderSegs(gx,gz,Math.sin(ang),Math.cos(ang),3,.3,gy+1.0);
      const rail:[number,number,number]=[gx,gy+.82,gz];
      if(prevRail){b.tube(prevRail[0],prevRail[1],prevRail[2],rail[0],rail[1],rail[2],.1,b.mat('#a8adb0',.42,.6),7);
        b.tube(prevRail[0],prevRail[1]-.34,prevRail[2],rail[0],rail[1]-.34,rail[2],.065,b.mat('#969ca0',.45,.6),6);}
@@ -3092,7 +3142,16 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
      // retaining wall: battered stone courses on the high side, stone cap
      const wx=x-px*dropSide*8.7,wz=z-pz*dropSide*8.7,wy=groundHeight(wx,wz);
      if(Math.hypot(wx+58,wz+252)<21)continue; // keep the tunnel portal apron clear
+     // At a bend the perpendicular offset from one leg lands on the
+     // other leg: skip wall pieces that would stand in the carriageway.
+     let bendClear=true;
+     for(let s2=0;s2<passRoad.length-1;s2++){if(s2===sgm)continue;
+       const [cx2,cz2]=passRoad[s2],[dx2,dz2]=passRoad[s2+1];
+       const vx=dx2-cx2,vz=dz2-cz2,tt=Math.max(0,Math.min(1,((wx-cx2)*vx+(wz-cz2)*vz)/(vx*vx+vz*vz)));
+       if(Math.hypot(wx-(cx2+vx*tt),wz-(cz2+vz*tt))<8.4){bendClear=false;break;}}
+     if(!bendClear)continue;
      b.texBox(wx,wy+.5,wz,1.5,1.1,6.1,'stone',ang,.92);
+     b.colliderSegs(wx,wz,Math.sin(ang),Math.cos(ang),3.05,.85,wy+2.1);
      b.texBox(wx-px*dropSide*.14,wy+1.5,wz-pz*dropSide*.14,1.18,.95,6.1,'stone',ang,.85);
      const hBehind=groundHeight(wx-px*dropSide*3.2,wz-pz*dropSide*3.2);
      if(hBehind>wy+2.35)b.texBox(wx-px*dropSide*.28,wy+2.42,wz-pz*dropSide*.28,.95,.9,6.1,'stone',ang,.8);
@@ -3107,13 +3166,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // warning + direction signs
  yield*ck();
  const warnSign=(x:number,z:number,ry:number)=>{const gy=groundHeight(x,z);
-   b.cyl(x,gy+1.4,z,.06,.07,2.8,b.mat('#6f7578',.45,.6),7);
+   b.cyl(x,gy+1.4,z,.06,.07,2.8,b.mat('#6f7578',.45,.6),7);b.colliderCircle(x,z,.13,gy+2.8);
    b.addGeo(new THREE.BoxGeometry(1.05,1.05,.07),b.mat('#c9a45e',.6),x,gy+3.1,z,0,ry,Math.PI/4,1,1,1,false);
    b.box(x+Math.sin(ry)*.06,gy+3.1,z+Math.cos(ry)*.06,.56,.16,.05,b.mat('#22262a',.6),ry);
    b.box(x-Math.sin(ry)*.06,gy+3.1,z-Math.cos(ry)*.06,.56,.16,.05,b.mat('#22262a',.6),ry);};
  warnSign(-27,-150,.3);warnSign(-52,-216,-.4);warnSign(-30,-268,1.1);
  yield*ck();
- {const x=-20,z=-196,gy=groundHeight(x,z);b.cyl(x,gy+1.5,z,.06,.07,3,b.mat('#6f7578',.45,.6),7);
+ {const x=-20,z=-196,gy=groundHeight(x,z);b.colliderCircle(x,z,.13,gy+3);b.cyl(x,gy+1.5,z,.06,.07,3,b.mat('#6f7578',.45,.6),7);
   b.cyl(x,gy+3.3,z,.62,.62,.09,b.mat('#e6e0d0',.55),18,Math.PI/2);
   b.addGeo(new THREE.TorusGeometry(.54,.085,5,14),b.mat('#9a5a48',.58),x,gy+3.3,z+.06,0,0,0,1,1,1,false);
   b.addGeo(new THREE.TorusGeometry(.54,.085,5,14),b.mat('#9a5a48',.58),x,gy+3.3,z-.06,0,0,0,1,1,1,false);
@@ -3202,9 +3261,10 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.ribbon(-58,-243,-58,-278,11.5,b.groundMat('road'),.05,GROUND_TILE.road); // asphalt into the bore
   for(const sd of[-1,1]){yield*ck();b.ribbon(-58+sd*5.1,-244,-58+sd*5.1,-277,.14,b.mat('#a39a82',.85),.075,9);}
   b.collider(-58,-276.5,7.4,.6,gy+11); // bore back wall (was walk-through black box)
+  for(const sd of[-1,1])b.collider(-58+sd*8.6,-264,1.2,13,gy+11); // bore side walls
   for(const sd of[-1,1]){yield*ck();b.texBox(-58+sd*17.5,gy+3.4,-249.5,9,6.8,1.4,'rock',sd*.62); // wing walls
     b.box(-58+sd*17.5,gy+6.95,-249.5,9.3,.35,1.7,b.mat('#8a8578',.92),sd*.62,false); // coping
-    b.collider(-58+sd*11.5,-252,4.6,2.6,gy+16);}
+    b.colliderSegs(-58+sd*17.5,-249.5,Math.cos(sd*.62),-Math.sin(sd*.62),4.5,.8,gy+16);}
   for(const [dx,dy,r] of [[-16,4,6],[-13,11,5.2],[-7,16,4.6],[0,17.5,5.2],[8,16,4.6],[14,11,5.4],[16.5,4,6.2]] as [number,number,number][]){yield*ck();
     b.cluster(-58+dx,gy+dy,-255.5,r,b.groundMat('rock'),1.18,.84,.8);}
   for(const [dx,dy,r] of [[-14.5,1.2,2.6],[14.8,1.4,2.9],[-11,14.8,2.2],[11.5,15.2,2.4]] as [number,number,number][])
@@ -3234,7 +3294,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.sign('TRẠM DỪNG CHÂN ĐÈO',x,gy+4.35,z+5.05,7.2,0,'#26384f');
   for(let i=0;i<5;i++)b.cyl(x-7.6,gy+.35+(i>2?.62:0),z+2.5+(i%3)*.72,.3,.3,2.6,b.mat('#6b4a32',.94),7,0,Math.PI/2); // log pile
   b.cyl(x+7.4,gy+1.05,z+3.4,.62,.7,2.1,b.mat('#7d6a52',.9),11); // water jar
-  b.contact(x,z+3,8,.72);b.collider(x,z,6.6,5.1,gy+7.2);}
+  b.contact(x,z+3,8,.72);b.collider(x,z,6.6,5.1,gy+7.2);
+  b.collider(x,z+6.2,6.35,1.95,gy+.62);for(const dx of[-5.6,5.6])b.colliderCircle(x+dx,z+6.9,.18,gy+3.4);
+  b.colliderCircle(x-7.6,z+3.2,.85,gy+1.1);b.colliderCircle(x+7.4,z+3.4,.74,gy+2.1);}
  // rest-stop dressing: parking bays, picnic tables, parasol, bikes, crates
  yield*ck();
  b.groundPlane(6.8,-192,30,9,'road',0,.055); // asphalt pad under the bays, not paint on grass
@@ -3244,7 +3306,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  for(const [x,z] of [[16,-196],[20,-202]] as [number,number][]){yield*ck();const gy=groundHeight(x,z);
    b.box(x,gy+.78,z,2.6,.14,1.3,b.mat('#8a6a4e',.85));
    for(const dz of[-1,1]){yield*ck();b.box(x,gy+.48,z+dz,2.6,.1,.42,b.mat('#7a5638',.85));}
-   for(const dx of[-1.05,1.05])b.box(x+dx,gy+.38,z,.16,.76,2.2,b.mat('#6b4a32',.88));}
+   for(const dx of[-1.05,1.05])b.box(x+dx,gy+.38,z,.16,.76,2.2,b.mat('#6b4a32',.88));
+   b.collider(x,z,1.35,1.25,gy+.9);}
  yield*ck();
  b.umbrella(18,-199,groundHeight(18,-199),2.25,'#6b7a68',.05);
  yield*ck();
@@ -3276,19 +3339,20 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
      b.box(gx,gy+.42,gz,.14,.84,.14,b.mat('#d8d2c0',.8),ang,false);
      b.box(gx-px*cutSide*.09,gy+.68,gz-pz*cutSide*.09,.16,.14,.05,b.mat('#a85a4c',.5,0,.4),ang,false);}}
  yield*ck();
- b.interact('pass-view','Điểm ngắm cảnh đèo',-8,-262,'photo');b.interact('camp','Cắm trại bên suối',28,-248,'activity');
+ b.interact('pass-view','Điểm ngắm cảnh đèo',-8,-262,'photo');b.interact('camp','Cắm trại bên suối',28,-245.2,'activity');
  // viewpoint terrace: stone parapet arc, coin binoculars, benches
  yield*ck();
  {const cx=-8,cz=-262,gy=groundHeight(cx,cz);
   for(let i=0;i<9;i++){yield*ck();const a=-.9+i*.225,x=cx+Math.sin(a)*10.5,z=cz-Math.cos(a)*10.5;
     b.texBox(x,groundHeight(x,z)+.55,z,2.7,1.1,.7,'stone',a);
-    b.box(x,groundHeight(x,z)+1.22,z,2.85,.24,.9,b.mat('#8a8578',.92),a);}
-  b.cyl(cx+3.4,gy+.75,cz-6,.14,.2,1.5,b.mat('#4a5157',.5,.55),9);
+    b.box(x,groundHeight(x,z)+1.22,z,2.85,.24,.9,b.mat('#8a8578',.92),a);
+    b.colliderSegs(x,z,Math.cos(a),Math.sin(a),1.4,.48,groundHeight(x,z)+1.35);}
+  b.cyl(cx+3.4,gy+.75,cz-6,.14,.2,1.5,b.mat('#4a5157',.5,.55),9);b.colliderCircle(cx+3.4,cz-6,.26,gy+2);
   b.box(cx+3.4,gy+1.72,cz-6,.95,.5,.62,b.mat('#4a6274',.45,.5));
   for(const dx of[-.24,.24]){yield*ck();b.cyl(cx+3.4+dx,gy+1.78,cz-6.45,.13,.15,.4,b.mat('#2d3438',.4,.6),9,Math.PI/2);}
   b.bench(cx-4,cz-5.5,.25);b.bench(cx+6.5,cz-3.5,-.3);
   b.sign('ĐIỂM NGẮM CẢNH HẢI VÂN',cx,gy+3.4,cz+7.5,9,0,'#26384f');
-  for(const dx of[-4,4])b.cyl(cx+dx,gy+1.6,cz+7.5,.12,.14,3.2,b.mat('#6b4a32',.88),7);}
+  for(const dx of[-4,4]){b.cyl(cx+dx,gy+1.6,cz+7.5,.12,.14,3.2,b.mat('#6b4a32',.88),7);b.colliderCircle(cx+dx,cz+7.5,.18,gy+3.2);}}
  // stream ribbon following terrain + waterfall over a rock cliff into a foam pool
  yield*ck();
  const waterMat=new THREE.MeshStandardMaterial({color:'#446e7a',roughness:.32,metalness:.02,envMapIntensity:.35,transparent:true,opacity:.9});
@@ -3310,7 +3374,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   for(let i=0;i<12;i++){yield*ck();b.cluster(44.5+rnd()*6,gy+.5,-282.5+rnd()*2.4,.42+rnd()*.45,b.mat('#dde8e6',.55),1.3,.5,1);}
   b.addGeo(new THREE.CircleGeometry(5.6,16),waterMat,45,gy+.34,-280,-Math.PI/2,0,0,1,1,1,false);
   b.sign('THÁC MÂY',40,gy+3.2,-276,4.6,.6,'#245b6b');
-  b.cyl(40,gy+1.4,-276,.1,.12,2.8,b.mat('#6b4a32',.88),7);}
+  b.cyl(40,gy+1.4,-276,.1,.12,2.8,b.mat('#6b4a32',.88),7);b.colliderCircle(40,-276,.16,gy+2.8);
+  b.collider(48,-288,7.6,2.6,gy+13);}
  // camp: tents, fire ring, log seats, lantern pole, packs, clothesline
  yield*ck();
  const tent=(x:number,z:number,ry:number,color:string)=>{const gy=groundHeight(x,z);
@@ -3334,8 +3399,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.contact(x,z,2.3,1.1,ry);
    for(const a of[.7,2.4,3.8,5.5])b.tube(x+Math.sin(a)*1.4,gy+1.15,z+Math.cos(a)*1.4,
      x+Math.sin(a)*2.7,gy+.05,z+Math.cos(a)*2.7,.018,b.mat('#d8d2c0',.8),4);
-   b.collider(x,z,1.7,1.7,gy+2);};
- tent(22,-243,.7,'#7d5a44');tent(33,-254,-.5,'#55684c');tent(24,-256,2.2,'#6b7050');
+   b.collider(x,z,1.25,1.25,gy+2);};
+ tent(19,-241,.7,'#7d5a44');tent(38,-256,-.5,'#55684c');tent(20,-259,2.2,'#6b7050');
  yield*ck();
  {const x=28,z=-248,gy=groundHeight(x,z);
   for(let i=0;i<9;i++){yield*ck();const a=i/9*Math.PI*2;b.rock(x+Math.cos(a)*1.05,z+Math.sin(a)*1.05,.34,gy);}
@@ -3344,6 +3409,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   for(const [lx,lz,ry] of [[25.4,-246,.8],[30.6,-250,-.7],[28,-244.6,0]] as [number,number,number][]){yield*ck();
     b.tube(lx-Math.cos(ry)*1.3,groundHeight(lx,lz)+.34,lz+Math.sin(ry)*1.3,lx+Math.cos(ry)*1.3,groundHeight(lx,lz)+.34,lz-Math.sin(ry)*1.3,.3,b.mat('#6b4a32',.92),9);}
   b.cyl(31.5,gy+1.7,-245.5,.07,.09,3.4,b.mat('#6b4a32',.88),7);b.lantern(31.5,gy+3.35,-245.5,'#ffd9a0',1.15);
+  b.colliderCircle(x,z,.75,gy+1.1);b.colliderCircle(31.5,-245.5,.14,gy+3.4);
+  
   b.box(26.2,gy+.42,-250.6,.72,.85,.5,b.mat('#4a6274',.85),.4);b.box(29.8,gy+.38,-245.8,.66,.76,.48,b.mat('#a44a3a',.85),-.3);
   b.wire(22,gy+2.5,-240,30,gy+2.7,-239.4,.35,.018);
   for(let k=0;k<4;k++){yield*ck();const [lx,ly,lz]=b.wirePoint(22,gy+2.5,-240,30,gy+2.7,-239.4,.35,.16+k*.22);
@@ -3405,7 +3472,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.sign(whLabels[i],x,h+1.15,-45.75,8.6,Math.PI,'#26384f');
    b.collider(x,-38,9.8,7.8,h+3.4);
    // loading dock
-   b.texBox(x,.62,-47.6,17,1.24,4.6,'concrete');
+   b.texBox(x,.62,-47.6,17,1.24,4.6,'concrete');b.collider(x,-47.6,8.55,2.35,1.3);
    b.box(x,1.28,-49.85,17,.1,.28,b.mat('#a8945e',.72)); // worn dock edge stripe
    for(const dx of[-5.2,0,5.2]){yield*ck();
      b.box(x+dx,3.05,-45.52,4.7,4.9,.24,b.mat('#454c50',.6,.42)); // recess frame
@@ -3423,7 +3490,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.box(x,6.32,-49.95,17.6,.42,.14,b.mat('#7a4a3a',.62,.3)); // canopy fascia stripe
    for(const dx of[-6,0,6])b.tube(x+dx,6.45,-49.8,x+dx,7.6,-45.7,.035,b.mat('#3a4248',.5,.55),5); // tie rods
    for(const dx of[-6.5,-2.2,2.2,6.5])b.plane(x+dx,1.26,-48.6,2.6,.22,b.mat('#a8945e',.8)); // dock bay paint
-   for(const dx of[-8.2,8.2]){yield*ck();b.cyl(x+dx,3.25,-49.6,.1,.1,6.5,b.mat('#4a5157',.5,.55),7);}
+   for(const dx of[-8.2,8.2]){yield*ck();b.cyl(x+dx,3.25,-49.6,.1,.1,6.5,b.mat('#4a5157',.5,.55),7);b.colliderCircle(x+dx,-49.6,.16,6.5);}
    for(const dx of[-6,-2,2,6]){yield*ck();b.cyl(x+dx,h+2.6,-38,.42,.5,1.15,b.mat('#8b9094',.5,.5),10);
      b.cone(x+dx,h+3.4,-38,.62,.5,b.mat('#6e7378',.55,.45));} // roof vents
    for(const dx of[-7.8,7.8]){yield*ck();b.box(x+dx,h-2.2,-45.6,1.7,1.5,.16,b.mat('#3a454c',.62,.4));
@@ -3465,18 +3532,18 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    p=L(0,2.78,-.35);b.box(p[0],p[1],p[2],1.4,.12,2.1,b.mat('#2d3438',.55,.5),ry); // overhead guard
    p=L(0,1.45,-.75);b.box(p[0],p[1],p[2],.72,.85,.22,b.mat('#22262a',.8),ry); // seat back
    p=L(0,2.98,-1.15);b.sphere(p[0],p[1],p[2],.13,b.mat('#e8913a',.4,0,.8),1,.8,1,0); // beacon
-   b.collider(x,z,1.1,1.9,3.4);};
+   b.colliderSegs(x,z,Math.sin(ry),Math.cos(ry),1.95,.78,3.4);};
  forklift(187,-65,.5,'#a8895a');forklift(246,-70,-.9,'#9a5548');forklift(176,-96,1.65,'#3d6b66');
  yield*ck();
- for(const [x,z] of [[186,-52],[232,-52],[258,-58],[162,-70],[266,-96]] as [number,number][]){yield*ck();
-   for(let k=0;k<3;k++){yield*ck();b.box(x,.14+k*.3,z,1.5,.13,1.5,b.mat('#a07a52',.9),k*.18);}
+ for(const [x,z] of [[186,-52],[232,-52],[258,-53.5],[162,-70],[266,-96]] as [number,number][]){yield*ck();
+   b.collider(x,z,.82,.82,.95);for(let k=0;k<3;k++){yield*ck();b.box(x,.14+k*.3,z,1.5,.13,1.5,b.mat('#a07a52',.9),k*.18);}
    b.crateStack(x+2.2,z+.4,3,x*.1);}
  yield*ck();
  for(const [x,z] of [[170,-52],[252,-52],[190,-140],[238,-140]] as [number,number][]){yield*ck();
    b.barrel(x,z,'#4a6274');b.barrel(x+.85,z+.3,'#9a5548');b.barrel(x+.4,z+.95,'#3d6b66');}
  yield*ck();
- for(const [x,z] of [[158,-88],[272,-76],[222,-142]] as [number,number][])
-   for(let k=0;k<3;k++){yield*ck();b.addGeo(new THREE.TorusGeometry(.52,.24,5,10),b.mat('#22262a',.87,.08),x,.26+k*.47,z,Math.PI/2,0,0);}
+ for(const [x,z] of [[158,-88],[272,-76],[222,-142]] as [number,number][]){yield*ck();
+   b.colliderCircle(x,z,.8,1.5);for(let k=0;k<3;k++){yield*ck();b.addGeo(new THREE.TorusGeometry(.52,.24,5,10),b.mat('#22262a',.87,.08),x,.26+k*.47,z,Math.PI/2,0,0);}}
  yield*ck();
  for(let i=0;i<10;i++)b.trafficCone(159+i*13.5,-58.7); // lane between walkway and container row, clear of forklift
  yield*ck();
@@ -3489,13 +3556,17 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.collider(x,z,.4,.4,14);}
  // perimeter fence + gatehouse + fuel tanks + site office container
  yield*ck();
- b.fenceRun(150,-146,150,-44,'rail');b.fenceRun(150,-44,196,-44,'rail');b.fenceRun(216,-44,274,-44,'rail');
+ b.fenceRun(150,-146,150,-88,'rail');b.fenceRun(150,-77,150,-44,'rail'); // gate gap at yard road z~-82.5b.fenceRun(150,-44,196,-44,'rail');b.fenceRun(216,-44,274,-44,'rail');
  yield*ck();
  b.building(206,-40,7,6,4.4,5,'CỔNG CẢNG',false,0,true);
  yield*ck();
- b.box(206,6.4,-29.6,13,.5,.6,b.mat('#4a6274',.55,.4));b.sign('CẢNG ĐÔNG THÀNH',206,7.6,-29.6,11,0,'#173f4f'); // south face: z=-44 sat inside the warehouse footprint, sign invisible
- yield*ck();
- for(const dx of[-6,6]){yield*ck();b.cyl(206+dx,3.1,-44,.18,.2,6.2,b.mat('#4a5157',.5,.55),8);}
+ // Port name sign flush-mounted, centred on warehouse #2's south face
+ // (x=202, face z=-30.5, clerestory strip above at y=10.9). The old
+ // gantry sat at (206,-29.6): sign floating 0.9m off the wall, offset
+ // +4 from the warehouse centre, on a protruding shelf beam whose
+ // support poles stood at z=-44 inside the warehouse footprint.
+ for(const dx of[-3.8,3.8])b.tube(202+dx,7.6,-30.5,202+dx,7.6,-30.3,.04,b.mat('#3e4548',.45,.6),5); // wall brackets
+ b.sign('CẢNG ĐÔNG THÀNH',202,7.6,-30.3,11,0,'#173f4f');
  yield*ck();
  for(const [x,z] of [[160,-34],[168,-34]] as [number,number][]){yield*ck();
    const g=new THREE.CylinderGeometry(2.1,2.1,9,12);g.rotateZ(Math.PI/2);g.translate(x,2.5,z);
@@ -3512,7 +3583,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    for(const dx of[-9,9]){yield*ck();b.box(cx+dx,15,-105,1.25,30,1.25,b.mat('#86704e',.52,.5));
      b.tube(cx+dx,2,-105,cx+dx,14,-99.5,.14,b.mat('#77643f',.54,.48),6);
      b.tube(cx+dx,14,-99.5,cx+dx,26,-105,.14,b.mat('#77643f',.54,.48),6);
-     b.box(cx+dx,1.1,-105,2.6,2.2,3.4,b.mat('#2d3438',.6,.4));}
+     b.box(cx+dx,1.1,-105,2.6,2.2,3.4,b.mat('#2d3438',.6,.4));b.collider(cx+dx,-105,1.35,1.75,30);}
    b.box(cx,30.5,-105,31,1.5,1.7,b.mat('#86704e',.52,.5));
    for(let i=0;i<10;i++){yield*ck();b.tube(cx-14+i*3.1,31.3,-105,cx-12.5+i*3.1,33.1,-105,.09,b.mat('#77643f',.54,.48),5);}
    b.box(cx,33.2,-105,30,.35,.5,b.mat('#86704e',.52,.5));
@@ -3529,10 +3600,10 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.box(284.2,1.14,-95,.5,.12,120,b.mat('#c9a45e',.75));
  yield*ck();
- for(let z=-148;z<=-44;z+=13){yield*ck();b.cyl(283.6,1.45,z,.34,.42,.95,b.mat('#2d3438',.55,.5),11);
+ for(let z=-148;z<=-44;z+=13){yield*ck();b.colliderCircle(283.6,z,.46,1.95);b.cyl(283.6,1.45,z,.34,.42,.95,b.mat('#2d3438',.55,.5),11);
    b.addGeo(new THREE.TorusGeometry(.62,.26,6,11),b.mat('#22262a',.88,.08),284.8,.4,z+6,0,Math.PI/2,0);}
  yield*ck();
- {const sx=297,sz=-95;b.box(sx,2.6,sz,13,5.2,86,b.mat('#3d4a54',.6,.32));
+ {const sx=297,sz=-95;b.collider(sx,sz,6.7,43.2,5.6);b.box(sx,2.6,sz,13,5.2,86,b.mat('#3d4a54',.6,.32));
   b.box(sx,.7,sz,13.15,1.3,86.2,b.mat('#6e4238',.68,.25)); // rusty waterline band
   b.box(sx,5.45,sz,13.4,.5,86.4,b.mat('#8a5a4e',.64,.28));
   const bow=new THREE.ConeGeometry(6.4,17,4);
@@ -3625,12 +3696,15 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.pushGeo(pg,b.groundMat('rooftile'),x,z,true);
    if(i%4===0)b.sign(ruralSigns[i%ruralSigns.length],x+1.8,3.05,z+d/2+3.62,4.6,0,'#5a4632');
    b.cyl(x+w/2+1.1,.95,z+d/2+2.6,.58,.66,1.9,b.mat('#7d6a52',.9),11); // water jar
+   b.collider(x,z+d/2+1.9,(w-1)/2+.05,1.85,.66);
+   for(const dx of[-w/2+1.2,w/2-1.2])b.colliderCircle(x+dx,z+d/2+3.3,.17,3.4);
+   b.colliderCircle(x+w/2+1.1,z+d/2+2.6,.7,1.95);
    b.contact(x,z+d/2+1.5,w*.62,.62);
    b.collider(x,z,w/2+.25,d/2+.25,wallH+2.8);};
  yield*ck();
  for(let i=0;i<16;i++){yield*ck();const x=-278+(i%6)*21,z=104+Math.floor(i/6)*18;if(Math.abs(x+225)<14)continue;
    villageHouse(x,z,i);
-   b.fenceRun(x-7.5,z+9.6,x-2.2,z+9.6,i%2?'bamboo':'wood');b.fenceRun(x+2.2,z+9.6,x+7.5,z+9.6,i%2?'bamboo':'wood');
+   b.fenceRun(x-7.5,z+9.6,x-3.1,z+9.6,i%2?'bamboo':'wood');b.fenceRun(x+3.1,z+9.6,x+7.5,z+9.6,i%2?'bamboo':'wood'); // gate gap wide enough for the rural lane
    b.bush(x-5.6,z+8.4,.95,true);b.bush(x+5.6,z+8.4,.95,i%2===0);
    if(i%3===0)b.tree(x+8.6,z+3,false,.78); // fruit tree by the house
    if(i%3===1)b.bike(x+6.8,z+6.2,.3,['#4a6274','#9a5a48','#4d6b62'][i%3]);
@@ -3647,12 +3721,12 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  {const x=-262,z=246;b.cyl(x,1.35,z,.07,.09,2.7,b.mat('#6b4a32',.9),7);
   b.box(x,2.15,z,1.9,.1,.1,b.mat('#6b4a32',.9));b.box(x,1.72,z,.78,1.05,.3,b.mat('#8a7a5e',.95));b.box(x,1.72,z+.17,.8,.16,.03,b.mat('#7a5a48',.95));
-  b.cone(x,2.95,z,.52,.42,b.mat('#c9b18a',.95));b.sphere(x,2.62,z,.26,b.mat('#d8c9a8',.9),1,1,1,0);}
+  b.cone(x,2.95,z,.52,.42,b.mat('#c9b18a',.95));b.sphere(x,2.62,z,.26,b.mat('#d8c9a8',.9),1,1,1,0);b.colliderCircle(x,z,.3,2.7);}
  yield*ck();
  for(const [x,z] of [[-238,238],[-226,252],[-288,262]] as [number,number][]){yield*ck();
    const hay=b.jitter(new THREE.ConeGeometry(1.85,3.0,9,2),.13,x);
    b.addGeo(hay,b.mat('#b39a64',.97),x,1.6,z,0,x,0,1,1,1,true);
-   b.cyl(x,.25,z,2.0,2.18,.5,b.mat('#97835e',.97),12);b.contact(x,z,2.5);
+   b.cyl(x,.25,z,2.0,2.18,.5,b.mat('#97835e',.97),12);b.contact(x,z,2.5);b.colliderCircle(x,z,1.95,3.1);
    b.tube(x+.8,.1,z+.6,x+2.1,2,z+1.2,.05,b.mat('#6b4a32',.9),6);} // pitchfork lean
  // bamboo grove + banana clumps by the canal bend
  yield*ck();
@@ -3685,16 +3759,16 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.tube(x,2.45,z,x,.95,z,.025,b.mat('#3a3f44',.7),5);b.cyl(x,.72,z,.3,.24,.46,b.mat('#4a6274',.6,.3),10);
   b.collider(x,z,1.25,1.25,1.2);}
  yield*ck();
- {const x=-214,z=146,ry=.5;b.box(x,1.02,z,1.9,.16,3.1,b.mat('#8a6a4e',.88),ry);
+ {const x=-208,z=150,ry=.5; // was parked in the fence gap the rural lane usesb.box(x,1.02,z,1.9,.16,3.1,b.mat('#8a6a4e',.88),ry);
   for(const dx of[-1.05,1.05])b.addGeo(new THREE.TorusGeometry(.72,.09,6,12),b.mat('#65503a',.92),
     x+dx*Math.cos(ry),.72,z-dx*Math.sin(ry),0,ry+Math.PI/2,0);
   b.contact(x,z,2);
   b.tube(x-.6,.95,z+1.4,x-.9,.25,z+3.4,.06,b.mat('#6b4a32',.9),6);
   b.tube(x+.6,.95,z+1.4,x+.9,.25,z+3.4,.06,b.mat('#6b4a32',.9),6);
   b.cluster(x,1.5,z-.4,1.02,b.mat('#b39a64',.97),1,.7,1.25);b.crateStack(x+2.4,z-1,2,.4);
-  b.collider(x,z,1.3,1.9,1.8);}
+  b.colliderSegs(x,z,Math.sin(ry),Math.cos(ry),1.85,.72,1.8);}
  yield*ck();
- {const x=-252,z=128;b.texBox(x,.95,z,3.6,1.5,2.6,'wood',0,.75);
+ {const x=-252,z=128;b.collider(x,z,1.85,1.35,2.05);b.texBox(x,.95,z,3.6,1.5,2.6,'wood',0,.75);
   b.box(x,1.95,z,4.2,.18,3.2,b.mat('#8a6248',.9));b.box(x,1.1,z+1.36,1.1,1.15,.1,b.mat('#2d3438',.9));
   b.fenceRun(x-3.4,z+3.2,x+3.4,z+3.2,'bamboo');b.fenceRun(x-3.4,z+3.2,x-3.4,z-.6,'bamboo');
   b.fenceRun(x+3.4,z+3.2,x+3.4,z-.6,'bamboo');
@@ -3742,7 +3816,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  for(let i=0;i<6;i++){yield*ck();const a=i*1.13;b.box(-205+Math.cos(a)*2.3,2.6+(i%3)*.7,222+Math.sin(a)*2.3,.34,1.15,.06,
    b.mat(['#a85a4c','#d3b26a','#b98a92'][i%3],.85),a);}
  yield*ck();
- b.collider(-205,222,2.6,2.6,13);
+ b.colliderCircle(-205,222,2.7,13);
+ for(let i=0;i<8;i++){const a=i/8*Math.PI*2;
+   b.colliderSegs(-205+Math.cos(a)*4.6,222+Math.sin(a)*4.6,-Math.sin(a),Math.cos(a),1.25,.46,.9);}
  // dock planks + posts + crates + moored boat
  yield*ck();
  for(let x=-200;x<=-180;x+=2.05){yield*ck();b.box(x,.82,205,1.9,.24,5,b.mat((x/2|0)%2?'#9a7a56':'#8a6a4e',.88));}
@@ -3758,11 +3834,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   for(let i=0;i<30;i++){yield*ck();const x=-262+i*16.5;
     // Reroute north around the plaza: the straight line put a pole at
     // (2,36) dead centre of the spawn/gate frame, inside the fountain ring.
-    const z=30+Math.sin(i*1.7)*7-26*Math.exp(-((x/55)**2));
+    let z=30+Math.sin(i*1.7)*7-26*Math.exp(-((x/55)**2));
+    if(x>-90&&x<120)continue; // road lamps already line the centre; poles here landed on the carriageway/plaza
+    if(x>=-200&&x<=-90)z=(35+(x+185)*-13/90)+11; // south verge of the Phố Cũ road, never its centreline
     if(Math.abs(x)<12)continue; // no pole in the plaza sightline
     pts.push([x,z]);}
   for(let i=0;i<pts.length;i++){yield*ck();const [x,z]=pts[i];
-   b.cyl(x,4.2,z,.12,.16,8.4,b.mat('#4c4238',.9),7);b.box(x,7.95,z,3.1,.15,.15,b.mat('#4c4238',.9));
+   b.cyl(x,4.2,z,.12,.16,8.4,b.mat('#4c4238',.9),7);b.colliderCircle(x,z,.22,8.4);b.box(x,7.95,z,3.1,.15,.15,b.mat('#4c4238',.9));
    b.contact(x,z,.7);
    if(i<pts.length-1){const [nx,nz]=pts[i+1],sag=Math.hypot(nx-x,nz-z)*.07;
      b.wire(x-1.4,8.05,z,nx-1.4,8.05,nz,sag,.02);b.wire(x+1.4,8.05,z,nx+1.4,8.05,nz,sag,.02);}}}
@@ -3798,7 +3876,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.sign('VỊNH DƯƠNG • 6 KHU VỰC',0,6.6,74,12,0,'#173f4f');
  yield*ck();
- for(const dx of[-5.2,5.2]){yield*ck();b.cyl(dx,3.1,74,.16,.18,6.2,b.mat('#4a5157',.5,.55),8);}
+ for(const dx of[-5.2,5.2]){yield*ck();b.cyl(dx,3.1,74,.16,.18,6.2,b.mat('#4a5157',.5,.55),8);b.colliderCircle(dx,74,.24,6.2);}
 
  yield 'district identity';
  // --- district identity / ground-breakup layer (visual only: no new colliders,
@@ -3831,8 +3909,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   for(const [x,z] of [[158,102],[176,106],[190,100]] as [number,number][])
     b.tree(x,z,true,.95+rnd()*.3); // west sand shade palms, clear of the road
   for(const x of[166,254]){yield*ck(); // timber pergolas with slatted shade + bench pairyield*ck();
-    for(const dx of[-3.1,3.1])for(const dz of[-1.7,1.7])
-      b.cyl(x+dx,1.45,114.6+dz,.11,.13,2.9,b.mat('#6b4a32',.9),7);
+    for(const dx of[-3.1,3.1])for(const dz of[-1.7,1.7]){
+      b.cyl(x+dx,1.45,114.6+dz,.11,.13,2.9,b.mat('#6b4a32',.9),7);b.colliderCircle(x+dx,114.6+dz,.17,2.9);}
     for(let k=0;k<7;k++){yield*ck();b.box(x,3.02,112.5+k*.68,7.4,.09,.4,b.mat('#7a5638',.88),0,false);}
     for(const dz of[-1.9,1.9]){yield*ck();b.box(x,2.86,114.6+dz,7.4,.16,.18,b.mat('#5d4630',.9),0,false);}
     b.bench(x-1.7,115.4,Math.PI);b.bench(x+1.7,115.4,Math.PI);
@@ -3864,10 +3942,10 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   let prevPost:[number,number]|null=null;
   for(let x=150;x<=270;x+=8){yield*ck();
     if((x>230&&x<248)||(x>154&&x<170)||(x>188&&x<204)||(x>254&&x<270)){prevPost=null;continue;} // hut/pier gaps
-    b.cyl(x,.5,133.5,.07,.09,1.05,b.mat('#6b543e',.92),7);
+    b.cyl(x,.5,133.5,.07,.09,1.05,b.mat('#6b543e',.92),7);b.colliderCircle(x,133.5,.12,1.05);
     if(prevPost)b.tube(prevPost[0],.92,133.5,x,.92,133.5,.028,b.mat('#a89474',.95),4);
     prevPost=[x,133.5];}
-  for(const x of[176,244]){yield*ck();b.cyl(x,1.15,124.5,.07,.09,2.3,b.mat('#7d8a8e',.45,.55),8);
+  for(const x of[176,244]){yield*ck();b.colliderCircle(x,124.5,.14,2.3);b.cyl(x,1.15,124.5,.07,.09,2.3,b.mat('#7d8a8e',.45,.55),8);
     b.tube(x,2.28,124.5,x,2.28,125.3,.04,b.mat('#7d8a8e',.45,.55),6);
     b.cyl(x,.06,125.3,.85,.95,.1,b.mat('#8a8578',.9),12);
     b.sign('TẮM TRÁNG',x,1.72,124.4,1.7,Math.PI,'#245b6b');}
@@ -3875,7 +3953,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
     for(const [dx,dz] of [[-2.6,-1.8],[2.6,-1.8],[0,2.4]] as [number,number][]){yield*ck();
       b.cyl(x+dx,1.25,z+dz,.05,.06,2.5,b.mat('#6b4a32',.9),6);}
     b.addGeo(new THREE.CylinderGeometry(.2,3.2,1.15,3,1,true),b.umbrellaMat('#b8ac92'),x,2.9,z,0,.5,0);}
-  for(const x of[158,262]){yield*ck();b.cyl(x,3.4,119,.06,.08,6.8,b.mat('#9aa0a3',.4,.6),7);
+  for(const x of[158,262]){yield*ck();b.colliderCircle(x,119,.14,6.8);b.cyl(x,3.4,119,.06,.08,6.8,b.mat('#9aa0a3',.4,.6),7);
     b.box(x+1.05,6.35,119,2.1,.95,.05,b.mat(x<200?'#4d6b62':'#9a5a48',.85),.1);}
   // dune-end scrub + grass so the sand edges are not empty pale planes
   for(let i=0;i<46;i++){yield*ck();const x=i%2?132+rnd()*26:262+rnd()*30,z=104+rnd()*72;
@@ -3986,13 +4064,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
      b.addGeo(b.jitter(new THREE.ConeGeometry(1.4,2.2,10,2),.12,x),b.mat('#a8895a',.97),x,1.1,z,0,x,0);
      for(const [ry2,rr] of [[.55,1.12],[1.1,.82],[1.6,.5]] as [number,number][]){yield*ck();
        b.addGeo(new THREE.TorusGeometry(rr,.045,4,12),b.mat('#8a6f42',.97),x,ry2,z,Math.PI/2,0,0,1,1,1,false);}
-     b.contact(x,z,1.7);}
+     b.contact(x,z,1.7);b.colliderCircle(x,z,1.45,2.2);}
    {const x=-206,z=150;b.cyl(x,1.1,z,.05,.06,2.2,b.mat('#6b4a32',.9),6);
     b.tube(x-.85,1.72,z,x+.85,1.82,z,.04,b.mat('#6b4a32',.9),5);
     b.box(x,1.32,z,.62,.85,.3,b.mat('#7a6a52',.95),.15);
     b.sphere(x,2.02,z,.21,b.mat('#c9a86a',.95),1,1.05,1,0);
-    b.cone(x,2.32,z,.42,.3,b.mat('#a98a52',.95),0,0,9);b.contact(x,z,.8);}
-   b.fenceRun(-224,146,-206,142,'bamboo');b.fenceRun(-192,164,-178,172,'bamboo');
+    b.cone(x,2.32,z,.42,.3,b.mat('#a98a52',.95),0,0,9);b.contact(x,z,.8);b.colliderCircle(x,z,.26,2.2);}
+   b.fenceRun(-224,146,-218,145,'bamboo');b.fenceRun(-192,164,-178,172,'bamboo');
    for(const [x,z] of [[-218,140],[-200,176],[-232,158],[-188,150]] as [number,number][]){yield*ck();
      b.bush(x,z,1+rnd()*.35,rnd()>.5);}
    // old town: market stools, baskets and mats in front of the stall row
@@ -4006,7 +4084,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.bench(-2,-196,.4);b.pine(-20,-206,.9);b.pine(8,-214,.82);
    b.rock(-16,-192,.9);b.rock(6,-202,.7);
    // centre: potted shrubs flanking the south plaza entrance
-   for(const dx of[-10.5,10.5]){yield*ck();b.cyl(dx,.3,52.6,.48,.58,.6,b.groundMat('stone'),11);
+   for(const dx of[-10.5,10.5]){yield*ck();b.colliderCircle(dx,52.6,.6,.95);b.cyl(dx,.3,52.6,.48,.58,.6,b.groundMat('stone'),11);
      b.leafCluster(dx,1.02,52.6,.56,undefined,.95,.92,0.92);b.contact(dx,52.6,.9);}
    // iteration-3 ground wear: fallen-leaf drifts under plaza trees, market
    // drain + worn aisle paint, beach trample path, rural dock path/fence.
