@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { groundHeight, type Collider } from './city';
+import { surfaceHeight, stepVisualY, VEHICLE_STEP_UP, type Collider } from './city';
 import { resolveColliderPocket, insideAnyCollider } from '../game/life';
 import { Character } from '../entities/character';
 import type { Appearance } from '../../shared/protocol';
@@ -1278,7 +1278,7 @@ function gChain(points: [number, number][], loop = false) {
   gLink([57, 3], [63, 1]);
   // Port: approach road, pedestrian walkway, container-yard lanes.
   gChain([[18, -72], [55, -84], [92, -92], [130, -84], [152, -62], [185, -56.5], [205, -56.5], [225, -56.5], [250, -56.5], [270, -56.5]]);
-  gChain([[270, -56.5], [288, -44], [288, 20], [272, 48]]); // east perimeter port<->beach
+  gChain([[270, -56.5], [288, -44], [288, 20], [272, 48]]); // east perimeter port<->beach (over quay steps)
   gChain([[185, -69.5], [205, -69.5], [225, -69.5], [245, -69.5]]);
   gLink([205, -56.5], [205, -52]); gLink([205, -52], [206, -47]); gLink([198, -47], [206, -47]);
   gLink([214, -50], [225, -56.5]); gLink([238, -50], [250, -56.5]); gLink([262, -50], [270, -56.5]);
@@ -1790,9 +1790,10 @@ export class NPCSystem {
     const key = (Math.floor(pos.x / 24) + 64) * 256 + (Math.floor(pos.z / 24) + 64);
     const cell = this.colliderGrid.get(key);
     if (!cell) return;
-    // y = ground height: colliders whose top is below the feet (deck
-    // lips, low planters on the pass slope) do not block.
-    const y = groundHeight(pos.x, pos.z);
+    // y = surface floor reachable from the current feet: colliders whose
+    // top is below it (deck lips, the deck being stepped onto) do not
+    // block, while a pier/quay body beside the agent still does.
+    const y = surfaceHeight(pos.x, pos.z, pos.y);
     if (insideAnyCollider(pos.x, pos.z, 0.34, cell, y))
       resolveColliderPocket(pos, 0.34, cell, y);
   }
@@ -1827,7 +1828,7 @@ export class NPCSystem {
     const addAgent = (def: NPCDef, anchors: AnchorSet, archetype: string, ambient: boolean, idx: number, crowdTier = -1) => {
       const char = new LightNPC(def, idx, { detail: ambient ? 'ambient' : 'full', seed });
       const spawnAt = crowdTier >= 0 ? anchors.leisure : anchors.work;
-      char.group.position.set(spawnAt[0], groundHeight(spawnAt[0], spawnAt[1]), spawnAt[1]);
+      char.group.position.set(spawnAt[0], surfaceHeight(spawnAt[0], spawnAt[1]), spawnAt[1]);
       this.group.add(char.group);
       const rng = rngFrom(hashSeed(seed, def.id, 'behaviour'));
       const agent: AgentInternal = {
@@ -2409,7 +2410,7 @@ export class NPCSystem {
       pos.x = px2; pos.z = pz2;
       this.resolveAgentColliders(pos);
     }
-    pos.y = groundHeight(pos.x, pos.z);
+    pos.y = stepVisualY(pos.y, surfaceHeight(pos.x, pos.z, pos.y), dt);
     a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw, dt * (fleeing ? 9 : 4.5));
 
     // Indoors at night: sleepers at home are hidden unless the player is at
@@ -2479,7 +2480,7 @@ export class NPCSystem {
     t.idx = routePoint(t.routeDef, t.s, pos, _dir);
     // Lateral offset (curb side positive) for yielding / bike filtering.
     pos.x += -_dir.z * t.lateral; pos.z += _dir.x * t.lateral;
-    pos.y = groundHeight(pos.x, pos.z);
+    pos.y = stepVisualY(pos.y, surfaceHeight(pos.x, pos.z, pos.y, VEHICLE_STEP_UP, true), 1 / 60);
     t.veh.group.rotation.y = Math.atan2(_dir.x, _dir.z);
   }
   private manageDensity(playerPos: THREE.Vector3) {
