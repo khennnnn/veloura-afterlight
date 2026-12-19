@@ -2489,6 +2489,19 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    // and its parking row (veh-6 spawn 30,61.8 sat inside i=5). +10.2 puts
    // their north face at z~65.8, behind the south sidewalk/bike lane.
    b.building(x,z+((i===5||i===8)?10.2:0),13+(i%4)*2.4,12+(i%3)*2,15+((i*7)%34),i,centerSigns[i%centerSigns.length],i%9===0);}
+ // Corridor setback replacements for the 15 skipped ring lots: the ring
+ // alone left the centre sparse (11/26). These sit behind the main /
+ // north / south street corridors (clear of lanes, NPC graph, spawn and
+ // interact points) so the plaza reads enclosed without blocking roads.
+ // North row fronts face the plaza (+z shopfronts), incl. the TTTM sign.
+ const corridorLots:[number,number,number,number,number,string][]=[
+  [-52,-84,15,12,24,'NHÀ SÁCH ÁNH DƯƠNG'],[-34,-88,13,11,31,'KHÁCH SẠN VỊNH DƯƠNG'],
+  [28,-88,17,12,27,'TRUNG TÂM THƯƠNG MẠI'],[106,-44,14,12,26,'PHÒNG GYM SỨC TRẺ'],[106,-10,14,12,19,'CÀ PHÊ SÔNG LAM'],[104,68,15,12,23,'BÁNH MÌ CÔ BA'],
+  [-90,-30,14,12,22,'PHỞ GIA TRUYỀN'],[-106,-10,14,12,28,'NHÀ SÁCH ÁNH DƯƠNG'],[-104,68,15,12,18,'CÀ PHÊ SÔNG LAM'],
+  [-54,84,15,12,21,'BÁNH MÌ CÔ BA'],[-20,88,14,11,29,'KHÁCH SẠN VỊNH DƯƠNG'],
+  [20,88,14,11,24,'TRUNG TÂM THƯƠNG MẠI'],[56,82,15,12,32,'PHÒNG GYM SỨC TRẺ']];
+ for(let i=0;i<corridorLots.length;i++){yield*ck();const [x,z,w,d,h,sign]=corridorLots[i];
+   b.building(x,z,w,d,h,i+3,sign,i%5===0);}
  // plaza fountain + benches + trees
  // stone fountain: weathered granite, dark basin water, thin restrained jets
  // open-ended basin wall (solid cyl caps were covering the water with stone)
