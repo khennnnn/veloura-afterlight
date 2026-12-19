@@ -218,19 +218,26 @@ function skinBumpTexture(): THREE.Texture | undefined {
           c.fillStyle = g; c.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
         }
       }
-      // pores: tiny dark pits with a lit rim
-      for (let i = 0; i < 5200; i++) {
-        const x = rnd() * 512, y = rnd() * 512, r = 0.7 + rnd() * 1.5;
-        c.fillStyle = `rgba(58,58,58,${0.25 + rnd() * 0.4})`;
+      // Pores at two scales: the old single sub-pixel scale vanished
+      // under mip/anisotropy and left clay. Larger pits carry the
+      // close-up, fine pits keep it from reading as orange peel.
+      for (let i = 0; i < 2600; i++) {
+        const x = rnd() * 512, y = rnd() * 512, r = 1.1 + rnd() * 2.3;
+        c.fillStyle = `rgba(48,48,48,${0.32 + rnd() * 0.42})`;
         c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
-        c.fillStyle = 'rgba(196,196,196,0.28)';
-        c.beginPath(); c.arc(x + r * 0.7, y + r * 0.8, r * 0.75, 0, Math.PI * 2); c.fill();
+        c.fillStyle = 'rgba(205,205,205,0.34)';
+        c.beginPath(); c.arc(x + r * 0.72, y + r * 0.82, r * 0.78, 0, Math.PI * 2); c.fill();
+      }
+      for (let i = 0; i < 5200; i++) {
+        const x = rnd() * 512, y = rnd() * 512, r = 0.55 + rnd() * 1.1;
+        c.fillStyle = `rgba(62,62,62,${0.2 + rnd() * 0.34})`;
+        c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
       }
       // fine crease lines
-      c.lineWidth = 0.8;
-      for (let i = 0; i < 420; i++) {
-        const x = rnd() * 512, y = rnd() * 512, a = rnd() * Math.PI, l = 6 + rnd() * 20;
-        c.strokeStyle = `rgba(92,92,92,${0.12 + rnd() * 0.2})`;
+      c.lineWidth = 0.9;
+      for (let i = 0; i < 560; i++) {
+        const x = rnd() * 512, y = rnd() * 512, a = rnd() * Math.PI, l = 6 + rnd() * 24;
+        c.strokeStyle = `rgba(84,84,84,${0.16 + rnd() * 0.24})`;
         c.beginPath(); c.moveTo(x, y);
         c.quadraticCurveTo(x + Math.cos(a) * l * 0.5, y + Math.sin(a) * l * 0.5 + (rnd() - 0.5) * 4,
           x + Math.cos(a) * l, y + Math.sin(a) * l);
@@ -243,13 +250,13 @@ function skinBumpTexture(): THREE.Texture | undefined {
 function skinRoughTexture(): THREE.Texture | undefined {
   if (!detailTexCache.has('skinRough')) {
     detailTexCache.set('skinRough', detailCanvas(256, (c, rnd) => {
-      c.fillStyle = '#d9d9d9'; c.fillRect(0, 0, 256, 256); // ~0.85 base
-      for (let i = 0; i < 900; i++) {
-        const x = rnd() * 256, y = rnd() * 256, r = 4 + rnd() * 26;
-        const v = 178 + Math.floor(rnd() * 62); // 0.70..0.94 patches (T-zone sheen vs matte cheeks)
+      c.fillStyle = '#cfcfcf'; c.fillRect(0, 0, 256, 256); // ~0.81 base
+      for (let i = 0; i < 1100; i++) {
+        const x = rnd() * 256, y = rnd() * 256, r = 4 + rnd() * 30;
+        const v = 158 + Math.floor(rnd() * 78); // 0.62..0.92: living sheen variation, not uniform clay
         const g = c.createRadialGradient(x, y, 0, x, y, r);
-        g.addColorStop(0, `rgba(${v},${v},${v},0.5)`);
-        g.addColorStop(1, 'rgba(217,217,217,0)');
+        g.addColorStop(0, `rgba(${v},${v},${v},0.58)`);
+        g.addColorStop(1, 'rgba(207,207,207,0)');
         c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2);
       }
     }));
@@ -391,38 +398,46 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
   switch (src.name) {
     case 'Skin': case 'Mouth': {
       m.roughness = 1.0;
-      m.roughnessMap = cloneTex(skinRoughTexture(), 14, 14) ?? m.roughnessMap;
-      m.bumpMap = cloneTex(skinBumpTexture(), 20, 20) ?? null;
-      m.bumpScale = src.name === 'Skin' ? 0.15 : 0.08;
-      m.envMapIntensity = 0.17;
-      // Low specular/clearcoat/sheen: the previous values are what made
-      // the close-up read as glossy plastic under a studio key.
-      pm.specularIntensity = 0.34;
-      pm.clearcoat = 0.02; pm.clearcoatRoughness = 0.78;
-      pm.sheen = 0.14; pm.sheenRoughness = 0.8;
+      // Lower repeats than before: at 14/20 the pore/roughness detail
+      // was sub-pixel on the face's share of the atlas, hence clay.
+      m.roughnessMap = cloneTex(skinRoughTexture(), 8, 8) ?? m.roughnessMap;
+      m.bumpMap = cloneTex(skinBumpTexture(), 11, 11) ?? null;
+      m.bumpScale = src.name === 'Skin' ? 0.5 : 0.22;
+      m.envMapIntensity = 0.24;
+      // Living skin needs a broad, broken specular response; the old
+      // near-zero values flattened it, while clearcoat stays minimal
+      // so it does not turn glossy/plastic under a studio key.
+      pm.specularIntensity = 0.46;
+      pm.clearcoat = 0.035; pm.clearcoatRoughness = 0.72;
+      pm.sheen = 0.2; pm.sheenRoughness = 0.76;
       pm.sheenColor = new THREE.Color(0x9a5a44);
       m.onBeforeCompile = sh => {
         sh.fragmentShader = sh.fragmentShader
           .replace('#include <common>', `#include <common>\n${NOISE_GLSL}`)
           .replace('#include <map_fragment>', `#include <map_fragment>
             {
-              float mottle = velNoise(vMapUv * 90.0) * 0.55 + velNoise(vMapUv * 340.0) * 0.3
-                + velNoise(vMapUv * 760.0) * 0.15;
-              float blood = velNoise(vMapUv * 46.0 + 7.3);
-              float pore = velNoise(vMapUv * 1150.0 + 3.1);
-              diffuseColor.rgb *= 0.88 + mottle * 0.21;
-              diffuseColor.rgb *= 0.97 + pore * 0.055;
+              // Frequencies account for the face occupying only part
+              // of the skin atlas; multi-scale variation (large tone,
+              // capillary warmth, pore speckle) replaces uniform clay.
+              float mottle = velNoise(vMapUv * 150.0) * 0.5
+                + velNoise(vMapUv * 520.0) * 0.32
+                + velNoise(vMapUv * 1180.0) * 0.18;
+              float blood = velNoise(vMapUv * 78.0 + 7.3);
+              float pore = velNoise(vMapUv * 1750.0 + 3.1);
+              float porePit = smoothstep(0.72, 0.94, pore);
+              diffuseColor.rgb *= 0.865 + mottle * 0.24;
+              diffuseColor.rgb *= 0.975 + pore * 0.045 - porePit * 0.055;
               diffuseColor.rgb = mix(diffuseColor.rgb,
-                diffuseColor.rgb * vec3(1.06, 0.94, 0.9), smoothstep(0.5, 0.85, blood) * 0.26);
+                diffuseColor.rgb * vec3(1.07, 0.93, 0.89), smoothstep(0.48, 0.86, blood) * 0.3);
               // faint cool shadow mottling breaks the uniform clay tone
               diffuseColor.rgb = mix(diffuseColor.rgb,
-                diffuseColor.rgb * vec3(0.94, 0.96, 1.02),
-                smoothstep(0.62, 0.9, velNoise(vMapUv * 38.0 + 19.0)) * 0.18);
+                diffuseColor.rgb * vec3(0.93, 0.96, 1.03),
+                smoothstep(0.6, 0.92, velNoise(vMapUv * 62.0 + 19.0)) * 0.2);
             }`)
           .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
             {
               float fres = pow(1.0 - abs(dot(geometryNormal, geometryViewDir)), 2.6);
-              reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.42, 0.16, 0.09) * fres * 0.17;
+              reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.44, 0.17, 0.095) * fres * 0.21;
             }`);
       };
       m.customProgramCacheKey = () => 'vel-skin';
@@ -437,19 +452,21 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // transparent sorting artifacts; cutoff 0.28 keeps bundle gaps
       // open instead of merging locks into a helmet slab (the old
       // 0.12 cutoff + smoothstep(0.02, 0.27) remap filled every gap).
-      m.roughness = 0.68;
+      m.roughness = 0.62;
       m.bumpMap = cloneTex(strandTexture(), 2, 1.5) ?? null;
-      m.bumpScale = 0.015;
+      m.bumpScale = 0.03;
       m.alphaTest = src.map ? 0.28 : 0;
       m.alphaToCoverage = true;
       m.depthWrite = true;
       m.transparent = false;
       if (m.map) m.map.anisotropy = 8;
-      m.envMapIntensity = 0.2;
-      pm.sheen = 0.32; pm.sheenRoughness = 0.48;
-      pm.sheenColor = new THREE.Color(0x7a5638);
-      pm.specularIntensity = 0.32;
-      pm.anisotropy = 0.45;
+      // More env/sheen separation for crown/back, but anisotropy is
+      // reduced: at 0.45 it blew whole Vy crown locks to white patches.
+      m.envMapIntensity = 0.3;
+      pm.sheen = 0.42; pm.sheenRoughness = 0.52;
+      pm.sheenColor = new THREE.Color(0x6b4a30);
+      pm.specularIntensity = 0.36;
+      pm.anisotropy = 0.24;
       // Secondary hair motion: tips lag/sway in the vertex shader
       // (locks are rigidly skinned to Head, so without this the hair
       // is glued to the skull during gait/turns).
@@ -480,12 +497,12 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               float bu = fract(vMapUv.x * 4.0);
               float strand = velNoise(vec2(bu * 24.0, vMapUv.y * 5.0));
               float clump = velNoise(vec2(bu * 6.0, vMapUv.y * 2.5));
-              float rootShade = 0.82 + 0.18 * smoothstep(1.0, 0.6, vMapUv.y);
+              float rootShade = 0.78 + 0.22 * smoothstep(1.0, 0.6, vMapUv.y);
               float shaft = smoothstep(0.22, 0.55, vMapUv.y)
                 * smoothstep(0.96, 0.62, vMapUv.y);
-              diffuseColor.rgb *= (0.9 + strand * 0.1 + clump * 0.08)
+              diffuseColor.rgb *= (0.84 + strand * 0.16 + clump * 0.13)
                 * rootShade;
-              diffuseColor.rgb += diffuseColor.rgb * vec3(0.32, 0.19, 0.1)
+              diffuseColor.rgb += diffuseColor.rgb * vec3(0.38, 0.22, 0.11)
                 * shaft * strand;
               // soften only the bundle edge for alpha-to-coverage;
               // gaps (alpha ~0) stay discarded at the 0.28 cutoff
@@ -500,14 +517,14 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // (iteration 7): no dome volume -- locks carry the silhouette,
       // gaps between them shade as hair shadow, never skin or a
       // helmet rim. Matte, vertex colours darken the hairline edge.
-      m.roughness = 0.82;
+      m.roughness = 0.76;
       m.bumpMap = cloneTex(strandTexture(), 14, 4) ?? null;
-      m.bumpScale = 0.1;
+      m.bumpScale = 0.18;
       if (m.map) m.map.anisotropy = 8;
-      m.envMapIntensity = 0.1;
-      pm.sheen = 0.26; pm.sheenRoughness = 0.58;
-      pm.sheenColor = new THREE.Color(0x4a3424);
-      pm.specularIntensity = 0.12;
+      m.envMapIntensity = 0.18;
+      pm.sheen = 0.36; pm.sheenRoughness = 0.56;
+      pm.sheenColor = new THREE.Color(0x543a28);
+      pm.specularIntensity = 0.2;
       break;
     }
     case 'Eyes': {
