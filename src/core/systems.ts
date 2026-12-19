@@ -114,7 +114,7 @@ export class InputManager {
   dispose(){this.disposers.forEach(d=>d());this.disposers=[];this.keys.clear();this.pressed.clear();}
 }
 export type SaveData={version:number;name:string;avatar:string;appearance:any;money:number;xp:number;level:number;completed:string[];ownedVehicles:string[];vehicleConfig:Record<string,any>;home:any;settings:any;lastRoom:string;position:{x:number;y:number;z:number};campaign:any;jobs:any;collections:string[];checksum?:string};
-export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:null,money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike-old'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[]});
+export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:null,money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike-old'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',autoLevel:'medium',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[]});
 function checksum(s:string){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);}
 // Catalog ids mirrored from game/content.ts (HOMES/FURNITURE) so core save
 // migration can reject unknown homes/furniture without importing the whole
@@ -187,6 +187,13 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   v.vehicleConfig=isPlainObj(v.vehicleConfig)?v.vehicleConfig:{};
   v.settings=isPlainObj(v.settings)?{...d.settings,...v.settings}:deepClone(d.settings);
   v.settings.quality=isQualityName(v.settings.quality)?v.settings.quality:'auto';
+  // Learned Auto level from the last session (where Auto settled). Only a
+  // real preset at or below High may seed the next start; anything else
+  // (garbage, ultra/cinematic) falls back to the Medium start.
+  v.settings.autoLevel=(typeof v.settings.autoLevel==='string'
+    &&(QUALITY_ORDER as string[]).includes(v.settings.autoLevel)
+    &&QUALITY_ORDER.indexOf(v.settings.autoLevel as PresetName)<=QUALITY_ORDER.indexOf('high'))
+    ?v.settings.autoLevel:'medium';
   v.settings.fpsCap=finiteNum(v.settings.fpsCap)?Math.min(240,Math.max(0,Math.round(v.settings.fpsCap))):0;
   if(v.settings.customQuality!==undefined)
     v.settings.customQuality=sanitizeQualitySettings(v.settings.customQuality);
@@ -266,10 +273,12 @@ export const QUALITY:Record<PresetName,QualitySettings>={
  // native CSS resolution on a 1x display; maxPixelRatio only caps retina
  // supersampling (Low 1.15x, Medium 1.25x) where fill cost explodes.
  // Low: direct render (renderer MSAA), no composer/bloom/SMAA at all.
- // Medium: composer + tight-threshold bloom + 4x MSAA target, no SSAO.
+ // Medium: composer + tight-threshold bloom + 2x MSAA target, no SSAO.
+ // 2x (not 4x) halves the HalfFloat resolve fill on weak iGPUs — edges stay
+ // clean at native resolution, nothing is downscaled or smeared.
  low:      {scale:1.0,maxPixelRatio:1.15,shadow:640, shadowDist:58, lod:118,particles:.35,post:false,bloom:0,   bloomRadius:.3,bloomThreshold:.95,msaa:0,ao:false,reflection:false,vegetation:.50,aa:false},
- medium:   {scale:1.0,maxPixelRatio:1.25,shadow:1024,shadowDist:90, lod:180,particles:.65,post:true, bloom:.10,bloomRadius:.32,bloomThreshold:.92,msaa:4,ao:false,reflection:true, vegetation:.80,aa:false},
- high:     {scale:1.05,maxPixelRatio:2.00,shadow:2048,shadowDist:150,lod:300,particles:1.0,post:true, bloom:.20,bloomRadius:.34,bloomThreshold:.90,msaa:4,ao:true, reflection:true, vegetation:1.0,aa:false},
+ medium:   {scale:1.0,maxPixelRatio:1.25,shadow:1024,shadowDist:90, lod:180,particles:.65,post:true, bloom:.10,bloomRadius:.32,bloomThreshold:.92,msaa:2,ao:false,reflection:true, vegetation:.80,aa:false},
+ high:     {scale:1.0,maxPixelRatio:1.50,shadow:2048,shadowDist:150,lod:300,particles:1.0,post:true, bloom:.20,bloomRadius:.34,bloomThreshold:.90,msaa:4,ao:true, reflection:true, vegetation:1.0,aa:false},
  ultra:    {scale:1.15,maxPixelRatio:2.00,shadow:3072,shadowDist:190,lod:380,particles:1.25,post:true,bloom:.24,bloomRadius:.36,bloomThreshold:.88,msaa:4,ao:true, reflection:true, vegetation:1.15,aa:false},
  cinematic:{scale:1.35,maxPixelRatio:2.50,shadow:4096,shadowDist:230,lod:460,particles:1.50,post:true,bloom:.28,bloomRadius:.38,bloomThreshold:.86,msaa:8,ao:true, reflection:true, vegetation:1.30,aa:false}};
 for(const k of QUALITY_ORDER)Object.freeze(QUALITY[k]);
@@ -369,19 +378,29 @@ export function exposureForTime(time:number,weather=''){
 /**
  * Quality state machine.
  * - Fixed presets Potato..Cinematic and a validated Custom preset.
- * - Auto starts at High (native resolution) and only earns its way down:
- *   a 1.2s warmup grace covers shader compile/texture stream-in (Game also
- *   pre-compiles during the menu). Lag must be fixed before it becomes the
- *   experience, so evidence windows are sub-second-to-1.6s, not 4s: fps
- *   below 82% of target for 1.6s steps down; below 58% after 0.8s (severe);
- *   below 40% after 0.6s (critical) drops TWO levels at once. Sustained
+ * - Auto starts at Medium — or at the level it settled on last session
+ *   (persisted autoLevel, capped at High) — never at High on a cold start:
+ *   High carries SSAO + 2048px shadows + 300m LOD, and a weak machine
+ *   (the reported "only Low is smooth" case) spent its first seconds of
+ *   menu/gameplay stuttering through High->Medium->Low. Medium has no AO,
+ *   1024px shadows and a 1.25 pixel-ratio cap, so the first frame is
+ *   already close to smooth, and a strong machine earns High back after
+ *   ~10s of stable frame rate. A 0.35s warmup covers shader compile /
+ *   texture stream-in (Game pre-compiles during the menu and freezes Auto
+ *   there, so menu frames never poison the evidence). Lag must be fixed
+ *   before it becomes the experience, so evidence windows are sub-second:
+ *   fps below 82% of target for 0.9s steps down; below 58% after 0.5s
+ *   (severe); below 40% after 0.35s (critical) drops TWO levels at once.
+ *   Stutter counts too: a p95 frame over 2.2x the target frame time is
+ *   severe evidence even when the average fps looks fine (avg 55 with
+ *   40ms p95 is exactly the reported "giật giật"). Sustained
  *   draw/triangle load over the preset's hard budget trims LOD/particles/
  *   vegetation/shadow distance first (budgetTrim, floor .55) even while
  *   vsync still hides the cost — that headroom is what absorbs the next
  *   crowd/rain/heist spike instead of stuttering through it. The ceiling still only
  *   records the level that actually failed, so the skipped level may be
  *   re-entered once fps is stable; only the failed level is fenced 90s.
- *   Stepping up needs 12s above 95% of target and a 12s cooldown, and Auto
+ *   Stepping up needs 10s above 95% of target (and a clean p95) and a 10s cooldown, and Auto
  *   never enters Cinematic on its own (explicit user choice). Flap guard:
  *   the level Auto just failed at becomes a ceiling it will not re-enter
  *   for 90s, so a borderline machine settles instead of oscillating
@@ -394,18 +413,26 @@ export function exposureForTime(time:number,weather=''){
  *   trim before stepping back up. Hidden tab / frame spikes reset timers.
  */
 export class QualityManager {
-  mode:QualityName='auto'; level:PresetName='high';
+  mode:QualityName='auto'; level:PresetName='medium';
   private custom:QualitySettings={...QUALITY.high};
-  private warmup=1.2;
+  private warmup=.35;
   private lowTime=0; private severeTime=0; private highTime=0; private cooldown=0;
   private budgetTime=0; private budgetTrim=1;
   private scaleTrim=1; private cached:QualitySettings|null=null;
   private ceilingIdx=Infinity; private ceilingAge=Infinity;
   lastChange=''; changes=0;
-  constructor(mode:unknown='auto',custom?:unknown){
+  constructor(mode:unknown='auto',custom?:unknown,savedLevel?:unknown){
     if(custom!==undefined)this.custom=sanitizeQualitySettings(custom);
+    // Seed Auto from last session's settled level (validated, <= High).
+    if(typeof savedLevel==='string'&&(QUALITY_ORDER as string[]).includes(savedLevel)
+      &&QUALITY_ORDER.indexOf(savedLevel as PresetName)<=QUALITY_ORDER.indexOf('high'))
+      this.level=savedLevel as PresetName;
     this.setMode(isQualityName(mode)?mode:'auto');
   }
+  /** Scene transition (menu<->gameplay): evidence from the other scene
+   *  must not downgrade/upgrade this one. Short warmup re-arms. */
+  resetEvidence(){ this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0;
+    this.cooldown=0; this.warmup=this.mode==='auto'?.35:0; }
   get settings():QualitySettings{
     if(this.mode==='custom')return this.custom;
     if(this.scaleTrim===1&&this.budgetTrim===1)return QUALITY[this.level];
@@ -424,7 +451,7 @@ export class QualityManager {
   setMode(m:unknown){ const mode=isQualityName(m)?m:'auto'; this.mode=mode;
     if(mode!=='auto'&&mode!=='custom')this.level=mode;
     if(mode!=='auto'){this.scaleTrim=1;this.budgetTrim=1;this.cached=null;}
-    this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; this.cooldown=0; this.warmup=mode==='auto'?1.2:0;
+    this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; this.cooldown=0; this.warmup=mode==='auto'?.35:0;
     this.ceilingIdx=Infinity; this.ceilingAge=Infinity; }
   /** Switch to Custom with a validated partial/full settings object. */
   setCustom(partial:any){ this.custom=sanitizeQualitySettings({...this.custom,...(isPlainObj(partial)?partial:{})},this.custom);
@@ -433,7 +460,7 @@ export class QualityManager {
     this.ceilingIdx=Infinity; this.ceilingAge=Infinity; return this.customSettings; }
   /** Seed Custom from a preset (UI "start from High, then tweak"). */
   customFromPreset(name:PresetName){ return this.setCustom({...QUALITY[name]}); }
-  private step(dir:1|-1,reason:string,steps=1,cooldown=dir<0?2.5:12){
+  private step(dir:1|-1,reason:string,steps=1,cooldown=dir<0?1.4:10){
     if(dir<0){ // remember the level that just failed: do not bounce back into it
       this.ceilingIdx=Math.min(this.ceilingIdx,QUALITY_ORDER.indexOf(this.level));
       this.ceilingAge=0;
@@ -472,10 +499,14 @@ export class QualityManager {
     if(this.warmup>0){ this.warmup-=dt; this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; return false; }
     const capped=fpsCap>0&&fpsCap<60;
     const target=capped?fpsCap:60;
-    if(fps<target*.58){ this.severeTime+=dt; this.lowTime+=dt; }
+    // Stutter evidence: p95 frame time far over the target frame budget
+    // is severe even at a healthy average (uneven pacing reads as lag).
+    const stutter=load.p95FrameMs!==undefined&&Number.isFinite(load.p95FrameMs)
+      &&load.p95FrameMs>(1000/target)*2.2;
+    if(fps<target*.58||stutter){ this.severeTime+=dt; this.lowTime+=dt; }
     else if(fps<target*.82){ this.lowTime+=dt; this.severeTime=0; }
     else { this.lowTime=0; this.severeTime=0; }
-    if(!capped&&fps>target*.95)this.highTime+=dt; else this.highTime=0;
+    if(!capped&&!stutter&&fps>target*.95)this.highTime+=dt; else this.highTime=0;
     // Hard-budget load: draw/triangle ceilings are leading indicators —
     // trim streaming/particles before the frame rate pays for them.
     const b=this.budget;
@@ -485,26 +516,28 @@ export class QualityManager {
     if(this.cooldown>0){
       this.cooldown-=dt;
       // Cooldown prevents flapping, not rescue: critical fps still drops.
-      if(fps<target*.4&&this.severeTime>=.6)
-        return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,2.5);
+      if(fps<target*.4&&this.severeTime>=.35)
+        return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.4);
       return false;
     }
-    if(fps<target*.4&&this.severeTime>=.6)
-      return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,2.5);
-    if(this.severeTime>=.8)return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.58)} severe`,1,2.5);
-    if(this.lowTime>=1.6)return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.82)} for 1.6s`);
-    if(this.budgetTime>=1.5&&this.budgetTrim>.56){
+    if(fps<target*.4&&this.severeTime>=.35)
+      return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.4);
+    if(this.severeTime>=.5)return this.step(-1,stutter&&fps>=target*.58
+      ?`p95 ${load.p95FrameMs!.toFixed(0)}ms stutter at ${Math.round(fps)}fps severe`
+      :`fps ${Math.round(fps)} < ${Math.round(target*.58)} severe`,1,1.4);
+    if(this.lowTime>=.9)return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.82)} for 0.9s`);
+    if(this.budgetTime>=1.0&&this.budgetTrim>.56){
       this.budgetTrim=Math.max(.55,+(this.budgetTrim*.85).toFixed(3));
-      this.cached=null; this.budgetTime=0; this.cooldown=2.5; this.changes++;
+      this.cached=null; this.budgetTime=0; this.cooldown=1.4; this.changes++;
       this.lastChange=`over budget draw ${Math.round(load.drawCalls||0)}/${b.drawCalls} tri ${Math.round(load.triangles||0)}/${b.triangles} -> ${this.level} budget x${this.budgetTrim}`;
       return true;
     }
-    if(this.budgetTime>=1.5&&this.budgetTrim<=.56&&fps<target*.95)
+    if(this.budgetTime>=1.0&&this.budgetTrim<=.56&&fps<target*.95)
       return this.step(-1,`over budget at trim floor, fps ${Math.round(fps)}`);
     const idx=QUALITY_ORDER.indexOf(this.level);
     const blockedByCeiling=this.scaleTrim>=1&&this.budgetTrim>=1&&idx+1>=this.ceilingIdx;
-    if(this.highTime>=12&&!blockedByCeiling&&(this.budgetTrim<1||this.scaleTrim<1||idx<QUALITY_ORDER.indexOf('ultra')))
-      return this.step(1,`fps ${Math.round(fps)} stable 12s`);
+    if(this.highTime>=10&&!blockedByCeiling&&(this.budgetTrim<1||this.scaleTrim<1||idx<QUALITY_ORDER.indexOf('ultra')))
+      return this.step(1,`fps ${Math.round(fps)} stable 10s`);
     return false;
   }
   state(){return {mode:this.mode,level:this.level,scaleTrim:this.scaleTrim,budgetTrim:this.budgetTrim,budget:{...this.budget},changes:this.changes,
@@ -543,15 +576,18 @@ export class Profiler {
       const evicted=this.ring[this.head];
       this.sum-=evicted; if(evicted>.033)this.spikeCount--;
     } else this.count++;
-    // Rolling last-180 sum maintained incrementally: fps is read every
-    // frame by Auto quality, so it must be O(1), not a 180-loop.
-    if(this.recentCount===180)
-      this.recentSum-=this.ring[(this.head-180+Profiler.CAP)%Profiler.CAP];
+    // Rolling last-90 sum maintained incrementally: fps is read every
+    // frame by Auto quality, so it must be O(1), not a 90-loop. 90 frames
+    // (~1.5s at 60fps) reacts fast enough for sub-second downgrades while
+    // still smoothing single-frame noise; Game also resets the profiler
+    // on every Auto step so stale slow frames cannot overshoot the drop.
+    if(this.recentCount===90)
+      this.recentSum-=this.ring[(this.head-90+Profiler.CAP)%Profiler.CAP];
     else this.recentCount++;
     this.ring[this.head]=dt; this.sum+=dt; this.recentSum+=dt;
     this.head=(this.head+1)%Profiler.CAP; }
   reset(){ this.head=0;this.count=0;this.sum=0;this.recentSum=0;this.recentCount=0;this.spikeCount=0;this.pctCache=null; }
-  /** Recent rate: last <=180 frames (~3s at 60fps). The full 360-frame ring
+  /** Recent rate: last <=90 frames (~1.5s at 60fps). The full 360-frame ring
    *  still feeds the 1%/0.1% lows, but as an Auto/HUD rate it lagged a whole
    *  quality step behind reality (old slow frames held the average down
    *  through the post-downgrade cooldown, causing overshoot to Potato). */
@@ -570,6 +606,11 @@ export class Profiler {
       p99:s[Math.min(s.length-1,Math.floor(s.length*.01))]*1000,worst:s[0]*1000};
     return this.pctCache;
   }
+  /** p95/p99 frame ms for Auto stutter evidence (0 until 30 samples so
+   *  startup/shader-compile frames cannot trigger a downgrade). Percentiles
+   *  are cached 200ms inside percentiles(), so reading per frame is cheap. */
+  get p95(){ return this.count<30?0:this.percentiles().p95; }
+  get p99(){ return this.count<30?0:this.percentiles().p99; }
   get low1(){ return this.count<20?this.fps:this.percentiles().low1; }
   get low01(){ return this.count<20?this.fps:this.percentiles().low01; }
   /** Record one rendered frame's CPU/GPU split (EMA, alpha .08). */
