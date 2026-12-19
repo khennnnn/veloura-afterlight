@@ -56,16 +56,19 @@ export class ObjectPool<T> {
   stats(){return {free:this.free.length,used:this.used.size,created:this.created,peakUsed:this.peakUsed,dropped:this.dropped,max:this.max===Infinity?null:this.max};}
 }
 export class SpatialHash<T extends {x:number;z:number}> {
-  private cells=new Map<string,Set<T>>();
+  private cells=new Map<number,Set<T>>();
   constructor(private cell=24){}
-  private key(x:number,z:number){return `${Math.floor(x/this.cell)},${Math.floor(z/this.cell)}`;}
+  // Numeric cell key: string keys allocated ~25 strings per collider query
+  // at 60Hz sim (player+vehicle+camera) = steady GC pressure on weak CPUs.
+  private key(x:number,z:number){return (Math.floor(x/this.cell)<<16)^(Math.floor(z/this.cell)&0xffff);}
+  private keyCell(cx:number,cz:number){return (cx<<16)^(cz&0xffff);}
   insert(v:T){ const k=this.key(v.x,v.z); if(!this.cells.has(k))this.cells.set(k,new Set()); this.cells.get(k)!.add(v); }
   remove(v:T){ const k=this.key(v.x,v.z); const set=this.cells.get(k); if(!set)return;
     set.delete(v); if(!set.size)this.cells.delete(k); }
   query(x:number,z:number,r:number){ return this.queryInto([],x,z,r); }
   /** Allocation-free query for hot loops: caller owns/reuses `out`. */
   queryInto(out:T[],x:number,z:number,r:number){ out.length=0; const c=Math.ceil(r/this.cell); const cx=Math.floor(x/this.cell),cz=Math.floor(z/this.cell); const r2=r*r;
-    for(let i=-c;i<=c;i++)for(let j=-c;j<=c;j++){const s=this.cells.get(`${cx+i},${cz+j}`); if(s)for(const v of s){const dx=v.x-x,dz=v.z-z; if(dx*dx+dz*dz<=r2)out.push(v);}} return out; }
+    for(let i=-c;i<=c;i++)for(let j=-c;j<=c;j++){const s=this.cells.get(this.keyCell(cx+i,cz+j)); if(s)for(const v of s){const dx=v.x-x,dz=v.z-z; if(dx*dx+dz*dz<=r2)out.push(v);}} return out; }
   get cellCount(){return this.cells.size;}
   clear(){this.cells.clear();}
 }
@@ -544,23 +547,23 @@ export class QualityManager {
     if(this.cooldown>0){
       this.cooldown-=dt;
       // Cooldown prevents flapping, not rescue: critical fps still drops.
-      if(fps<target*.4&&this.severeTime>=.35)
-        return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.4);
+      if(fps<target*.4&&this.severeTime>=.25)
+        return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.0);
       return false;
     }
-    if(fps<target*.4&&this.severeTime>=.35)
-      return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.4);
-    if(this.severeTime>=.5)return this.step(-1,stutter&&fps>=target*.58
+    if(fps<target*.4&&this.severeTime>=.25)
+      return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.0);
+    if(this.severeTime>=.35)return this.step(-1,stutter&&fps>=target*.58
       ?`p95 ${load.p95FrameMs!.toFixed(0)}ms stutter at ${Math.round(fps)}fps severe`
-      :`fps ${Math.round(fps)} < ${Math.round(target*.58)} severe`,1,1.4);
-    if(this.lowTime>=.9)return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.82)} for 0.9s`);
-    if(this.budgetTime>=1.0&&this.budgetTrim>.56){
+      :`fps ${Math.round(fps)} < ${Math.round(target*.58)} severe`,1,1.0);
+    if(this.lowTime>=.6)return this.step(-1,`fps ${Math.round(fps)} < ${Math.round(target*.82)} for 0.6s`);
+    if(this.budgetTime>=.6&&this.budgetTrim>.56){
       this.budgetTrim=Math.max(.55,+(this.budgetTrim*.85).toFixed(3));
-      this.cached=null; this.budgetTime=0; this.cooldown=1.4; this.changes++;
+      this.cached=null; this.budgetTime=0; this.cooldown=1.0; this.changes++;
       this.lastChange=`over budget draw ${Math.round(load.drawCalls||0)}/${b.drawCalls} tri ${Math.round(load.triangles||0)}/${b.triangles} -> ${this.level} budget x${this.budgetTrim}`;
       return true;
     }
-    if(this.budgetTime>=1.0&&this.budgetTrim<=.56&&fps<target*.95)
+    if(this.budgetTime>=.6&&this.budgetTrim<=.56&&fps<target*.95)
       return this.step(-1,`over budget at trim floor, fps ${Math.round(fps)}`);
     const idx=QUALITY_ORDER.indexOf(this.level);
     const blockedByCeiling=this.scaleTrim>=1&&this.budgetTrim>=1&&idx+1>=this.ceilingIdx;
