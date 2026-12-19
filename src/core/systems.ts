@@ -217,7 +217,7 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   v.campaign.chapter=finiteNum(v.campaign.chapter)
     ?Math.min(6,Math.max(1,Math.floor(v.campaign.chapter))):1;
   v.campaign.mission=finiteNum(v.campaign.mission)
-    ?Math.min(5,Math.max(0,Math.floor(v.campaign.mission))):0;
+    ?Math.min(35,Math.max(0,Math.floor(v.campaign.mission))):0;
   if(!isPlainObj(v.campaign.choices))v.campaign.choices={};
   v.jobs=isPlainObj(v.jobs)?v.jobs:{};
   for(const k of Object.keys(v.jobs)){const j=v.jobs[k];
