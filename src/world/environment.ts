@@ -86,10 +86,13 @@ export class Environment {
   // a second full scene draw, and refreshing it every 100ms while moving
   // made every ~6th frame spike (the reported rhythmic stutter). Between
   // refreshes the shadow matrix stays world-locked, so a longer interval
-  // only lags frustum coverage by the distance travelled — refresh when
+  // only lags frustum coverage by the distance travelled (at 8m/s and
+  // 300ms that is 2.4m against a >=30m half-span frustum) — refresh when
   // the snapped focus cell changes AND the interval for the map size has
-  // elapsed (small Low map: 140ms, 1024px: 200ms, 2048px+: 280ms), or
-  // immediately after a teleport-sized jump (>14m) / preset change.
+  // elapsed (small Low map: 300ms, 1024px: 350ms, 2048px+: 450ms), or
+  // immediately after a teleport-sized jump (>14m) / preset change. The
+  // shadow pass measured +172 draw / +157k tri at Low centre; at the old
+  // 140ms Low interval that spike landed ~7x/second (rhythmic stutter).
   this.sun.shadow.autoUpdate=false;this.sun.shadow.needsUpdate=true;
   this.sun.shadow.mapSize.set(2048,2048);
   const sc=this.sun.shadow.camera;
@@ -328,7 +331,7 @@ export class Environment {
  private tmpDir=new THREE.Vector3(); private tmpMoon=new THREE.Vector3(-280,320,-440);
  private shadowCell=''; private shadowAge=1;
  private shadowFocusX=1e9; private shadowFocusZ=1e9; private shadowPreset='';
- update(dt:number,focus:THREE.Vector3,camera:THREE.Camera){
+ update(dt:number,focus:THREE.Vector3,camera:THREE.Camera,freezeShadow=false){
   this.waterMat.uniforms.t.value+=dt;
   const ang=((this.time-6)/12)*Math.PI,elev=Math.sin(ang);
   // 17:21 must read as bright golden hour (sun ~21 deg up, long clear shadows),
@@ -339,12 +342,15 @@ export class Environment {
   const snap=4,fx=Math.round(focus.x/snap)*snap,fz=Math.round(focus.z/snap)*snap;
   this.sun.position.set(fx+dir.x*200,focus.y+dir.y*200,fz+dir.z*200);
   this.sun.target.position.set(fx,focus.y,fz);
-  this.shadowAge+=dt;
+  if(!freezeShadow)this.shadowAge+=dt;
   const cell=fx+','+fz+','+this.preset;
   const mapPx=this.sun.shadow.mapSize.x;
-  const interval=mapPx>=2048?.28:mapPx>=1024?.2:.14;
+  const interval=mapPx>=2048?.45:mapPx>=1024?.35:.3;
   const jumped=Math.hypot(fx-this.shadowFocusX,fz-this.shadowFocusZ)>14;
-  if(this.sun.castShadow&&(jumped||this.preset!==this.shadowPreset
+  // freezeShadow (menu backdrop): the scene is static, so after the first
+  // shadow render (needsUpdate from construction/setShadow) the map is
+  // never redrawn — a per-frame shadow pass in the menu was pure judder.
+  if(!freezeShadow&&this.sun.castShadow&&(jumped||this.preset!==this.shadowPreset
     ||(cell!==this.shadowCell&&this.shadowAge>=interval))){
     this.shadowCell=cell;this.shadowAge=0;this.shadowPreset=this.preset;
     this.shadowFocusX=fx;this.shadowFocusZ=fz;
@@ -378,10 +384,16 @@ export class Environment {
   // forcing needsUpdate each time re-rendered the whole shadow pass even
   // when size/frustum were identical (a hitch on every Auto step).
   if(size===this.shadowSizeApplied&&dist===this.shadowDistApplied)return;
+  const sizeChanged=size!==this.shadowSizeApplied;
   this.shadowSizeApplied=size;this.shadowDistApplied=dist;
   if(this.sun.shadow.mapSize.x!==size){this.sun.shadow.mapSize.set(size,size);
     this.sun.shadow.map?.dispose();(this.sun.shadow as any).map=null;}
-  this.sun.shadow.needsUpdate=true;this.shadowAge=0;this.shadowFocusX=1e9;
+  // Only a map-size change (realloc, empty map) forces an immediate shadow
+  // pass. A distance-only change (Auto budgetTrim steps shadowDist every
+  // trim) just updates the frustum below; the shadow matrix is only
+  // recomputed on refresh, so the old map stays consistent until the next
+  // scheduled refresh picks the new frustum up — no hitch per trim step.
+  if(sizeChanged){this.sun.shadow.needsUpdate=true;this.shadowAge=0;this.shadowFocusX=1e9;}
   // Cap the frustum: at medium (1536px) a 220 m span was 14 cm/texel mush with
   // normalBias washing contact away. 84 m half-span keeps street shadows crisp;
   // beyond it fog + baked contact shadows carry the read.

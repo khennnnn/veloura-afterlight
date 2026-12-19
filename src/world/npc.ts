@@ -1425,7 +1425,7 @@ export class NPCSystem {
   // mocap clips as the player (silhouette/animation standard), tinted per
   // agent look. Mid/far keep LightNPC LODs. Pool cap by quality keeps
   // draw/tri budget; slots are gender-fixed so setAppearance is a retint.
-  private heroPool: { char: Character; female: boolean; agent: AgentInternal | null; shadowTrimmed?: boolean }[] = [];
+  private heroPool: { char: Character; female: boolean; agent: AgentInternal | null; appKey?: string }[] = [];
   private heroCap = 0;
   private heroTimer = 0;
   // Reused per-update working lists (no per-frame filter/map allocation):
@@ -1440,10 +1440,21 @@ export class NPCSystem {
     this.seed = seed;
     if (!defer) this.build();
   }
-  /** Build agents/traffic once. Game defers this past menu/intro paint. */
+  /** Build agents/traffic once. Game defers this past menu/intro paint
+   *  and drives buildSteps() in time-budgeted slices; build() is the
+   *  synchronous wrapper for tests/headless. */
   build() {
+    const it = this.buildSteps();
+    let r = it.next();
+    while (!r.done) r = it.next();
+  }
+  *buildSteps(): Generator<string, void, void> {
     if (this.built) return;
     this.built = true;
+    let sliceT = performance.now();
+    const ck = function* () {
+      if (performance.now() - sliceT > 6) { yield 'npcs'; sliceT = performance.now(); }
+    };
     const seed = this.seed;
     const addAgent = (def: NPCDef, anchors: AnchorSet, archetype: string, ambient: boolean, idx: number, crowdTier = -1) => {
       const char = new LightNPC(def, idx, { detail: ambient ? 'ambient' : 'full', seed });
@@ -1470,14 +1481,25 @@ export class NPCSystem {
       char.group.rotation.y = agent.faceYaw;
       this.agents.push(agent);
     };
-    NPCS.forEach((def, i) => addAgent(def, NAMED_ANCHORS[def.id], NAMED_ARCHETYPE[def.id] ?? 'office', false, i));
-    ambientDefs().forEach((a, i) => addAgent(a.def, a.anchors, a.archetype, true, NPCS.length + i));
-    crowdDefs().forEach((a, i) => addAgent(a.def, a.anchors, a.archetype, true, NPCS.length + 24 + i, a.tier));
+    for (let i = 0; i < NPCS.length; i++) {
+      addAgent(NPCS[i], NAMED_ANCHORS[NPCS[i].id], NAMED_ARCHETYPE[NPCS[i].id] ?? 'office', false, i);
+      yield* ck();
+    }
+    const ambient = ambientDefs();
+    for (let i = 0; i < ambient.length; i++) {
+      addAgent(ambient[i].def, ambient[i].anchors, ambient[i].archetype, true, NPCS.length + i);
+      yield* ck();
+    }
+    const crowd = crowdDefs();
+    for (let i = 0; i < crowd.length; i++) {
+      addAgent(crowd[i].def, crowd[i].anchors, crowd[i].archetype, true, NPCS.length + 24 + i, crowd[i].tier);
+      yield* ck();
+    }
 
     // Traffic pool: 43 vehicles across 7 corridors. Only a density-managed
     // subset is active; the rest wait hidden and spawn far from the player.
     let vehIdx = 0;
-    CORRIDORS.forEach((corridor, ci) => {
+    for (let ci = 0; ci < CORRIDORS.length; ci++) { const corridor = CORRIDORS[ci];
       const routeDef = ROUTES[ci];
       for (let i = 0; i < corridor.count; i++) {
         const kind = corridor.kinds[i % corridor.kinds.length];
@@ -1497,8 +1519,9 @@ export class NPCSystem {
         this.group.add(veh.group);
         this.traffic.push(t);
         vehIdx++;
+        yield* ck();
       }
-    });
+    }
     // Menu / first-frame culling. NPC sim does not run in the menu, so
     // without this every one of the 96 agents + 18 active vehicles was
     // visible-flagged in the menu orbit view (measured 274 draw calls of
@@ -2337,6 +2360,33 @@ export class NPCSystem {
     // on a 13 s rotation read as stiff mannequin theatre.
     return pick(['idle', 'idle', 'phone', 'idle', 'idle', 'photo']);
   }
+  private makeHeroSlot(female: boolean) {
+    // glbOnly: no procedural fallback build (the 60-100ms spawn spike);
+    // the slot is hidden and only assigned once the GLB is ready, with
+    // LightNPC covering the agent meanwhile.
+    const char = new Character({
+      skin: '#c98d64', hair: '#241a16', hairStyle: female ? 2 : 0, face: 0,
+      shirt: '#7a8a99', pants: '#33404d', shoes: '#e8e4da',
+      hat: 0, glasses: 0, backpack: 0, accessory: 0,
+    }, '', { lod: true, glbOnly: true }); // ~30k tri LOD GLB, same rig/mocap as hero
+    char.nameTag.visible = false;
+    char.group.visible = false;
+    this.group.add(char.group);
+    const slot = { char, female, agent: null as AgentInternal | null, appKey: undefined as string | undefined };
+    this.heroPool.push(slot);
+    return slot;
+  }
+  /** Prewarm one slot per gender during boot/menu so the GLB fetch/parse
+   *  and first assignment never land inside gameplay. Creation itself is
+   *  now cheap (glbOnly); the asset load is async. */
+  prewarmHeroes() {
+    if (typeof document === 'undefined') return 0;
+    let made = 0;
+    for (const female of [false, true]) {
+      if (!this.heroPool.some(s2 => s2.female === female)) { this.makeHeroSlot(female); made++; }
+    }
+    return made;
+  }
   private updateHeroPool(dt: number, playerPos: THREE.Vector3, quality: number) {
     if (typeof document === 'undefined') return; // headless sim/tests: LightNPC only
     this.heroCap = quality >= 0.95 ? 3 : quality >= 0.75 ? 2 : 1; // each hero ~120 meshes: Low nearest 1 GLB hero, rest near-LOD LightNPC
@@ -2346,16 +2396,7 @@ export class NPCSystem {
     // unassigned slots are hidden dead weight. LightNPC covers meanwhile.
     let made = 0;
     while (this.heroPool.length < this.heroCap * 2 && made < 1) {
-      const female = this.heroPool.length % 2 === 1;
-      const char = new Character({
-        skin: '#c98d64', hair: '#241a16', hairStyle: female ? 2 : 0, face: 0,
-        shirt: '#7a8a99', pants: '#33404d', shoes: '#e8e4da',
-        hat: 0, glasses: 0, backpack: 0, accessory: 0,
-      }, '', { lod: true }); // ~30k tri LOD GLB, same rig/mocap as hero
-      char.nameTag.visible = false;
-      char.group.visible = false;
-      this.group.add(char.group);
-      this.heroPool.push({ char, female, agent: null });
+      this.makeHeroSlot(this.heroPool.length % 2 === 1);
       made++;
     }
     const agents = this.agents as AgentInternal[];
@@ -2367,21 +2408,6 @@ export class NPCSystem {
     // Release far/hidden assignments (hysteresis 17 -> 21 m).
     for (const slot of this.heroPool) {
       const a = slot.agent; if (!a) continue;
-      // Shadow-caster trim once the GLB lands: a hero carries ~60 caster
-      // meshes (hair strands, accessories, fingers) into every shadow
-      // refresh. Keep casting only on large parts (body/clothing/head);
-      // the silhouette shadow is unchanged at gameplay distance.
-      if (slot.char.assetReady && !slot.shadowTrimmed) {
-        slot.shadowTrimmed = true;
-        slot.char.group.traverse(o => {
-          const m = o as THREE.Mesh;
-          if (m.isMesh && m.castShadow) {
-            const g = m.geometry;
-            const tri = (g.index ? g.index.count : g.attributes.position.count) / 3;
-            if (tri < 4000) m.castShadow = false;
-          }
-        });
-      }
       const pos = a.char.group.position;
       const d = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
       if (d > 16 || a.homeHidden || !a.char.group.visible) {
@@ -2412,12 +2438,23 @@ export class NPCSystem {
       for (const c of cand) {
         if (n >= this.heroCap) break;
         const female = !!c.a.char.look.female;
-        const slot = this.heroPool.find(s2 => !s2.agent && s2.female === female);
+        // Only assign once the GLB is ready: a glbOnly slot has no
+        // procedural body to show while loading, and hiding the LightNPC
+        // for an invisible hero would pop the agent out of the world.
+        const slot = this.heroPool.find(s2 => !s2.agent && s2.female === female && s2.char.assetReady);
         if (!slot) continue;
         slot.agent = c.a;
         c.a.heroSlot = this.heroPool.indexOf(slot);
         c.a.char.setHeroHidden(true);
-        slot.char.setAppearance(this.heroAppearance(c.a));
+        const appearance = this.heroAppearance(c.a);
+        const appKey = JSON.stringify(appearance);
+        if (slot.appKey !== appKey) {
+          slot.appKey = appKey;
+          slot.char.setAppearance(appearance);
+          // Accessories rebuilt above re-add small casters; trim again so
+          // the shadow pass only draws large hero parts.
+          slot.char.trimShadowCasters(4000);
+        }
         slot.char.nameTag.visible = false;
         slot.char.group.visible = true;
         n++;
