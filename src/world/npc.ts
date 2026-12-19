@@ -1435,8 +1435,16 @@ export class NPCSystem {
   private nearAgents: AgentInternal[] = [];
   private agentGrid = new Map<number, AgentInternal[]>();
 
-  constructor(seed = 20261217) {
+  built = false;
+  constructor(seed = 20261217, defer = false) {
     this.seed = seed;
+    if (!defer) this.build();
+  }
+  /** Build agents/traffic once. Game defers this past menu/intro paint. */
+  build() {
+    if (this.built) return;
+    this.built = true;
+    const seed = this.seed;
     const addAgent = (def: NPCDef, anchors: AnchorSet, archetype: string, ambient: boolean, idx: number, crowdTier = -1) => {
       const char = new LightNPC(def, idx, { detail: ambient ? 'ambient' : 'full', seed });
       const spawnAt = crowdTier >= 0 ? anchors.leisure : anchors.work;

@@ -2229,8 +2229,9 @@ export class CityBuilder {
    sc.visible=visible;return visible; }
 }
 
-export function buildCity(){
+export function* buildCitySteps():Generator<string,CityBuilder,void>{
  const b=new CityBuilder(); const rnd=seededRandom(778899);
+ yield 'terrain';
  // Base terrain follows groundHeight (the pass is real relief, not a floating disc).
  // Vertex tints break the single grass fill: dry patches, rocky high ground, sandy coast.
  // 4 quadrant meshes so frustum culling can reject the far half of the
@@ -2287,6 +2288,7 @@ export function buildCity(){
  b.path([[-185,35],[-205,112],[-225,185]],10,false);
  b.path([[205,82],[218,145],[188,205]],11); b.path([[225,-85],[245,-10],[218,72]],11);
  b.path([[-78,58],[0,58],[78,58]],9);b.path([[-58,-52],[0,-42],[62,-58]],9);
+ yield 'Trung Tâm Ánh Dương';
  // --- Trung Tâm Ánh Dương ---
  // landmark tower with tapered shaft, ring and spire
  b.cyl(34,31,-34,7,10,62,b.mat('#5a6e7a',.52,.26),18);
@@ -2366,6 +2368,7 @@ export function buildCity(){
  for(let i=0;i<16;i++){const a=i/16*Math.PI*2;if(i%4===0)continue;
    b.planter(Math.cos(a)*9.6,24+Math.sin(a)*9.6,-a,1.25);}
 
+ yield 'plaza material';
  // --- plaza material + density layer: inlay rings, radial bands, fountain
  // tiers/foam/jet arcs, flower arcs, topiary, ground lights, flags, pigeons.
  // All merged buckets, no new colliders, walkways/interact points stay clear.
@@ -2452,6 +2455,7 @@ export function buildCity(){
  // river promenade + bridge
  b.box(92,.35,58,105,.7,7,b.mat('#918b7e',.9));for(let i=0;i<12;i++)b.lamp(48+i*8,61.5);
  b.box(112,3.2,22,7,.8,58,b.mat('#8a6a4e',.75));for(const dx of[-3.2,3.2])b.box(112+dx,4.3,22,.25,1.5,58,b.mat('#4a6274',.45,.5));
+ yield 'Phố Cũ Vĩnh An';
  // --- Phố Cũ Vĩnh An ---
  b.sign('CHỢ VĨNH AN',-185,7.2,2,12.5,0,'#7a3326');b.box(-185,6.2,1.6,20,1.2,1.2,b.mat('#8a4632',.8));for(const dx of[-9,9])b.box(-185+dx,3,1.6,1.1,6,1.1,b.mat('#6b4a32',.85));
  const oldSigns=['CƠM TẤM DÌ TƯ','SỬA XE ANH HÙNG','TẠP HÓA CÔ LAN','HỦ TIẾU NAM VANG','TIỆM MAY XƯA','CHÈ BA MÀU','ĐIỆN NƯỚC MINH PHÁT','QUÁN ỐC ĐÊM'];
@@ -2517,6 +2521,7 @@ export function buildCity(){
   b.sphere(x,1.75,z+.6,.4,b.mat('#d8d2c0',.9),1,.5,1,0);
   b.lantern(x-3.4,3.6,z+2.6,'#a85a4c',1.1);b.lantern(x+3.4,3.6,z+2.6,'#a85a4c',1.1);
   b.sign('ĐÌNH VĨNH AN',x,3.9,z+2.75,4.8,0,'#7a3326');b.collider(x,z,3.4,2.8,6);}
+ yield 'Vịnh Lam';
  // --- Vịnh Lam ---
  b.groundPlane(205,54,150,34,'pavement',0,.035);
  for(let i=0;i<11;i++){const x=145+i*12,z=48+(i%2)*10;b.building(x,z,11+(i%3)*1.6,10+(i%2)*2.5,11+((i*6)%19),i+1,i%3?'KHÁCH SẠN BIỂN XANH':'HẢI SẢN VỊNH LAM',i%8===0,(i%3-1)*.03,false);}
@@ -2630,6 +2635,7 @@ export function buildCity(){
  b.plane(210,.06,187.5,190,1.1,b.mat('#d8d2c0',.55)); // foam line
  b.plane(289,.045,120,8,120,b.mat('#8f7a58',.38,.03));
 
+ yield 'beach life layer';
  // --- beach life layer: palm groves at the back/ends, dune vegetation,
  // tide pools, scalloped foam, buoys, kayaks, sandcastle, footprints, kite.
  // Visual only (no new colliders); court/boardwalk/hut fronts stay clear.
@@ -2715,6 +2721,7 @@ export function buildCity(){
  b.rock(246,196,2.4);b.rock(231,203,1.7);b.rock(249,186,1.5);
  b.sign('CẦU TÀU VỊNH LAM',238,3.5,116,5,0,'#245b6b');
  for(const dx of[-2.1,2.1])b.cyl(238+dx,1.9,116,.1,.12,3,b.mat('#4c4238',.8,.25),8);b.interact('pier-fish','Câu cá ở cầu tàu',238,176,'activity');b.interact('sunset','Ngắm hoàng hôn Vịnh Lam',218,168,'photo');
+ yield 'Đèo Hải Vân';
  // --- Đèo Hải Vân ---
  const passRoad:[number,number][]=[[-18,-95],[-35,-178],[-58,-238],[-8,-282]];
  const distToPass=(x:number,z:number)=>{let m=1e9;for(let i=0;i<passRoad.length-1;i++){
@@ -2992,6 +2999,7 @@ export function buildCity(){
   b.wire(22,gy+2.5,-240,30,gy+2.7,-239.4,.35,.018);
   for(let k=0;k<4;k++){const [lx,ly,lz]=b.wirePoint(22,gy+2.5,-240,30,gy+2.7,-239.4,.35,.16+k*.22);
     b.box(lx,ly-.45,lz,.72,.9,.05,b.mat(['#ddd6c6','#7fa8b8','#b98a92','#d3b26a'][k],.9),.15);}}
+ yield 'Cảng Đông Thành';
  // --- Cảng Đông Thành ---
  const containerColors=['#74544c','#3e5850','#425262','#846c4e','#556452','#595258','#666c70'];
  const contTex=groundTexture('container');contTex.repeat.set(1,1);
@@ -3154,6 +3162,7 @@ export function buildCity(){
   for(const [z1,z2] of [[-140,-146],[-95,-95],[-52,-46]] as [number,number][])
     b.tube(290.5,5.6,z1,283.6,1.8,z2,.05,b.mat('#3a3f44',.7),5);}
  b.interact('port-job','Nhận việc vận chuyển cảng',205,-52,'job');b.interact('port-secret','Kho cũ ít người biết',262,-118,'secret');
+ yield 'Ngoại Ô An Bình';
  // --- Ngoại Ô An Bình ---
  // rice paddies at mixed growth stages: flooded / young / ripe, bunds on all sides
  for(let i=0;i<16;i++){const x=-292+(i%4)*34,z=132+Math.floor(i/4)*30;
@@ -3333,6 +3342,7 @@ export function buildCity(){
    b.contact(x,z,.7);
    if(i<pts.length-1){const [nx,nz]=pts[i+1],sag=Math.hypot(nx-x,nz-z)*.07;
      b.wire(x-1.4,8.05,z,nx-1.4,8.05,nz,sag,.02);b.wire(x+1.4,8.05,z,nx+1.4,8.05,nz,sag,.02);}}}
+ yield 'Outer expansion';
  // --- Outer expansion toward 2.4x2.4km bounding box (prompt 5) ---
  // Satellite neighborhoods, coastal/highway/pass/rural routes; streamed by chunk, not sprawl.
  b.path([[205,82],[330,40],[520,-20],[760,-90]],12,false); // coastal highway stays inland
@@ -3354,6 +3364,7 @@ export function buildCity(){
  b.sign('VỊNH DƯƠNG • 6 KHU VỰC',0,6.6,74,12,0,'#173f4f');
  for(const dx of[-5.2,5.2])b.cyl(dx,3.1,74,.16,.18,6.2,b.mat('#4a5157',.5,.55),8);
 
+ yield 'district identity';
  // --- district identity / ground-breakup layer (visual only: no new colliders,
  // spawn/waypoint/interact points untouched, everything merged buckets) ---
  { // plaza: large rotated stone inlays break the flat disc between rings
@@ -3572,5 +3583,9 @@ export function buildCity(){
      if(i%4===0)b.leafCluster(x+1.2,.3,z+.8,1+rnd()*.8,undefined,1.35,.3,1.1);}
    b.crateStack(-199,207.5,2,.4);b.barrel(-197.6,206.4,'#74544c');
  }
+ yield 'finish';
  b.finish(); return b;
 }
+// Synchronous wrapper for tests/tools; the game drives buildCitySteps()
+// across frames so menu/intro paint before the city build blocks.
+export function buildCity(){const it=buildCitySteps();let r=it.next();while(!r.done)r=it.next();return r.value;}
