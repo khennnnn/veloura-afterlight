@@ -26,7 +26,7 @@ export type GameEvents={toast:string;dialogue:{name:string;text:string};state:an
 const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
 const UP=V3(0,1,0);
 export class Game {
- renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder=new CityBuilder(); npcs=new NPCSystem(undefined,true); worldReady=false; bootStage='menu'; bootMs:Record<string,number>={}; private worldReadyResolve!:()=>void; private worldReadyPromise=new Promise<void>(r=>{this.worldReadyResolve=r;}); whenWorldReady(){return this.worldReadyPromise;}
+ renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder=new CityBuilder(); npcs=new NPCSystem(undefined,true); worldReady=false; bootStage='menu'; bootMs:Record<string,number>={}; bootSliceMaxMs=0; bootSlices=0; private bootBudgetMs=8; private frameEmaMs=16; private bootHoldUntil=0; private menuCamT=0; private menuCamFrom=V3(0,8,34); private worldReadyResolve!:()=>void; private worldReadyPromise=new Promise<void>(r=>{this.worldReadyResolve=r;}); whenWorldReady(){return this.worldReadyPromise;}
  input=new InputManager(); saveSys=new SaveSystem(); save:SaveData; quality:QualityManager; profiler=new Profiler(); audio=new AudioManager();
  net=new NetClient(); voice:VoiceChat; events=new EventBus<GameEvents>(); ecs=new ECS(); assets=new AssetManager();
  player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
@@ -61,7 +61,7 @@ export class Game {
  private last=performance.now(); private acc=0; private seq=0; private sendTimer=0; private saveTimer=0; private composer:EffectComposer|null=null; private bloom:UnrealBloomPass|null=null;
  private pacer=new FramePacer(); private rafId=0; private disposed=false;
  framesRendered=0; // main.ts intro waits for this: never start (or mark seen) before a real frame
- private composerKey=''; private composerLoading=false; private composerGen=0; postReady=false;
+ private composerKey=''; private composerLoading=false; private composerGen=0; postReady=false; private playerShadowTrimmed=false;
  private envTex:THREE.Texture|null=null; private appliedPixelRatio=0; private appliedW=0; private appliedH=0;
  private skidLife=new Map<any,number>(); private skidGeo:THREE.PlaneGeometry|null=null; private skidMat:THREE.MeshBasicMaterial|null=null;
  private particleTmp=V3(); private resizeTimer=0;
@@ -121,35 +121,73 @@ export class Game {
   this.loadCampaignMission();this.voice=new VoiceChat(this.net,m=>this.toast(m));
   this.env.scene.add(this.mechGroup);this.env.scene.add(this.housingGroup);
   this.net.onSnapshot=s=>this.applySnapshot(s);this.net.onNotice=m=>this.handleNotice(m);this.net.onError=m=>{this.netError=m;this.toast(m);};this.net.onStatus=st=>{if(st==='connected')this.netError='';};this.net.onSignal=(from,data)=>this.handleSignal(from,data);this.net.onHousing=(from,data)=>this.handleHousingData(from,data);this.net.onRoomSnapshot=(snap,conflicts)=>this.onRoomSnapshot(snap,conflicts);
-  this.bindPointer();this.resize();addEventListener('resize',this.onResize);document.addEventListener('visibilitychange',this.onVisibility);this.applyQuality();this.last=performance.now();this.loop();this.scheduleWorldBuild();this.precompileShaders();addEventListener('beforeunload',()=>this.flushPersist());
+  this.bindPointer();
+  // Menu interaction (clicks/keys while boot slices run) briefly holds
+  // the world build so UI response never queues behind a build slice.
+  const bootHold=()=>{if(this.inMenu&&!this.worldReady)this.bootHoldUntil=performance.now()+700;};
+  addEventListener('pointerdown',bootHold);addEventListener('keydown',bootHold);
+  this.resize();addEventListener('resize',this.onResize);document.addEventListener('visibilitychange',this.onVisibility);this.applyQuality();this.last=performance.now();this.loop();this.scheduleWorldBuild();this.precompileShaders();addEventListener('beforeunload',()=>this.flushPersist());
  }
+ /** Boot slice budget per frame; main.ts lowers it during the intro. */
+ setBootBudget(ms:number){this.bootBudgetMs=Math.max(1,Math.min(16,ms));}
  private scheduleWorldBuild(){
-  const t0=performance.now();const cityIt=buildCitySteps();let cityDone=false;
-  const steps:{name:string;run:()=>void}[]=[
-   {name:'npcs',run:()=>{this.npcs.build();this.polishNpcPlates();}},
-   {name:'player',run:()=>{this.player=new Character(this.appearance,this.save.name);this.player.group.position.copy(this.pos);this.env.scene.add(this.player.group);this.player.nameTag.visible=false;}},
-   {name:'vehicles',run:()=>this.createLocalVehicles()},
-   {name:'props',run:()=>{this.buildMechProps();this.buildHomeDoors();}},
-  ];
+  const t0=performance.now();
+  // One cooperative work generator for the whole boot: city chunks, NPCs,
+  // hero prewarm, player, vehicles (one per slice), props. Every stage
+  // yields on a ~6ms time budget, and the driver below spends at most
+  // ~8ms per frame, so menu/intro keep animating instead of freezing on
+  // district-sized blocks (measured 100ms-2s per slice before).
+  const self=this;
+  function* work():Generator<string,void,void>{
+   const city=yield* buildCitySteps();
+   self.city=city;self.env.scene.add(city.group);
+   city.colliders.forEach(c=>self.colliders.insert(c));self.streamLod=-1;
+   yield 'npcs';
+   yield* self.npcs.buildSteps();
+   self.polishNpcPlates();
+   yield 'hero-prewarm';
+   self.npcs.prewarmHeroes(); // GLB loads async during menu, not gameplay
+   yield 'player';
+   self.player=new Character(self.appearance,self.save.name);
+   self.player.group.position.copy(self.pos);
+   self.env.scene.add(self.player.group);self.player.nameTag.visible=false;self.player.group.visible=!self.inMenu;
+   yield* self.createLocalVehiclesSteps();
+   yield 'props';
+   self.buildMechProps();
+   yield 'props';
+   self.buildHomeDoors();
+  }
+  const it=work();
   const tick=()=>{
    if(this.disposed)return;
+   if(performance.now()<this.bootHoldUntil){setTimeout(tick,50);return;}
    const frameStart=performance.now();
-   // One city district (or a few cheap slices) per frame, 8ms budget:
-   // intro/menu keep animating between slices instead of one long block.
-   while(performance.now()-frameStart<24){
-    if(!cityDone){
-     const s0=performance.now();const r=cityIt.next();
-     this.bootStage=r.done?'city-done':String(r.value);
-     this.bootMs[this.bootStage]=Math.round(performance.now()-s0);
-     if(r.done){cityDone=true;this.city=r.value;this.env.scene.add(this.city.group);this.city.colliders.forEach(c=>this.colliders.insert(c));this.streamLod=-1;}
-     if(performance.now()-frameStart>=24)break;
-    }
-    const step=steps.shift();if(!step)break;
-    this.bootStage=step.name;const s0=performance.now();step.run();
-    this.bootMs[step.name]=Math.round(performance.now()-s0);
+   // Adaptive chunk budget: one macrotask chunk runs per render frame on
+   // a saturated main thread, so a fixed 8ms budget on a weak machine
+   // (100ms+ menu frames) stretches boot over hundreds of frames. When
+   // frames are already slow, spend up to ~60% of a frame on boot work
+   // (capped 64ms) — relative judder is unchanged, ready time collapses.
+   // The intro budget (2ms) stays strict: CSS animation wins there.
+   const budget=this.bootBudgetMs<=2?this.bootBudgetMs
+     :Math.max(this.bootBudgetMs,Math.min(64,this.frameEmaMs*.6));
+   let done=false;
+   while(performance.now()-frameStart<budget){
+    const s0=performance.now();const r=it.next();
+    const ms=performance.now()-s0;
+    this.bootSlices++;
+    if(ms>this.bootSliceMaxMs)this.bootSliceMaxMs=Math.round(ms);
+    if(r.done){done=true;break;}
+    this.bootStage=String(r.value);
+    // bootMs[stage] = worst slice of that stage, not the last one.
+    if(ms>(this.bootMs[this.bootStage]??0))this.bootMs[this.bootStage]=Math.round(ms);
    }
-   if(!cityDone||steps.length){requestAnimationFrame(tick);return;}
+   // Timer, not rAF: coupling boot slices to render frames meant a weak
+   // machine (50-100ms menu frames) needed hundreds of frames to finish
+   // booting. Macrotask chunks still yield to rendering/input between
+   // slices, but boot progress no longer waits for vsync each slice.
+   if(!done){setTimeout(tick,0);return;}
    this.bootStage='ready';this.bootMs.total=Math.round(performance.now()-t0);
+   this.bootMs.sliceMax=this.bootSliceMaxMs;this.bootMs.slices=this.bootSlices;
    this.worldReady=true;this.worldReadyResolve();
   };
   // Let the first menu/intro frame paint before any heavy slice.
@@ -181,9 +219,10 @@ export class Game {
    import('three/addons/postprocessing/OutputPass.js').catch(()=>{});
    import('three/addons/postprocessing/SSAOPass.js').catch(()=>{});};
   if(typeof idle==='function')idle(preload,{timeout:4000});else setTimeout(preload,1500);}
- private createLocalVehicles(){const defs:[string,VehicleKind,number,number,string][]=[['veh-0','motorbike',14,61.8,'#b64f3d'],['veh-1','sedan',-14,61.8,'#315d7d'],['veh-2','scooter',-176,44,'#e8e3d8'],['veh-3','suv',196,76,'#3f5a4a'],['veh-4','boat',238,132,'#e8e3d8'],['veh-5','pickup',205,-58,'#8a8f94'],['veh-6','hatchback',30,61.8,'#d29a3a'],['veh-7','sportscar',-1,-192,'#b64f3d']] /* parked on streets/bays, never in pedestrian plaza/cafe */;
-  for(const [id,kind,x,z,color] of defs){const v=new Vehicle(kind,color);v.group.position.set(x,groundHeight(x,z),z);v.group.rotation.y=.6;this.env.scene.add(v.group);this.vehicles.set(id,v);
-   this.vehicleState.set(id,{id,kind,pos:{x,y:0,z},yaw:.6,speed:0,steer:0,driver:null,passenger:null,color,plate:v.plate});}}
+ private *createLocalVehiclesSteps():Generator<string,void,void>{yield 'vehicles';const defs:[string,VehicleKind,number,number,string][]=[['veh-0','motorbike',14,61.8,'#b64f3d'],['veh-1','sedan',-14,61.8,'#315d7d'],['veh-2','scooter',-176,44,'#e8e3d8'],['veh-3','suv',196,76,'#3f5a4a'],['veh-4','boat',238,132,'#e8e3d8'],['veh-5','pickup',205,-58,'#8a8f94'],['veh-6','hatchback',30,61.8,'#d29a3a'],['veh-7','sportscar',-1,-192,'#b64f3d']] /* parked on streets/bays, never in pedestrian plaza/cafe */;
+  for(const [id,kind,x,z,color] of defs){const v=new Vehicle(kind,color);v.group.position.set(x,groundHeight(x,z),z);v.group.rotation.y=.6;v.group.visible=!this.inMenu;this.env.scene.add(v.group);this.vehicles.set(id,v);
+   this.vehicleState.set(id,{id,kind,pos:{x,y:0,z},yaw:.6,speed:0,steer:0,driver:null,passenger:null,color,plate:v.plate});
+   yield 'vehicles';}}
  private createMarker(){const g=new THREE.Group();const ring=new THREE.Mesh(new THREE.TorusGeometry(1.55,.032,8,48),new THREE.MeshBasicMaterial({color:0xd8c49c,transparent:true,opacity:.85}));
   ring.rotation.x=Math.PI/2;ring.position.y=.14;g.add(ring);const beam=new THREE.Mesh(new THREE.CylinderGeometry(.16,.3,9,14,1,true),new THREE.MeshBasicMaterial({color:0xd8c49c,transparent:true,opacity:.07,side:THREE.DoubleSide,depthWrite:false}));
   beam.position.y=4.5;g.add(beam);const pin=new THREE.Mesh(new THREE.ConeGeometry(.3,.68,14),new THREE.MeshBasicMaterial({color:0xe3cd9f,transparent:true,opacity:.92}));pin.rotation.x=Math.PI;pin.position.y=2.55;g.add(pin);return g;}
@@ -252,7 +291,7 @@ export class Game {
   x=THREE.MathUtils.clamp(x,-1150,1150);z=THREE.MathUtils.clamp(z,-1150,1150);label=String(label||'').slice(0,60);
   this.waypoint=V3(x,0,z);this.waypointLabel=label;if(share&&this.mode==='online')this.net.send({type:'signal',data:{kind:'waypoint',x,z,label}});}
  clearWaypoint(share=true){this.waypoint=null;this.waypointLabel='';if(share&&this.mode==='online')this.net.send({type:'signal',data:{kind:'waypoint-clear'}});}
- setAppearance(a:Appearance){this.appearance={...a};if(this.player)this.player.setAppearance(a);if(this.player){this.player.setName(this.save.name);this.player.nameTag.visible=false;}this.save.appearance=a;this.persist();if(this.mode==='online')this.net.send({type:'appearance',appearance:a});}
+ setAppearance(a:Appearance){this.appearance={...a};this.playerShadowTrimmed=false;if(this.player)this.player.setAppearance(a);if(this.player){this.player.setName(this.save.name);this.player.nameTag.visible=false;}this.save.appearance=a;this.persist();if(this.mode==='online')this.net.send({type:'appearance',appearance:a});}
  setNameAvatar(name:string,avatar:string){this.save.name=name;this.save.avatar=avatar;if(this.player){this.player.setName(name);this.player.nameTag.visible=false;}this.persist();}
  persist(){this.syncHousingGuestSave();this.save.money=this.money;this.save.xp=this.xp;this.save.level=this.level;this.save.position=this.inside?(()=>{const hd=this.homeDef(this.inside.homeId)!;return{x:hd.x,y:0,z:hd.z+2.4};})():{x:this.pos.x,y:Math.min(this.pos.y,25),z:this.pos.z};this.save.appearance=this.appearance;
   if(!this.persistTimer){
@@ -417,13 +456,24 @@ export class Game {
   if(!this.inMenu)return q;
   const key=this.quality.mode+'/'+this.quality.level+'/'+this.quality.trim+'/'+this.quality.trimBudget;
   if(this.menuSettingsCache?.key===key)return this.menuSettingsCache.q;
+  // Backdrop cost is capped at roughly the Low preset whatever the game
+  // preset is: on a weak machine (smooth only on Low) a Medium/High menu
+  // backdrop missed the 30fps cap and the camera arc juddered. 0.92 scale
+  // is a small fill saving behind the menu UI; 0.8 read visibly soft at
+  // 1920x1080 (signage/facade detail), so it is not used.
   const mq={...q,post:false,ao:false,msaa:0,aa:false,
-   shadow:Math.min(q.shadow,1024),
-   shadowDist:Math.min(q.shadowDist,70),lod:Math.min(q.lod,150),
-   scale:Math.min(q.scale,1),maxPixelRatio:Math.min(q.maxPixelRatio,1)};
+   shadow:Math.min(q.shadow,512),
+   shadowDist:Math.min(q.shadowDist,40),lod:Math.min(q.lod,76),
+   scale:Math.min(q.scale,.92),maxPixelRatio:Math.min(q.maxPixelRatio,1)};
   this.menuSettingsCache={key,q:mq};return mq;}
  applyQuality(resizeOnly=false){const q=this.renderSettings();
   this.npcs.group.visible=!this.inMenu;
+  // Frozen player statue + mission marker are pure draw/shadow cost in
+  // the menu backdrop (NPCs already hidden for the same reason).
+  if(this.player)this.player.group.visible=!this.inMenu;
+  if(this.marker)this.marker.visible=!this.inMenu;
+  for(const r of this.remote.values())r.char.group.visible=!this.inMenu&&!r.hidden;
+  for(const v of this.vehicles.values())v.group.visible=!this.inMenu;
   const pr=effectivePixelRatio(q,devicePixelRatio||1);
   const w=innerWidth,h=innerHeight;
   if(Math.abs(pr-this.appliedPixelRatio)>.001){this.renderer.setPixelRatio(pr);this.appliedPixelRatio=pr;this.appliedW=0;}
@@ -436,9 +486,14 @@ export class Game {
   // sunset. The cheap canvas env keeps exposure parity across presets.
   this.env.scene.environment=q.reflection?(this.env.hdriTex||this.envTex):this.envTex;
   const wantKey=q.post?`post:${q.aa&&!(q.msaa>0)?'smaa':'noaa'}:${q.ao?'ao':'noao'}:msaa${q.msaa||0}`:'';
-  if(!q.post){if(this.composer)this.disposeComposer();}
-  else if(this.composer&&this.composerKey!==wantKey){this.disposeComposer();this.loadComposer(wantKey);}
-  else if(!this.composer&&!this.composerLoading)this.loadComposer(wantKey);
+  // Keep the composer cached when post turns off (menu backdrop, Auto
+  // step to Low): disposing it meant every return to Medium+ paid RT
+  // realloc + pass shader recompiles as a hitch. The render loop gates
+  // on settings.post, so a cached composer costs only its RT memory.
+  // A different chain shape (MSAA/AO/SMAA key) still rebuilds.
+  if(q.post&&this.composer&&this.composerKey!==wantKey){this.disposeComposer();this.loadComposer(wantKey);}
+  else if(q.post&&!this.composer&&!this.composerLoading)this.loadComposer(wantKey);
+  this.postReady=!!this.composer&&q.post&&this.composerKey===wantKey;
   if(this.bloom){this.bloom.strength=q.bloom;this.bloom.radius=q.bloomRadius;this.bloom.threshold=q.bloomThreshold;}
   if(!resizeOnly)this.toast(`Đồ họa: ${this.quality.mode==='auto'?'Tự động ('+this.quality.level+(this.quality.trim<1?' · scale x'+this.quality.trim:'')+')':this.quality.mode==='custom'?'Tùy chỉnh':this.quality.level}`);}
  private loadComposer(key:string){
@@ -1122,7 +1177,30 @@ story(){const raw=(this.save as any).story;
   this.net.send({type:'input',seq:++this.seq,pos:{x:this.pos.x,y:this.pos.y,z:this.pos.z},yaw:this.yaw,speed:v?v.speed:Math.hypot(this.vel.x,this.vel.z),anim:this.anim,vehicleId:this.currentVehicle,seat:wireSeat,
    vehicle:v&&this.seat===0?{pos:{x:v.group.position.x,y:v.group.position.y,z:v.group.position.z},yaw:v.group.rotation.y,speed:v.speed,steer:v.steer}:undefined});return this.seq;}
  private updateCamera(dt:number){const focus=this.tmpV1.copy(this.currentVehicle?this.vehicles.get(this.currentVehicle)!.group.position:this.pos);focus.y+=this.currentVehicle?1.5:1.65;
-  if(this.mode==='menu'){const t=performance.now()*.000055;const target=this.tmpV2.set(Math.sin(t)*42,13+Math.sin(t*2.3)*3,34+Math.cos(t)*34);this.camera.position.lerp(target,1-Math.exp(-dt*1.2));this.camera.lookAt(0,7,18);return;}
+  if(this.mode==='menu'){
+   // Single owner of the menu camera. Previously main.ts ran its own
+   // uncapped RAF camera (FOV 38, low arc) while this loop rendered at
+   // 30fps with a different arc/FOV: whichever callback ran last before
+   // a render won, so the backdrop alternated between two framings —
+   // the reported menu judder. The cinematic framing now lives here,
+   // as a direct function of wall time (no dt lerp sampling jitter),
+   // drifting very slowly; blend in over ~1.4s when returning from
+   // gameplay so there is no snap.
+   const t=performance.now()/1000;
+   const ang=.24+Math.sin(t*.032)*.045;
+   const r=58+Math.sin(t*.021)*2.5;
+   const target=this.tmpV2.set(Math.sin(ang)*r,15+Math.sin(t*.038)*.7,24+Math.cos(ang)*r);
+   if(this.menuCamT<=0)this.menuCamFrom.copy(this.camera.position);
+   this.menuCamT=Math.min(1,this.menuCamT+dt*.7);
+   const k=this.menuCamT*this.menuCamT*(3-2*this.menuCamT);
+   this.camera.position.lerpVectors(this.menuCamFrom,target,k);
+   const look=this.tmpV3.set(-4,10,-6);
+   if(k<1)look.lerpVectors(focus,look,k);
+   this.camera.lookAt(look);
+   const fov=58+(38-58)*k;
+   if(Math.abs(this.camera.fov-fov)>.01){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
+   return;}
+  this.menuCamT=0;
   if(this.currentVehicle&&!this.input.down('KeyC')){const v=this.vehicles.get(this.currentVehicle)!;const desired=v.group.rotation.y+Math.PI;let d=desired-this.camYaw;while(d>Math.PI)d-=Math.PI*2;while(d<-Math.PI)d+=Math.PI*2;this.camYaw+=d*dt*.55;}
   const dist=this.currentVehicle?this.camDist+3.5:this.inside?Math.min(this.camDist,6.2):this.camDist;const offset=this.tmpV2.set(Math.sin(this.camYaw)*Math.cos(this.camPitch),Math.sin(this.camPitch),Math.cos(this.camYaw)*Math.cos(this.camPitch)).multiplyScalar(dist);
   const desired=this.tmpV3.copy(focus).add(offset);desired.y=Math.max(desired.y,groundHeight(desired.x,desired.z)+1.1);
@@ -1136,20 +1214,27 @@ story(){const raw=(this.save as any).story;
   this.camera.lookAt(focus.x+(Math.random()-.5)*shake,focus.y+(Math.random()-.5)*shake,focus.z);
   const targetFov=this.currentVehicle?58+Math.min(10,Math.abs(this.vehicles.get(this.currentVehicle)!.speed)*.18):58;
   this.camera.fov=THREE.MathUtils.lerp(this.camera.fov,targetFov,dt*4);this.camera.updateProjectionMatrix();}
- private loop=()=>{
+ private loop=(ts?:number)=>{
   if(this.disposed)return;
   this.rafId=requestAnimationFrame(this.loop);
-  const now=performance.now();
+  // RAF timestamp (vsync time), not performance.now() inside the callback:
+  // callback queue delay (boot slice, GC) must not jitter the pacer phase.
+  const now=ts??performance.now();
   // FPS cap: skip this tick without moving the frame clock (FramePacer
   // holds an absolute deadline; updating `last` on skipped ticks would
   // starve rendering whenever refresh > cap).
   // Menu backdrop: 30fps is plenty for the slow arc and halves GPU load
   // (a lower user cap still wins). Gameplay uses the user's cap as-is.
+  // While the world builds, the opaque cinematic backdrop covers the
+  // canvas: skip 3D rendering entirely so boot slices get the main
+  // thread and no half-built city/floating blocks can show or judder.
+  if(this.inMenu&&!this.worldReady){this.last=now;return;}
   const cap=this.inMenu?Math.min(this.fpsCap||30,30):this.fpsCap;
   if(!this.pacer.shouldRender(now,cap))return;
   let frame=(now-this.last)/1000;this.last=now;
   if(!(frame>0))frame=1/60;
   const rawFrame=frame;frame=Math.min(frame,.1);
+  this.frameEmaMs=this.frameEmaMs*.8+Math.min(rawFrame*1000,500)*.2;
   this.profiler.frame(rawFrame);this.profiler.simMs=0;
   // Auto quality runs on gameplay evidence only: frozen in the menu
   // (30fps-capped backdrop must not downgrade the game) and during a
@@ -1161,20 +1246,30 @@ story(){const raw=(this.save as any).story;
    this.profiler.reset();this.save.settings.autoLevel=this.quality.level;
    this.persist();this.applyQuality(true);}
   this.pumpHousingQueue();this.fixed.advance(frame,dt=>this.fixedUpdate(dt));
-  this.updateCamera(frame);this.env.update(frame,this.pos,this.camera);{const fwd=this.tmpV1.set(0,0,-1).applyQuaternion(this.camera.quaternion);const up=this.tmpV2.set(0,1,0).applyQuaternion(this.camera.quaternion);this.audio.setListener(this.camera.position,fwd,up);}this.audio.update(frame);this.updateParticles(frame);
+  this.updateCamera(frame);this.env.update(frame,this.inMenu?this.tmpV3.set(0,0,24):this.pos,this.camera,this.inMenu);{const fwd=this.tmpV1.set(0,0,-1).applyQuaternion(this.camera.quaternion);const up=this.tmpV2.set(0,1,0).applyQuaternion(this.camera.quaternion);this.audio.setListener(this.camera.position,fwd,up);}this.audio.update(frame);this.updateParticles(frame);
   const lodNow=this.renderSettings().lod;
-  if(lodNow!==this.streamLod||Math.hypot(this.pos.x-this.streamX,this.pos.z-this.streamZ)>5){
-   this.streamAt=now;this.streamX=this.pos.x;this.streamZ=this.pos.z;this.streamLod=lodNow;
-   this.visibleChunks=this.city.updateStreaming(this.pos.x,this.pos.z,lodNow);
-   this.streamer.update(this.pos.x,this.pos.z);}
+  // Menu backdrop looks at the plaza: stream/shadow around it, not around
+  // wherever the save position happens to be.
+  const focusX=this.inMenu?0:this.pos.x,focusZ=this.inMenu?24:this.pos.z;
+  if(lodNow!==this.streamLod||Math.hypot(focusX-this.streamX,focusZ-this.streamZ)>5){
+   this.streamAt=now;this.streamX=focusX;this.streamZ=focusZ;this.streamLod=lodNow;
+   this.visibleChunks=this.city.updateStreaming(focusX,focusZ,lodNow);
+   this.streamer.update(focusX,focusZ);}
   const visibleChunks=this.visibleChunks;
   // HDRI arrives async: adopt it the frame it lands (reflection presets),
   // instead of waiting for a quality/preset change to swap it in.
   if(this.renderSettings().reflection&&this.env.hdriTex&&this.env.scene.environment!==this.env.hdriTex)
    this.env.scene.environment=this.env.hdriTex;
+  // Trim small GLB casters once the player/remote assets land (accessory
+  // rebuilds on appearance change reset the flag via setAppearance).
+  if(this.player?.assetReady&&!this.playerShadowTrimmed){
+   this.playerShadowTrimmed=true;this.player.trimShadowCasters(4000);}
+  for(const r of this.remote.values())
+   if(r.char.assetReady&&!(r as any).shadowTrimmed){
+    (r as any).shadowTrimmed=true;r.char.trimShadowCasters(4000);}
   const cpuMs=performance.now()-now; // sim+camera+env+streaming CPU this frame
   this.renderer.info.reset();
-  const r0=performance.now();if(this.composer)this.composer.render();else this.renderer.render(this.env.scene,this.camera);
+  const r0=performance.now();if(this.composer&&this.renderSettings().post)this.composer.render();else this.renderer.render(this.env.scene,this.camera);
   const renderMs=performance.now()-r0;this.framesRendered++;
   this.profiler.setTimings(cpuMs,renderMs);
   const info=this.renderer.info;

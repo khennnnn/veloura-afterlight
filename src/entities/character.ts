@@ -1189,6 +1189,7 @@ export class Character {
   private accessoryDetailStart = -1;
   private loadToken = 0;
   private glbLod = false;
+  private glbOnly = false;
   private forcedLod = false;
   private lodSwitching = false;
   private shadowMesh: THREE.Mesh | null = null;
@@ -1199,10 +1200,35 @@ export class Character {
   get assetReady() { return this.glbState === 'glb'; }
   get assetState() { return this.glbState; }
 
-  constructor(appearance: Appearance, name = '', opts: { asset?: boolean; lod?: boolean } = {}) {
+  constructor(appearance: Appearance, name = '', opts: { asset?: boolean; lod?: boolean; glbOnly?: boolean } = {}) {
     this.forcedLod = !!opts.lod; this.glbLod = this.forcedLod;
     this.appearance = { ...appearance };
     this.charName = name;
+    if (opts.glbOnly) {
+      // Hero-pool slots stay hidden until the GLB lands and are only ever
+      // assigned once assetReady, so the full procedural fallback body
+      // (~120 meshes, 60-100ms synchronous build) was pure spawn hitch:
+      // built, never shown, hidden again on attach. Skip it entirely;
+      // LightNPC covers the agent until the hero is ready.
+      this.glbOnly = true;
+      this.torso = new THREE.Mesh();
+      const shadow = new THREE.Mesh(
+        new THREE.CircleGeometry(0.4, 20),
+        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2, depthWrite: false }));
+      shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.015;
+      shadow.userData.keep = true;
+      this.shadowMesh = shadow;
+      this.group.add(shadow);
+      this.body.visible = false;
+      this.group.add(this.body);
+      this.nameTag = new THREE.Sprite();
+      this.nameTag.visible = false;
+      this.nameTag.position.y = 1.94;
+      this.group.add(this.nameTag);
+      this.bindDetailLOD();
+      if (opts.asset !== false) this.beginAssetLoad();
+      return;
+    }
     const a = appearance;
     const M = <T extends THREE.Material>(m: T): T => { this.materials.push(m); return m; };
 
@@ -3148,6 +3174,23 @@ export class Character {
     };
     return sp;
   }
+  /** Drop small GLB meshes from the shadow pass: a hero/player carries
+   *  dozens of caster meshes (fingers, seams, accessories) whose shadows
+   *  are sub-texel at gameplay shadow resolutions, yet each one is a
+   *  shadow draw call on every shadow refresh. Large parts keep casting,
+   *  so the silhouette shadow is unchanged. Returns meshes trimmed. */
+  trimShadowCasters(minTri = 4000): number {
+    if (!this.glbRoot) return 0;
+    let trimmed = 0;
+    this.glbRoot.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.castShadow) return;
+      const g = m.geometry;
+      const tri = (g.index ? g.index.count : g.attributes.position.count) / 3;
+      if (tri < minTri) { m.castShadow = false; trimmed++; }
+    });
+    return trimmed;
+  }
   setName(name: string) {
     this.charName = name;
     const old = this.nameTag;
@@ -3159,6 +3202,13 @@ export class Character {
     this.group.add(this.nameTag);
   }
   setAppearance(a: Appearance) {
+    // GLB-only slot, same variant, asset still loading: just record the
+    // appearance; attachAsset applies it when the GLB lands. Rebuilding a
+    // procedural body here was the hero-assignment hitch.
+    if (this.glbOnly && !this.glbRoot && variantFor(a) === variantFor(this.appearance)) {
+      this.appearance = { ...a };
+      return;
+    }
     // Same GLB variant: retint + rebuild accessories in place, no reload.
     if (this.glbRoot && variantFor(a) === this.glbVariant) {
       this.appearance = { ...a };
@@ -3167,7 +3217,7 @@ export class Character {
       return;
     }
     const pos = this.group.position.clone(), rot = this.group.rotation.y;
-    const fresh = new Character(a, this.charName, { asset: false });
+    const fresh = new Character(a, this.charName, { asset: false, lod: this.forcedLod, glbOnly: this.glbOnly });
     this.teardownGlb();
     this.loadToken++; // invalidate any pending asset load
     this.disposeProcedural();
@@ -3180,7 +3230,7 @@ export class Character {
       hips: fresh.hips, chest: fresh.chest, handL: fresh.handL, handR: fresh.handR,
       footL: fresh.footL, footR: fresh.footR, eyeL: fresh.eyeL, eyeR: fresh.eyeR,
       appearance: fresh.appearance, nameTag: fresh.nameTag, materials: fresh.materials,
-      detailMeshes: fresh.detailMeshes, detailOn: fresh.detailOn,
+      detailMeshes: fresh.detailMeshes, detailOn: fresh.detailOn, shadowMesh: fresh.shadowMesh,
     });
     this.bindDetailLOD();
     this.group.position.copy(pos);
@@ -3223,6 +3273,7 @@ export class Character {
     this.fsm.set(anim);
     this.fsm.update(dt);
     this.clock += dt;
+    if (this.glbOnly) { this.updateGlb(dt, anim, speed); return; }
     const t = this.clock;
     const moving = anim === 'walk' || anim === 'run' || anim === 'sprint';
     const effort = anim === 'sprint' ? 1 : anim === 'run' ? 0.72 : anim === 'walk' ? 0.42 : 0;
