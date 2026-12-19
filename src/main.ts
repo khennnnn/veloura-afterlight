@@ -441,6 +441,10 @@ introToggle.addEventListener('change',()=>{
 let outroShownFor='';
 function maybeShowOutro(s:any){
  const st=s?.story;if(!st?.finaleDone||!st.ending)return;
+ // Wait until the player is back in free roam with no dialogue/result/
+ // pause/phone layer open, so the outro never stacks on those modals
+ // (and is not marked seen before it can actually be watched).
+ if(!s.playing||anyOverlayOpen())return;
  if(outroShownFor===st.ending)return;
  if(localStorage.getItem('veloura-outro')===st.ending)return;
  outroShownFor=st.ending;
