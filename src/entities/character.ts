@@ -453,7 +453,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // transparent sorting artifacts; cutoff 0.28 keeps bundle gaps
       // open instead of merging locks into a helmet slab (the old
       // 0.12 cutoff + smoothstep(0.02, 0.27) remap filled every gap).
-      m.roughness = 0.62;
+      m.roughness = 0.54;
       m.bumpMap = cloneTex(strandTexture(), 2, 1.5) ?? null;
       m.bumpScale = 0.05;
       m.alphaTest = src.map ? 0.35 : 0;
@@ -501,7 +501,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               float rootShade = 0.78 + 0.22 * smoothstep(1.0, 0.6, vMapUv.y);
               float shaft = smoothstep(0.22, 0.55, vMapUv.y)
                 * smoothstep(0.96, 0.62, vMapUv.y);
-              diffuseColor.rgb *= (0.9 + strand * 0.1 + clump * 0.1)
+              diffuseColor.rgb *= (0.82 + strand * 0.2 + clump * 0.16)
                 * rootShade;
               diffuseColor.rgb += diffuseColor.rgb * vec3(0.38, 0.22, 0.11)
                 * shaft * strand;
@@ -601,10 +601,10 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       m.bumpScale = 0.16;
       if (m.normalMap) { const ns = src.name === 'Shirt' ? 0.45 : src.name === 'Blouse' ? 0.3 : 0.18; m.normalScale.set(ns, ns); }
       m.envMapIntensity = 0.12;
-      pm.sheen = src.name === 'Blouse' ? 0.65 : src.name === 'Shirt' ? 0.45 : 0.25;
+      pm.sheen = src.name === 'Blouse' ? 0.5 : src.name === 'Shirt' ? 0.4 : 0.12;
       pm.sheenRoughness = src.name === 'Blouse' ? 0.5 : 0.75;
       pm.sheenColor = new THREE.Color(0xcfc8bc);
-      pm.specularIntensity = src.name === 'Blouse' ? 0.4 : src.name === 'Shirt' ? 0.24 : 0.12;
+      pm.specularIntensity = src.name === 'Blouse' ? 0.32 : src.name === 'Shirt' ? 0.18 : 0.06;
       m.onBeforeCompile = sh => {
         sh.fragmentShader = sh.fragmentShader
           .replace('#include <common>', `#include <common>\n${NOISE_GLSL}`)
@@ -1551,11 +1551,13 @@ export class Character {
         case 'Shirt': m.color.copy(new THREE.Color(a.shirt))
           .multiplyScalar(0.58 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.55, 1)); break;
         case 'Blouse': m.color.copy(new THREE.Color(a.shirt))
-          .lerp(new THREE.Color(0xffffff), 0.08).multiplyScalar(0.66); break;
+          .lerp(new THREE.Color(0xb8ab9c), 0.18).multiplyScalar(0.60); break;
         case 'Pants': m.color.copy(new THREE.Color(a.pants))
-          .multiplyScalar(1.24 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.62, 1)); break;
+          .lerp(new THREE.Color(0x4a4640), 0.26) // denim grey, not saturated navy clay
+          .multiplyScalar(1.05 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.62, 1)); break;
         case 'Shoes': case 'Sneaker leather': m.color.copy(new THREE.Color(a.shoes))
-          .multiplyScalar(0.3 + 0.48 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0, 1)); break;
+          .lerp(new THREE.Color(0x8a7f72), 0.34) // worn warm grey, not clay white
+          .multiplyScalar(0.28 + 0.44 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0, 1)); break;
         // laces/sole derive from the shoe colour (darkened), so a white
         // shoe stops wearing painted near-black stripes + a black slab
         case 'Shoe laces': m.color.copy(new THREE.Color(a.shoes))
@@ -1893,7 +1895,7 @@ export class Character {
         hipsBone.getWorldPosition(bw); hipsBone.getWorldQuaternion(bq);
         hips = new THREE.Group();
         hips.quaternion.copy(bq.invert());
-        hips.position.copy(new THREE.Vector3(0, 1.012, 0.004).sub(bw).applyQuaternion(hips.quaternion));
+        hips.position.copy(new THREE.Vector3(0, 1.024, 0.004).sub(bw).applyQuaternion(hips.quaternion));
         hipsBone.add(hips);
         this.accessoryHolders.push(hips);
       }
@@ -1904,24 +1906,24 @@ export class Character {
         // and the 5 cm band read as a plank. Tapered top follows the
         // waist; stitch seams top/bottom sell it as leather.
         const belt = new THREE.Mesh(loft([
-          { y: -0.016, rx: 0.16, rz: 0.126 },
-          { y: 0.0, rx: 0.161, rz: 0.127 },
-          { y: 0.016, rx: 0.157, rz: 0.124 },
+          { y: -0.027, rx: 0.166, rz: 0.136 },
+          { y: 0.0, rx: 0.168, rz: 0.138 },
+          { y: 0.027, rx: 0.166, rz: 0.137 },
         ], { seg: 40, exp: 2.4, uvRep: 3 }), beltM);
         belt.castShadow = true;
         hips.add(belt);
         const stitchM = M(mat('#a8875e', 0.85));
-        for (const sy of [-0.012, 0.012]) {
+        for (const sy of [-0.020, 0.020]) {
           const seamPts: V3[] = [];
           for (let i = 0; i <= 24; i++) {
             const ang = (i / 24) * Math.PI * 2;
-            seamPts.push([Math.sin(ang) * 0.162, sy, Math.cos(ang) * 0.128]);
+            seamPts.push([Math.sin(ang) * 0.169, sy, Math.cos(ang) * 0.139]);
           }
           this.detail(seam(hips, seamPts, 0.0011, stitchM));
         }
         const buckleM = M(mat('#8a8f94', 0.42, { metal: 0.7, desat: 0 }));
-        rbox(hips, [0.034, 0.022, 0.007], 0.004, buckleM, [0, 0.001, 0.127]);
-        rbox(hips, [0.022, 0.012, 0.004], 0.003, beltM, [0, 0.001, 0.13]);
+        rbox(hips, [0.034, 0.022, 0.007], 0.004, buckleM, [0, 0.001, 0.136]);
+        rbox(hips, [0.022, 0.012, 0.004], 0.003, beltM, [0, 0.001, 0.139]);
       }
     }
     if (a.backpack > 0) {
@@ -2092,7 +2094,7 @@ export class Character {
       : anim === 'run' || anim === 'sprint' ? 0.3
       : anim === 'wave' || anim === 'highfive' ? 0.05
       : anim === 'idle' || anim === 'walk' || anim === 'sit' || anim === 'passenger'
-        || anim === 'crouch' ? 0.16
+        || anim === 'crouch' ? 0.23
       : 0;
     for (const [name, bind] of this.glbFingerBind) {
       const b = this.glbBones.get(name);
@@ -2112,7 +2114,7 @@ export class Character {
         const curl = thumb ? curlBase * 0.9
           : curlBase * fingerK * (joint === 1 ? 1 : joint === 2 ? 1.12 : joint === 3 ? 0.72 : 0.4);
         const oppose = thumb && joint === 1
-          ? (name.startsWith('Left') ? 0.5 : -0.5) * (curlBase / 0.16)
+          ? (name.startsWith('Left') ? 0.62 : -0.62) * Math.min(1.4, curlBase / 0.16)
           : 0;
         b.quaternion.multiply(new THREE.Quaternion()
           .setFromEuler(new THREE.Euler(-curl, 0, oppose)));
@@ -2131,7 +2133,13 @@ export class Character {
         || anim === 'passenger' ? -0.11
         : anim === 'walk' ? -0.07
         : anim === 'run' || anim === 'sprint' ? -0.05 : 0;
-      if (elbow) { rot('LeftForeArm', elbow, 0, 0); rot('RightForeArm', elbow, 0, 0); }
+      if (elbow) {
+        // Asymmetric soft elbows + slight pronation: mirrored locked
+        // arms hanging parallel is the mannequin idle.
+        const asym = anim === 'idle' ? 1 : 0.3;
+        rot('LeftForeArm', elbow * (1 + 0.55 * asym), 0.10 * asym, 0);
+        rot('RightForeArm', elbow * (1 - 0.35 * asym), -0.07 * asym, 0);
+      }
       if (anim === 'walk' || anim === 'run' || anim === 'sprint') {
         // Secondary motion synced to the actual gait clip phase (the
         // old layer used an unrelated clock, so counter-sway fought
@@ -2240,8 +2248,8 @@ export class Character {
       rot('LeftShoulder', breath * 0.012, 0, 0.018 - Math.max(0, shift) * 0.02);
       rot('RightShoulder', breath * 0.012, 0, -0.012 + Math.max(0, -shift) * 0.02);
       rot('Spine1', breath * 0.008, shift * 0.014, shift * 0.01);
-      rot('LeftArm', Math.sin(t * 0.87) * 0.02, 0, breath * 0.012 - Math.max(0, shift) * 0.022);
-      rot('RightArm', Math.sin(t * 0.79 + 1.7) * 0.02, 0, -breath * 0.012 + Math.max(0, -shift) * 0.022);
+      rot('LeftArm', -0.035 + Math.sin(t * 0.87) * 0.02, 0.03, 0.028 + breath * 0.012 - Math.max(0, shift) * 0.022);
+      rot('RightArm', -0.015 + Math.sin(t * 0.79 + 1.7) * 0.02, -0.02, -0.018 - breath * 0.012 + Math.max(0, -shift) * 0.022);
       const hips = this.glbBones.get('Hips');
       if (hips) {
         hips.position.x += shift * 0.013;
@@ -2269,15 +2277,21 @@ export class Character {
     const fixT = clamp((t % fixDur) / 0.07, 0, 1);
     const fixEase = fixT * fixT * (3 - 2 * fixT);
     const loco = anim === 'walk' || anim === 'run' || anim === 'sprint';
-    const gazeAmpX = loco ? 0.05 : 0.055, gazeAmpY = loco ? 0.025 : 0.045;
-    const gazeX = (fixHash(fixSeg - 1, 1)
+    // Centre-biased (cubed hash): most fixations near straight ahead,
+    // occasional glance aside. Uniform hash put the gate eyes up-and-
+    // sideways in most frames -- the doll stare.
+    const cb = (v: number) => v * v * v * 0.72 + v * 0.28;
+    const gazeAmpX = loco ? 0.038 : 0.046, gazeAmpY = loco ? 0.02 : 0.032;
+    const gazeX = cb(fixHash(fixSeg - 1, 1)
       + (fixHash(fixSeg, 1) - fixHash(fixSeg - 1, 1)) * fixEase) * gazeAmpX;
-    const gazeY = (fixHash(fixSeg - 1, 2)
+    const gazeY = cb(fixHash(fixSeg - 1, 2)
       + (fixHash(fixSeg, 2) - fixHash(fixSeg - 1, 2)) * fixEase) * gazeAmpY
       + (loco ? Math.sin(this.gaitPhase * Math.PI * 4) * 0.012 : 0)
-      - 0.028; // resting gaze slightly down (sign: +rot.x looks up)
-    rot('LeftEye', gazeY, gazeX, 0);
-    rot('RightEye', gazeY, gazeX, 0);
+      - 0.042; // resting gaze slightly down (sign: +rot.x looks up)
+    // Measured bind offset: at gaze 0 the pupils sat up-and-sideways
+    // in the gate close-up (clip/bind eye rotation), so centre them.
+    rot('LeftEye', gazeY - 0.09, gazeX - 0.15, 0);
+    rot('RightEye', gazeY - 0.09, gazeX - 0.15, 0);
     // Procedural blink (the clips do not reliably drive it): ~every 3.7 s
     // with jitter, occasional double-blink, fast close / slower open.
     const cycle = Math.floor(t / 3.7);
@@ -2295,8 +2309,8 @@ export class Character {
       if (d.mouthUpperUp !== undefined) inf[d.mouthUpperUp] = 0;
       if (d.noseSneerLeft !== undefined) inf[d.noseSneerLeft] = 0;
       if (d.noseSneerRight !== undefined) inf[d.noseSneerRight] = 0;
-      if (d.eyeSquintLeft !== undefined) inf[d.eyeSquintLeft] = 0.16 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
-      if (d.eyeSquintRight !== undefined) inf[d.eyeSquintRight] = 0.16 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
+      if (d.eyeSquintLeft !== undefined) inf[d.eyeSquintLeft] = 0.23 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
+      if (d.eyeSquintRight !== undefined) inf[d.eyeSquintRight] = 0.23 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
       if (d.eyeBlinkLeft !== undefined) inf[d.eyeBlinkLeft] = blink;
       if (d.eyeBlinkRight !== undefined) inf[d.eyeBlinkRight] = blink;
       if (d.browInnerUp !== undefined) inf[d.browInnerUp] = anim === 'wave' ? 0.1 : 0.015 + Math.max(0, Math.sin(t * 0.31)) * 0.03;
@@ -2311,10 +2325,8 @@ export class Character {
       const wide = 0; // eyeWide = doll stare; squint carries the lid
       if (d.eyeWideLeft !== undefined) inf[d.eyeWideLeft] = wide;
       if (d.eyeWideRight !== undefined) inf[d.eyeWideRight] = wide;
-      if (this.glbVariant !== 'vy') {
-        if (d.browDownLeft !== undefined) inf[d.browDownLeft] = 0.03;
-        if (d.browDownRight !== undefined) inf[d.browDownRight] = 0.03;
-      }
+      if (d.browDownLeft !== undefined) inf[d.browDownLeft] = this.glbVariant === 'vy' ? 0.02 : 0.055;
+      if (d.browDownRight !== undefined) inf[d.browDownRight] = this.glbVariant === 'vy' ? 0.02 : 0.055;
     }
   }
   private teardownGlb() {

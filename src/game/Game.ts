@@ -776,10 +776,7 @@ story(){const raw=(this.save as any).story;
   // home: adopt the room housing only when it is ours (same uid), our
   // save is still pristine, or we already synced this room before.
   const ownHome=(this.save as any).home;
-  const pristine=!(ownHome?.furniture?.length)
-   &&(ownHome?.owned||[]).every((id:string)=>id==='phong-tro');
-  if(s.housing&&this.roomSnapSavedAt===0&&!pristine
-   &&(s.housing as any).uid!==ownHome?.uid){
+  if(s.housing&&(s.housing as any).uid!==ownHome?.uid){
    s.housing=local.housing;conflicts.push('housing:local-kept');}
   this.save.campaign=s.campaign;
   this.save.completed=s.completed;
@@ -1625,7 +1622,7 @@ story(){const raw=(this.save as any).story;
   return true;}
  exitHome(force=false){if(!this.inside)return false;
   if(!force){const hd0=this.homeDef(this.inside.homeId)!;const lp=this.localPos();
-   if(!(Math.abs(lp.x)<1.7&&lp.z>hd0.d/2-2.3)){
+   if(!(Math.abs(lp.x)<2.6&&lp.z>hd0.d/2-2.3)){
     this.toast('Đi tới cửa ra vào phía nam rồi bấm E để ra ngoài.');return false;}}
   this.cancelPlacement();
   const hd=this.homeDef(this.inside.homeId)!;const wasGuest=this.inside.guest;
