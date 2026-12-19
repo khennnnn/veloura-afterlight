@@ -54,8 +54,13 @@ export class FramePacer {
   shouldRender(nowMs:number,cap:number){
     if(!cap||cap<=0){this.cap=0;this.deadline=0;return true;}
     if(cap!==this.cap){this.cap=cap;this.deadline=0;}
-    if(nowMs<this.deadline)return false;
     const interval=1000/cap;
+    // Tolerance: a vsync tick landing a hair before the deadline (float
+    // rounding, timestamp jitter) must render NOW. Without it the frame
+    // slips a whole vsync and intervals alternate 50/17ms at cap 30 on a
+    // 60Hz screen — the menu-background judder. Rendering up to ~4ms
+    // early keeps the absolute phase, so pacing stays even.
+    if(nowMs<this.deadline-Math.min(4,interval*.2))return false;
     this.deadline=this.deadline?this.deadline+interval:nowMs+interval;
     // Fell more than one interval behind (tab switch, hitch): re-anchor
     // instead of rendering back-to-back frames to "catch up".
