@@ -49,7 +49,7 @@ const menu=el(`<section id="menu"><div class="menu-top"><span class="brand-mark"
 <button id="create" class="secondary">Mở không gian riêng <small>Mã mời · 2 người</small></button>
 <div class="row"><input id="joinCode" placeholder="MÃ MỜI" maxlength="6" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
 <div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost">Nhân vật</button><button id="settingsBtn" class="ghost">Cài đặt</button><button id="creditsBtn" class="ghost">Credits</button></div>
-<p class="small">Không ghép ngẫu nhiên · Mic tắt mặc định</p></div></section>`);
+</div></section>`);
 app.appendChild(menu);
 // Menu cinematography (UI layer only, no Game/city changes): a low, slow
 // arc with a long lens instead of the default high orbit, so the plaza
