@@ -56,7 +56,7 @@ const icon=(name:string,cls='ic')=>`<svg class="${cls}" viewBox="0 0 24 24" fill
 const loading=el(`<div id="loading"><div class="loading-box"><div class="logo">VELOURA<span>AFTERLIGHT</span></div><p id="loadText">Đang dựng thành phố Vịnh Dương…</p><div class="bar"><i id="loadBar"></i></div><p class="small">Mẹo: giữ Shift để chạy nhanh, F để lên xe, Tab mở điện thoại LUMA.</p></div></div>`);
 app.appendChild(loading);(loading.querySelector('#loadBar') as HTMLElement).style.width='100%';(loading.querySelector('#loadText') as HTMLElement).textContent='Thành phố đã sẵn sàng.';setTimeout(()=>loading.remove(),450);
 
-const menu=el(`<section id="menu"><div class="menu-top"><span class="brand-mark" aria-hidden="true"></span><span class="brand-word">KVC <em>STUDIO</em></span></div>
+const menu=document.getElementById('menu')||el(`<section id="menu"><div class="menu-top"><span class="brand-mark" aria-hidden="true"></span><span class="brand-word">KVC <em>STUDIO</em></span></div>
 <div class="hero"><div class="logo">VELOURA<span>AFTERLIGHT</span></div>
 </div>
 <div class="menu-form"><div class="field-label">Tên của bạn</div><div class="row"><input id="playerName" maxlength="24" style="flex:1" aria-label="Tên người chơi"><select id="avatar" aria-label="Biểu tượng"><option value="VD">Ánh Dương</option><option value="VL">Vịnh Lam</option><option value="VA">Vĩnh An</option><option value="HV">Hải Vân</option><option value="AB">An Bình</option></select></div>
@@ -66,7 +66,7 @@ const menu=el(`<section id="menu"><div class="menu-top"><span class="brand-mark"
 <div class="row"><input id="joinCode" placeholder="MÃ MỜI" maxlength="6" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
 <div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost">Nhân vật</button><button id="settingsBtn" class="ghost">Cài đặt</button><button id="creditsBtn" class="ghost">Credits</button></div>
 </div></section>`);
-app.appendChild(menu);
+if(!menu.isConnected)app.appendChild(menu);
 // Menu camera is owned solely by Game.updateCamera (cinematic arc,
 // FOV 38). A second RAF camera here used to fight the render loop and
 // judder the backdrop between two framings.
@@ -347,7 +347,6 @@ function introVisibility(){
  else if(introHiddenSince){introHiddenMs+=performance.now()-introHiddenSince;introHiddenSince=0;}}
 function showIntro(){
  hideIntro();
- game.setBootBudget(2); // intro animation wins; world build trickles
  introEl.classList.remove('hidden');
  // restart CSS sequence
  void introEl.offsetWidth;
@@ -587,27 +586,64 @@ function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');hu
  // lock=false — the lobby needs a visible cursor for room management.
  if(lock)relock();}
 let entryBusy=false; // one entry (and one intro) at a time, double-click safe
-$('#solo').addEventListener('click',async()=>{if(mobileGateBlocks()||entryBusy)return;entryBusy=true;
- try{identity();await game.whenWorldReady();await playEntryIntro();game.startSolo();enterGame(true);}
- finally{entryBusy=false;}});
+// Immediate entry feedback: shown in the same click frame, under the
+// intro (z 89 < 90) so it is what remains if the world is still
+// building after the intro ends — never a silent dead menu.
+const entryWait=el(`<div id="entryWait" class="hidden" role="status" aria-live="polite"><div class="entry-wait-brand">VELOURA<span>AFTERLIGHT</span></div><div class="entry-wait-bar"><i></i></div><p id="entryWaitText">Đang dựng Vịnh Dương…</p></div>`);
+app.appendChild(entryWait);
+const ENTRY_TIMEOUT_MS=180000;
+function setEntryButtons(busyBtn:HTMLElement|null,label=''){
+ for(const id of ['#solo','#create','#join','#recent']){
+  const b=$(id) as HTMLButtonElement;
+  if(busyBtn){if(!b.dataset.label)b.dataset.label=b.innerHTML;b.disabled=true;}
+  else{b.disabled=false;if(b.dataset.label){b.innerHTML=b.dataset.label;delete b.dataset.label;}}}
+ if(busyBtn)(busyBtn as HTMLButtonElement).textContent=label;}
+/** Entry flow (solo/create/join): feedback + intro in the click frame,
+ *  connection and world build run in parallel behind it. The old flow
+ *  awaited whenWorldReady() BEFORE any feedback, so on a weak machine
+ *  clicking looked like nothing happened for the whole boot. Bounded
+ *  by a timeout with a visible error and buttons restored. */
+async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void){
+ if(entryBusy)return;entryBusy=true;
+ setEntryButtons(btn,label);
+ ($('#entryWaitText') as HTMLElement).textContent=label+'…';
+ entryWait.classList.remove('hidden');
+ game.boostBoot();
+ try{
+  const introP=playEntryIntro();
+  if(start()===false)throw new Error('join-rejected');
+  let timer=0;const slowNote=setInterval(()=>{if(!game.worldReady)
+    ($('#entryWaitText') as HTMLElement).textContent='Máy đang dựng thế giới chậm, vẫn đang vào…';},45000) as any;
+  const timeout=new Promise<never>((_,rej)=>{timer=setTimeout(()=>rej(new Error('entry-timeout')),ENTRY_TIMEOUT_MS) as any;});
+  try{await Promise.race([Promise.all([introP,game.whenWorldReady()]),timeout]);}
+  finally{clearTimeout(timer);clearInterval(slowNote);}
+  finish();
+ }catch(e:any){
+  hideIntro();
+  if(e?.message==='entry-timeout')toast('Dựng thế giới quá lâu trên máy này. Đợi thêm ít giây rồi bấm lại nhé.');
+  else if(e?.message!=='join-rejected')toast('Không vào được game: '+(e?.message||'lỗi không rõ')+'. Thử lại nhé.');
+ }finally{
+  entryWait.classList.add('hidden');
+  setEntryButtons(null);
+  entryBusy=false;}}
+$('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;
+ identity();
+ void runEntry($('#solo'),'Đang vào Vịnh Dương',()=>{},()=>{game.startSolo();enterGame(true);});});
 const netBusy=()=>game.mode==='online'&&(game.net.status==='connecting'||game.net.status==='connected'||game.net.status==='reconnecting');
-$('#create').addEventListener('click',async()=>{if(mobileGateBlocks()||entryBusy)return;if(netBusy())return;entryBusy=true;
- try{const id=identity();await game.whenWorldReady();
-  // Connect first, intro over it: the room is never delayed or lost
-  // behind the intro, and play/lobby is revealed only after it.
-  game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);
-  await playEntryIntro();enterGame();showLobby();}
- finally{entryBusy=false;}});
-$('#join').addEventListener('click',async()=>{if(mobileGateBlocks()||entryBusy)return;if(netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+$('#create').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;
+ const id=identity();
+ void runEntry($('#create'),'Đang mở không gian riêng',()=>{
+  // Connect immediately, intro over it: the room is never delayed or
+  // lost behind the intro or the world build.
+  game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);},
+  ()=>{enterGame();showLobby();});});
+$('#join').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
- entryBusy=true;
- try{input('#joinCode').value=code;const id=identity();
-  // Only leave the menu once the join attempt is actually under way; a
-  // synchronously rejected code stays on the menu with the error toast.
-  await game.whenWorldReady();
-  if(!game.net.join(code,id.name,id.avatar,game.appearance))return;
-  game.startOnline();await playEntryIntro();enterGame();showLobby();}
- finally{entryBusy=false;}});
+ input('#joinCode').value=code;const id=identity();
+ void runEntry($('#join'),'Đang tham gia phòng '+code,()=>{
+  if(!game.net.join(code,id.name,id.avatar,game.appearance)){toast('Chưa tham gia được phòng '+code+'. Kiểm tra mã/mạng rồi thử lại.');return false;}
+  game.startOnline();},
+  ()=>{enterGame();showLobby();});});
 $('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
 function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');lobbySig='';renderLobby();}
