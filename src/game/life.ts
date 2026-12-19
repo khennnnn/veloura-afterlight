@@ -384,10 +384,12 @@ export function applyRespawn(life: LifeState, money: number, nowMs: number,
 // push-out, and if still embedded, search outward rings for the nearest
 // free spot so the player/vehicle always ends outside every collider.
 export interface AabbLike { x: number; z: number; hw: number; hd: number; y0?: number; y1?: number; }
+const COLLIDER_EPS = 1e-4;
 export function insideAnyCollider(x: number, z: number, radius: number,
   colliders: AabbLike[], y = 0): boolean {
   return colliders.some(c => !(y > (c.y1 ?? Infinity))
-    && Math.abs(x - c.x) < c.hw + radius && Math.abs(z - c.z) < c.hd + radius);
+    && Math.abs(x - c.x) < c.hw + radius - COLLIDER_EPS
+    && Math.abs(z - c.z) < c.hd + radius - COLLIDER_EPS);
 }
 export function resolveColliderPocket(pos: { x: number; z: number }, radius: number,
   colliders: AabbLike[], y = 0): boolean {
@@ -398,21 +400,31 @@ export function resolveColliderPocket(pos: { x: number; z: number }, radius: num
     for (const c of relevant) {
       const dx = pos.x - c.x, dz = pos.z - c.z;
       const px = c.hw + radius - Math.abs(dx), pz = c.hd + radius - Math.abs(dz);
-      if (px > 0 && pz > 0) {
-        if (px < pz) pos.x = c.x + Math.sign(dx || 1) * (c.hw + radius);
-        else pos.z = c.z + Math.sign(dz || 1) * (c.hd + radius);
+      if (px > COLLIDER_EPS && pz > COLLIDER_EPS) {
+        // Land a hair outside the expanded AABB: landing exactly on the
+        // boundary used to re-trigger insideAnyCollider on float error
+        // (penetration ~1e-15), fall through to the ring search and
+        // teleport the player ~0.5-1m sideways ("kẹt vật"/giật).
+        if (px < pz) pos.x = c.x + Math.sign(dx || 1) * (c.hw + radius + 0.001);
+        else pos.z = c.z + Math.sign(dz || 1) * (c.hd + radius + 0.001);
       }
     }
     if (!insideAnyCollider(pos.x, pos.z, radius, relevant, y)) return true;
   }
   // Pocket: nearest free ring candidate around the original position.
-  for (let ring = 0.5; ring <= 24; ring += 0.5) {
-    const steps = Math.max(12, Math.round(ring * 6));
-    let best: { x: number; z: number } | null = null;
+  // Fine rings first (a 0.5m first ring overshot shallow embeds), and
+  // among free candidates on a ring pick the one closest to where the
+  // push-out passes left us, not the first angle scanned (east bias).
+  const px0 = pos.x, pz0 = pos.z;
+  for (let ring = 0.1; ring <= 24; ring += ring < 2 ? 0.1 : 0.25) {
+    const steps = Math.max(16, Math.round(ring * 12));
+    let best: { x: number; z: number } | null = null, bestD = Infinity;
     for (let i = 0; i < steps; i++) {
       const a = (i / steps) * Math.PI * 2;
       const cx = ox + Math.cos(a) * ring, cz = oz + Math.sin(a) * ring;
-      if (!insideAnyCollider(cx, cz, radius, relevant, y)) { best = { x: cx, z: cz }; break; }
+      if (insideAnyCollider(cx, cz, radius, relevant, y)) continue;
+      const d = (cx - px0) ** 2 + (cz - pz0) ** 2;
+      if (d < bestD) { bestD = d; best = { x: cx, z: cz }; }
     }
     if (best) { pos.x = best.x; pos.z = best.z; return true; }
   }

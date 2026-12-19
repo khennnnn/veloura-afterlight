@@ -1109,7 +1109,9 @@ story(){const raw=(this.save as any).story;
   this.vel.y-=18*dt;this.pos.addScaledVector(this.vel,dt);
   const floor=this.inside?this.inside.y:water?.05:ground;if(this.pos.y<=floor){if(!this.grounded&&this.vel.y<-5){this.audio.land(Math.min(1,Math.abs(this.vel.y)/12),water?'water':this.inside?'indoor':'concrete');if(this.run?.carrying)this.damageIntegrity(6,'Tiếp đất mạnh làm hàng xô lệch');if(this.vel.y<-9&&!water)this.damageHealth(Math.round((-this.vel.y-8)*4),'Ngã đau');}this.pos.y=floor;this.vel.y=0;this.grounded=true;}
   this.pos.x=THREE.MathUtils.clamp(this.pos.x,-1150,1150);this.pos.z=THREE.MathUtils.clamp(this.pos.z,-1150,1150);
-  if(this.inside)this.collideInterior();else this.collide(this.pos,.48);
+  if(this.inside)this.collideInterior();else{const bx=this.pos.x,bz=this.pos.z;
+   if(this.collide(this.pos,.48)){ // slide: kill velocity into the face hit
+    if(Math.abs(this.pos.x-bx)>Math.abs(this.pos.z-bz))this.vel.x=0;else this.vel.z=0;}}
   const spd=Math.hypot(this.vel.x,this.vel.z);this.anim=this.run?.carrying?'carry':this.emoteTimer>0?this.emote:water?'swim':!this.grounded?(this.vel.y>1?'jump':'fall'):spd>6?'sprint':spd>3?'run':spd>.4?'walk':'idle';
   this.player.group.scale.y=this.crouch?.8:1;
   this.player.group.position.copy(this.pos);this.player.group.rotation.y=this.yaw;this.player.update(dt,this.anim,spd);this.audio.setEngine(false);}
@@ -2428,9 +2430,12 @@ story(){const raw=(this.save as any).story;
    *  free spot: authored offsets around a bank/building can land deep
    *  inside a solid, where the hold radius is unreachable (kẹt vật). */
  private freePoint(p:{x:number;z:number}){const q={x:p.x,z:p.z};
+  // Demand 0.3m clearance beyond the player radius: a checkpoint centre
+  // merely outside a collider but hugging a tree/planter still reads as
+  // unreachable and snags steering on the way in.
   for(let i=0;i<3;i++){const cols=this.colliders.query(q.x,q.z,48);
-   if(!insideAnyCollider(q.x,q.z,.48,cols,0))break;
-   resolveColliderPocket(q,.48,cols,0);}
+   if(!insideAnyCollider(q.x,q.z,.78,cols,0))break;
+   resolveColliderPocket(q,.78,cols,0);}
   return q;}
  private setupStage(i:number){const run=this.run;if(!run)return;run.stageIdx=i;
   const def=run.stages[i];if(!def){this.finishRun(true);return;}
@@ -2650,6 +2655,17 @@ story(){const raw=(this.save as any).story;
     stages=[this.cpStage('Chạy tắt qua hẻm Vĩnh An trước khi hết giờ',
       [{x:-185,z:82},{x:-196,z:66},{x:-188,z:52},{x:-185,z:40}],'foot')];parScore=620;break;
    default: // di chuyển / hồi kết / free roam: tour checkpoint thật có tính giờ
+    if(m.id==='c1m1'){
+     // First mission must not fail on the clock (authored design: meet
+     // at the plaza, no fail condition, par 180s). The generic
+     // ptsAround tour put checkpoint 0 inside a tree/cafe cluster and
+     // routed through the planter ring, so new players snagged on
+     // props until the 43s timer ran out. Hand-place the tour through
+     // the cardinal gaps of the planter ring, no time limit, and a
+     // 3s countdown grace after the opening dialogue.
+     stages=[this.cpStage('Đi một vòng quanh đài phun nước, qua các điểm sáng',
+      [{x:0,z:36},{x:-16,z:24},{x:0,z:12},{x:16,z:24}],'foot',
+      {timeLimit:0,countdown:3,radius:5})];parScore=520;break;}
     stages=[this.cpStage(m.objective,mech==='free roam'?plaza:this.ptsAround(x,z,3,18,idx+1),'foot')];parScore=520;}
   const parTime=stages.reduce((a,s)=>a+(s.par||90),0);
   const sc=STORY_CHOICES.find(c=>c.missionId===m.id);
@@ -2781,7 +2797,7 @@ story(){const raw=(this.save as any).story;
    case 'hide-seek':return st.role==='seeker'&&this.partnerPos()?{x:this.partnerPos()!.x,z:this.partnerPos()!.z}:{x:st.x,z:st.z};
    default:return {x:st.x??this.pos.x,z:st.z??this.pos.z};}}
  private beginRadius(st:any){return st.kind==='photo'?36:st.kind==='park'?55:st.kind==='taxi'?34:
-  st.kind==='chase'?16:st.kind==='checkpoints'?10:st.kind==='sequence'||st.kind==='fishing'?7:9;}
+  st.kind==='chase'?16:st.kind==='checkpoints'?(st.mode==='foot'?6:10):st.kind==='sequence'||st.kind==='fishing'?7:9;}
  private beginBlocker(st:any){const inVeh=!!this.currentVehicle;
   if(st.kind==='checkpoints'){if(st.mode==='vehicle'&&!inVeh)return 'Cần lên phương tiện để bắt đầu chặng lái';
    if(st.mode==='boat'&&this.vehicles.get(this.currentVehicle||'')?.spec.kind!=='boat')return 'Cần lái thuyền (bến thuyền ở điểm đánh dấu)';
@@ -2814,14 +2830,17 @@ story(){const raw=(this.save as any).story;
    if(after<before&&after>0)this.audio.ui();
    if(run.countdown<=0){run.state='active';this.audio.success();this.toast('Đi!');}
    return;}
-  if(st.timeLimit&&st.kind!=='hide-seek'){st.timer-=dt;
-   if(st.timer<=0){this.finishRun(false,'Hết thời gian cho bước: '+st.label);return;}}
+  // Timer expiry is judged AFTER the stage update below: reaching the
+  // final checkpoint on the exact step the clock hits zero counts.
+  const timerExpired=!!(st.timeLimit&&st.kind!=='hide-seek'&&(st.timer-=dt)<=0);
   if(this.input.hit('KeyQ')&&run.carrying&&st.kind==='carry'&&!this.currentVehicle){
    run.carrying=false;st.phase='dropped';st.cratePos={x:this.pos.x,z:this.pos.z};
    this.damageIntegrity(3,'Đặt hàng xuống hơi mạnh');this.toast('Đã đặt hàng xuống. Bấm E để nhặt lại.');}
   if(this.input.hit('Space')&&st.kind==='sequence')this.seqHit();
   const fn=(this as any)['upd_'+st.kind.replace('-','_')];
-  if(fn)fn.call(this,dt,st);}
+  if(fn)fn.call(this,dt,st);
+  if(timerExpired&&this.run===run&&run.stage===st&&run.state==='active')
+   this.finishRun(false,'Hết thời gian cho bước: '+st.label);}
  private updateMechProps(dt:number,st:any){const run=this.run;if(!run)return;
   let ringIdx=0;const showRing=(x:number,z:number,color:number,scale=1)=>{
    if(ringIdx>=this.ringPool.length)return;const r=this.ringPool[ringIdx++];
@@ -3371,7 +3390,7 @@ story(){const raw=(this.save as any).story;
    score:run.score,best:run.best,combo:run.combo,integrity:Math.round(run.integrity),
    carrying:run.carrying,elapsed:Math.round(run.elapsed),countdown:Math.ceil(run.countdown||0),
    blind:Math.ceil(run.blind||0),stageIdx:run.stageIdx,stageCount:run.stages.length,
-   kind:st?.kind||'',timer:st?.timeLimit?Math.max(0,Math.ceil(st.timer)):null,
+   kind:st?.kind||'',timer:st?.timeLimit&&run.state!=='travel'?Math.max(0,Math.ceil(st.timer)):null,
    dist:target?Math.round(Math.hypot(this.pos.x-target.x,this.pos.z-target.z)):null,
    hideRemote:st?.kind==='hide-seek'&&st.role==='seeker',
    checkpoints:st?.kind==='checkpoints'?st.points.map((p:any,i:number)=>({x:p.x,z:p.z,done:i<st.cp,next:i===st.cp})):null};
