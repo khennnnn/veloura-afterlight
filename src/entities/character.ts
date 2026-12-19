@@ -402,12 +402,12 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // was sub-pixel on the face's share of the atlas, hence clay.
       m.roughnessMap = cloneTex(skinRoughTexture(), 8, 8) ?? m.roughnessMap;
       m.bumpMap = cloneTex(skinBumpTexture(), 11, 11) ?? null;
-      m.bumpScale = src.name === 'Skin' ? 0.7 : 0.3;
+      m.bumpScale = src.name === 'Skin' ? 0.34 : 0.18;
       m.envMapIntensity = 0.24;
       // Living skin needs a broad, broken specular response; the old
       // near-zero values flattened it, while clearcoat stays minimal
       // so it does not turn glossy/plastic under a studio key.
-      pm.specularIntensity = 0.38;
+      pm.specularIntensity = 0.30;
       pm.clearcoat = 0.035; pm.clearcoatRoughness = 0.72;
       pm.sheen = 0.2; pm.sheenRoughness = 0.76;
       pm.sheenColor = new THREE.Color(0x9a5a44);
@@ -426,8 +426,8 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               ${src.name === 'Mouth' ? 'diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, 0.72, 0.74), 0.55);' : ''}
               float pore = velNoise(vMapUv * 1750.0 + 3.1);
               float porePit = smoothstep(0.72, 0.94, pore);
-              diffuseColor.rgb *= 0.9 + mottle * 0.17;
-              diffuseColor.rgb *= 0.975 + pore * 0.045 - porePit * 0.055;
+              diffuseColor.rgb *= 0.94 + mottle * 0.11;
+              diffuseColor.rgb *= 0.988 + pore * 0.024 - porePit * 0.03;
               diffuseColor.rgb = mix(diffuseColor.rgb,
                 diffuseColor.rgb * vec3(1.07, 0.93, 0.89), smoothstep(0.48, 0.86, blood) * 0.3);
               // faint cool shadow mottling breaks the uniform clay tone
@@ -453,9 +453,9 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // transparent sorting artifacts; cutoff 0.28 keeps bundle gaps
       // open instead of merging locks into a helmet slab (the old
       // 0.12 cutoff + smoothstep(0.02, 0.27) remap filled every gap).
-      m.roughness = 0.54;
+      m.roughness = 0.68;
       m.bumpMap = cloneTex(strandTexture(), 2, 1.5) ?? null;
-      m.bumpScale = 0.05;
+      m.bumpScale = 0.09;
       m.alphaTest = src.map ? 0.35 : 0;
       m.alphaToCoverage = true;
       m.depthWrite = true;
@@ -464,10 +464,10 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // More env/sheen separation for crown/back, but anisotropy is
       // reduced: at 0.45 it blew whole Vy crown locks to white patches.
       m.envMapIntensity = 0.2;
-      pm.sheen = 0.38; pm.sheenRoughness = 0.46;
+      pm.sheen = 0.24; pm.sheenRoughness = 0.58;
       pm.sheenColor = new THREE.Color(0x6b4a30);
-      pm.specularIntensity = 0.26;
-      pm.anisotropy = 0.14;
+      pm.specularIntensity = 0.18;
+      pm.anisotropy = 0.08;
       // Secondary hair motion: tips lag/sway in the vertex shader
       // (locks are rigidly skinned to Head, so without this the hair
       // is glued to the skull during gait/turns).
@@ -501,7 +501,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               float rootShade = 0.78 + 0.22 * smoothstep(1.0, 0.6, vMapUv.y);
               float shaft = smoothstep(0.22, 0.55, vMapUv.y)
                 * smoothstep(0.96, 0.62, vMapUv.y);
-              diffuseColor.rgb *= (0.82 + strand * 0.2 + clump * 0.16)
+              diffuseColor.rgb *= (0.76 + strand * 0.3 + clump * 0.22)
                 * rootShade;
               diffuseColor.rgb += diffuseColor.rgb * vec3(0.38, 0.22, 0.11)
                 * shaft * strand;
@@ -568,7 +568,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               irisCol *= 0.8 + striae * 0.55;
               // sclera rebuilt too (texture is dark where the shrunk
               // iris no longer covers): warm off-white, dimmer at edges
-              vec3 sclera = vec3(0.5, 0.47, 0.43)
+              vec3 sclera = vec3(0.42, 0.395, 0.36)
                 * (0.82 + 0.18 * smoothstep(0.2, 0.09, d));
               vec3 eyeCol = mix(sclera, irisCol, iris);
               eyeCol = mix(eyeCol, vec3(0.006, 0.005, 0.004), pupil);
@@ -706,6 +706,8 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
 // brows; male sculpted locks -> smoothed so they stop reading as rope.
 // All of this is original procedural work on the CC0 asset; the shared
 // cached geometry is never mutated and clones are disposed on teardown.
+const _lifeEuler = new THREE.Euler();
+const _lifeQuat = new THREE.Quaternion();
 const sstep = (a: number, b: number, x: number) => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
@@ -1171,9 +1173,11 @@ export class Character {
   private glbMorphMeshes: THREE.Mesh[] = [];
   private glbOwnedGeos: THREE.BufferGeometry[] = [];
   private glbFingerBind = new Map<string, THREE.Quaternion>();
-  // Bind quats for bones the mocap clips do not drive (clavicles,
-  // Spine1): reset to bind each frame before offsetting, so life-layer
-  // rotations on them never accumulate into a zombie pose.
+  // Bind quats for clavicles/Spine1: their clip tracks sit far from
+  // bind on the female rig (left arm raised through idle), so the
+  // life layer blends them mostly back to bind each frame instead
+  // of either freezing them (full reset = stiff shoulders) or
+  // trusting the track (zombie arm).
   private glbBindQuat = new Map<string, THREE.Quaternion>();
   private glbRate = 1;
   // Locomotion blend space (idle/walk/run weighted by speed, phase
@@ -2075,8 +2079,8 @@ export class Character {
     const rot = (name: string, x: number, y: number, z: number) => {
       const b = this.glbBones.get(name);
       if (!b) return;
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z));
-      b.quaternion.multiply(q);
+      _lifeEuler.set(x, y, z);
+      b.quaternion.multiply(_lifeQuat.setFromEuler(_lifeEuler));
     };
     // Finger relaxation toward bind pose, per activity: open/soft hands
     // for social + locomotion, keep the grip for drive/climb/carry/phone.
@@ -2084,17 +2088,17 @@ export class Character {
     // uniform curl is layered back on for resting/locomotion hands —
     // together they read as a natural relaxed hand instead of a claw or
     // a starfish. Wave stays open; drive grips the rim without fisting.
-    const relax = anim === 'wave' || anim === 'highfive' || anim === 'dance' ? 0.86
-      : anim === 'idle' || anim === 'crouch' || anim === 'sit' || anim === 'passenger' ? 0.8
-      : anim === 'walk' ? 0.78
-      : anim === 'run' || anim === 'sprint' || anim === 'jump' || anim === 'fall' ? 0.7
+    const relax = anim === 'wave' || anim === 'highfive' || anim === 'dance' ? 0.8
+      : anim === 'idle' || anim === 'crouch' || anim === 'sit' || anim === 'passenger' ? 0.58
+      : anim === 'walk' ? 0.6
+      : anim === 'run' || anim === 'sprint' || anim === 'jump' || anim === 'fall' ? 0.52
       : anim === 'swim' ? 0.7
       : 0.06;
     const curlBase = anim === 'drive' ? 0.3
-      : anim === 'run' || anim === 'sprint' ? 0.3
+      : anim === 'run' || anim === 'sprint' ? 0.38
       : anim === 'wave' || anim === 'highfive' ? 0.05
       : anim === 'idle' || anim === 'walk' || anim === 'sit' || anim === 'passenger'
-        || anim === 'crouch' ? 0.23
+        || anim === 'crouch' ? 0.32
       : 0;
     for (const [name, bind] of this.glbFingerBind) {
       const b = this.glbBones.get(name);
@@ -2116,17 +2120,20 @@ export class Character {
         const oppose = thumb && joint === 1
           ? (name.startsWith('Left') ? 0.62 : -0.62) * Math.min(1.4, curlBase / 0.16)
           : 0;
-        b.quaternion.multiply(new THREE.Quaternion()
-          .setFromEuler(new THREE.Euler(-curl, 0, oppose)));
+        _lifeEuler.set(-curl, 0, oppose);
+        b.quaternion.multiply(_lifeQuat.setFromEuler(_lifeEuler));
       }
     }
     // Soft elbows + wrist lag: mocap arms hang/run with locked elbows and
     // rigid wrists, a big part of the stiff read. Small local offsets
     // only; locomotion keeps the authored swing.
-    // Undriven bones: back to bind, then life offsets below.
+    // Clavicles/Spine1: blend the clip pose mostly back to bind
+    // (female idle track raises the left arm; full reset froze the
+    // shoulders stiff, no reset leaves a zombie arm). Spine1 keeps
+    // more mocap so the upper torso still breathes/sways with gait.
     for (const [name, bind] of this.glbBindQuat) {
       const b = this.glbBones.get(name);
-      if (b) b.quaternion.copy(bind);
+      if (b) b.quaternion.slerp(bind, name === 'Spine1' ? 0.5 : 0.82);
     }
     if (!fading) {
       const elbow = anim === 'idle' || anim === 'crouch' || anim === 'sit'
@@ -2147,25 +2154,27 @@ export class Character {
         const gp = this.gaitPhase * Math.PI * 2;
         const sway = Math.sin(gp);
         const effort = clamp(speed / 4.6, 0.25, 1.25);
-        rot('LeftHand', sway * 0.09, 0, sway * 0.03);
-        rot('RightHand', -sway * 0.09, 0, -sway * 0.03);
+        // Wrist lag + pronation (palms turn in toward the thigh as the
+        // arm swings through; flat palms-forward hands read stiff).
+        rot('LeftHand', sway * 0.1, 0.14 + sway * 0.05, sway * 0.03);
+        rot('RightHand', -sway * 0.1, -0.14 + sway * 0.05, -sway * 0.03);
         // pelvis roll + spine counter-rotation + head stabilization
-        rot('Hips', 0, sway * 0.035 * effort, Math.cos(gp) * 0.028 * effort);
-        rot('Spine', 0.02 * effort, -sway * 0.045 * effort, -Math.cos(gp) * 0.02 * effort);
-        rot('Spine2', 0.015 + 0.075 * effort, sway * 0.035 * effort, 0);
+        // Forward lean grows with speed (walk upright, sprint pitched
+        // into the run); the mocap torso alone stayed near-vertical at
+        // every speed, which read as gliding upright at sprint.
+        const lean = clamp((speed - 1.4) * 0.022, 0, 0.15);
+        rot('Hips', lean * 0.35, sway * 0.04 * effort, Math.cos(gp) * 0.034 * effort);
+        rot('Spine', 0.02 * effort + lean * 0.4, -sway * 0.05 * effort, -Math.cos(gp) * 0.024 * effort);
+        rot('Spine2', 0.015 + 0.075 * effort + lean * 0.45, sway * 0.04 * effort, 0);
         rot('Neck', -0.02 * effort, -sway * 0.02 * effort, Math.cos(gp) * 0.012 * effort);
         // head counter-bob at twice stride freq sells weight transfer
         rot('Head', -0.01 - 0.03 * effort + Math.sin(gp * 2) * 0.012 * effort,
           -sway * 0.018 * effort, Math.cos(gp) * 0.01 * effort);
-        // NOTE: no LeftShoulder/RightShoulder offsets — the clips do
-        // not drive clavicle bones, so rot() would accumulate per frame
-        // (arms rose into a zombie pose in the gate). Same for Spine1
-        // and the leg bones in idle below.
         // arm swing amplification + elbow pump (mocap arms hang stiff);
         // slight L/R asymmetry so the swing is not metronome-mirrored
         rot('LeftArm', sway * 0.1 * effort, 0, 0.02);
         rot('RightArm', -sway * 0.088 * effort, 0, -0.02);
-        // clavicles roll/swing with the arm swing (bind-reset above):
+        // clavicles roll/swing with the arm swing over the mocap:
         // locked shoulders were a core stiff read in walk/run
         rot('LeftShoulder', sway * 0.055 * effort, sway * 0.03 * effort,
           Math.cos(gp) * 0.035 * effort);
@@ -2183,14 +2192,21 @@ export class Character {
         // Walk clip carries the toe-out; run clip is already near
         // neutral, so scale by walk weight or run goes toe-in.
         const legFix = effort * (0.25 + 0.75 * this.locoW.walk);
-        const adduct = 0.028 * legFix;
-        rot('LeftUpLeg', 0, 0.05 * legFix, -adduct);
-        rot('RightUpLeg', 0, -0.05 * legFix, adduct);
-        rot('LeftFoot', 0, 0.07 * legFix, 0);
-        rot('RightFoot', 0, -0.07 * legFix, 0);
+        const adduct = 0.034 * legFix;
+        rot('LeftUpLeg', 0, 0.06 * legFix, -adduct);
+        rot('RightUpLeg', 0, -0.06 * legFix, adduct);
+        rot('LeftFoot', 0, 0.085 * legFix, 0);
+        rot('RightFoot', 0, -0.085 * legFix, 0);
+        // Toe roll: toes bend at push-off, flatten at heel strike, in
+        // anti-phase per foot — a rigid shoe through stance is the
+        // glide read even when the ankle clip is right.
+        const toeL = Math.max(0, Math.sin(gp + 2.2)) * 0.34 * effort;
+        const toeR = Math.max(0, Math.sin(gp + Math.PI + 2.2)) * 0.34 * effort;
+        rot('LeftToeBase', -toeL, 0, 0);
+        rot('RightToeBase', -toeR, 0, 0);
         const hips = this.glbBones.get('Hips');
         if (hips) {
-          hips.position.x += sway * 0.011 * effort;
+          hips.position.x += sway * 0.02 * effort; // weight over stance foot
           // vertical double-bounce: lowest at double support, rise at
           // mid-stance — flat pelvis height is the glide/stiff read
           hips.position.y += (Math.abs(Math.sin(gp)) - 0.62) * 0.014 * effort;
@@ -2238,24 +2254,67 @@ export class Character {
       const stanceEase = stanceT * stanceT * (3 - 2 * stanceT);
       const shift = stanceHash(stanceSeg - 1)
         + (stanceHash(stanceSeg) - stanceHash(stanceSeg - 1)) * stanceEase;
-      rot('Spine2', breath * 0.015, shift * 0.022, shift * 0.018);
-      rot('Neck', breath * 0.006, 0, -shift * 0.013);
-      // head micro-motion: slow wander + tiny tremor, never frozen
-      rot('Head', 0.008 + Math.sin(t * 0.53 + 1.2) * 0.02 + Math.sin(t * 2.3) * 0.0035,
-        Math.tanh(Math.sin(t * 0.21) + Math.sin(t * 0.083) * 0.7) * 0.062
-          + Math.sin(t * 1.9 + 0.7) * 0.004,
-        Math.sin(t * 0.31) * 0.02);
-      rot('LeftShoulder', breath * 0.012, 0, 0.018 - Math.max(0, shift) * 0.02);
-      rot('RightShoulder', breath * 0.012, 0, -0.012 + Math.max(0, -shift) * 0.02);
-      rot('Spine1', breath * 0.008, shift * 0.014, shift * 0.01);
-      rot('LeftArm', -0.035 + Math.sin(t * 0.87) * 0.02, 0.03, 0.028 + breath * 0.012 - Math.max(0, shift) * 0.022);
-      rot('RightArm', -0.015 + Math.sin(t * 0.79 + 1.7) * 0.02, -0.02, -0.018 - breath * 0.012 + Math.max(0, -shift) * 0.022);
+      // Contrapposto: pelvis rolls/shifts toward the loaded leg,
+      // shoulders counter-roll, free knee softens, free foot turns
+      // out. The old amplitudes (1-2 cm, ~1 deg) were invisible, so
+      // idle read as a symmetric mannequin however long it ran.
+      const freeL = clamp(0.5 - shift * 0.5, 0, 1); // shift>0: weight on left
+      const freeR = clamp(0.5 + shift * 0.5, 0, 1);
+      rot('Spine2', breath * 0.018 + Math.abs(shift) * 0.012, shift * 0.05, -shift * 0.038);
+      rot('Spine', breath * 0.01, shift * 0.03, -shift * 0.02);
+      rot('Neck', breath * 0.006, -shift * 0.03, shift * 0.016);
+      // head micro-motion: slow wander + tiny tremor, never frozen;
+      // head tilts toward the loaded side and counter-yaws the pelvis
+      rot('Head', 0.02 + Math.sin(t * 0.53 + 1.2) * 0.024 + Math.sin(t * 2.3) * 0.0035,
+        Math.tanh(Math.sin(t * 0.21) + Math.sin(t * 0.083) * 0.7) * 0.075
+          - shift * 0.045 + Math.sin(t * 1.9 + 0.7) * 0.004,
+        Math.sin(t * 0.31) * 0.024 + shift * 0.03);
+      rot('LeftShoulder', breath * 0.014, 0, 0.03 - Math.max(0, shift) * 0.045);
+      rot('RightShoulder', breath * 0.014, 0, -0.03 + Math.max(0, -shift) * 0.045);
+      rot('Spine1', breath * 0.01, shift * 0.032, -shift * 0.024);
+      // Arm pose family rotates with the stance segment and eases
+      // across the transfer: hang / one forearm bent to the waist /
+      // both forearms low-folded / one hand back. Mirrored hanging
+      // arms for minutes at a time was the mannequin tell.
+      const poseOf = (seg: number) => {
+        const h = Math.abs(Math.sin(seg * 78.233 + 12.9) * 43758.5453) % 1;
+        return Math.floor(h * 4);
+      };
+      const armPose = (kind: number, side: number) => {
+        // [shoulderX, shoulderZ, elbow] offsets for one arm
+        if (kind === 1 && side > 0) return [0.05, 0.08, -0.52]; // hand to waist
+        if (kind === 2) return [-0.04, -0.04, -0.42]; // low folded forearms
+        if (kind === 3 && side < 0) return [0.10, 0.05, -0.18]; // hand drifted back
+        return [0, 0.015, -0.06];
+      };
+      const kindA = poseOf(stanceSeg - 1), kindB = poseOf(stanceSeg);
+      for (const [side, arm, fore] of [[1, 'LeftArm', 'LeftForeArm'],
+        [-1, 'RightArm', 'RightForeArm']] as const) {
+        const a = armPose(kindA, side), b = armPose(kindB, side);
+        const px = a[0] + (b[0] - a[0]) * stanceEase;
+        const pz = a[1] + (b[1] - a[1]) * stanceEase;
+        const pe = a[2] + (b[2] - a[2]) * stanceEase;
+        rot(arm, px + Math.sin(t * (side > 0 ? 0.87 : 0.79) + (side > 0 ? 0 : 1.7)) * 0.022,
+          side * 0.03, side * (pz + breath * 0.012));
+        rot(fore, pe, side * -0.05, 0);
+        rot(side > 0 ? 'LeftHand' : 'RightHand',
+          Math.sin(t * 0.63 + side) * 0.03, side * 0.10, 0);
+      }
+      // Free leg: thigh drifts forward a touch, knee softens, ankle
+      // relaxes, toes turn out; loaded leg stays straight under hips.
+      rot('LeftUpLeg', -0.055 * freeL, 0.05 * freeL, -0.045 - 0.012 * freeL);
+      rot('RightUpLeg', -0.055 * freeR, -0.05 * freeR, 0.045 + 0.012 * freeR);
+      rot('LeftLeg', 0.16 * freeL, 0, 0);
+      rot('RightLeg', 0.16 * freeR, 0, 0);
+      rot('LeftFoot', -0.05 * freeL, 0.10 * freeL, 0);
+      rot('RightFoot', -0.05 * freeR, -0.10 * freeR, 0);
       const hips = this.glbBones.get('Hips');
       if (hips) {
-        hips.position.x += shift * 0.013;
-        hips.position.y += breath * 0.0022 - Math.abs(shift) * 0.004;
+        hips.position.x += shift * 0.04;
+        hips.position.y += breath * 0.0022 - Math.abs(shift) * 0.018;
+        hips.position.z += Math.abs(shift) * 0.008;
       }
-      rot('Hips', 0, shift * 0.02, shift * 0.03);
+      rot('Hips', Math.abs(shift) * 0.015, shift * 0.05, shift * 0.075);
     }
     // Resting expression: a faint smile keeps the face alive, but the
     // previous smile+press+stretch+jawOpen stack pushed Vy's full lips
@@ -2281,17 +2340,19 @@ export class Character {
     // occasional glance aside. Uniform hash put the gate eyes up-and-
     // sideways in most frames -- the doll stare.
     const cb = (v: number) => v * v * v * 0.72 + v * 0.28;
-    const gazeAmpX = loco ? 0.038 : 0.046, gazeAmpY = loco ? 0.02 : 0.032;
+    const gazeAmpX = loco ? 0.03 : 0.036, gazeAmpY = loco ? 0.016 : 0.024;
     const gazeX = cb(fixHash(fixSeg - 1, 1)
       + (fixHash(fixSeg, 1) - fixHash(fixSeg - 1, 1)) * fixEase) * gazeAmpX;
     const gazeY = cb(fixHash(fixSeg - 1, 2)
       + (fixHash(fixSeg, 2) - fixHash(fixSeg - 1, 2)) * fixEase) * gazeAmpY
       + (loco ? Math.sin(this.gaitPhase * Math.PI * 4) * 0.012 : 0)
       - 0.042; // resting gaze slightly down (sign: +rot.x looks up)
-    // Measured bind offset: at gaze 0 the pupils sat up-and-sideways
-    // in the gate close-up (clip/bind eye rotation), so centre them.
-    rot('LeftEye', gazeY - 0.09, gazeX - 0.15, 0);
-    rot('RightEye', gazeY - 0.09, gazeX - 0.15, 0);
+    // Eye-bone local axes run opposite the naive sign: the previous
+    // (gazeY-0.09, gazeX-0.15) offset parked both pupils up-and-
+    // sideways in every gate close-up. Invert and centre them, with
+    // a slight resting down-gaze so the lid covers the iris top.
+    rot('LeftEye', -gazeY - 0.24, -gazeX + 0.045, 0);
+    rot('RightEye', -gazeY - 0.24, -gazeX + 0.045, 0);
     // Procedural blink (the clips do not reliably drive it): ~every 3.7 s
     // with jitter, occasional double-blink, fast close / slower open.
     const cycle = Math.floor(t / 3.7);
@@ -2309,8 +2370,8 @@ export class Character {
       if (d.mouthUpperUp !== undefined) inf[d.mouthUpperUp] = 0;
       if (d.noseSneerLeft !== undefined) inf[d.noseSneerLeft] = 0;
       if (d.noseSneerRight !== undefined) inf[d.noseSneerRight] = 0;
-      if (d.eyeSquintLeft !== undefined) inf[d.eyeSquintLeft] = 0.23 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
-      if (d.eyeSquintRight !== undefined) inf[d.eyeSquintRight] = 0.23 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
+      if (d.eyeSquintLeft !== undefined) inf[d.eyeSquintLeft] = 0.17 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
+      if (d.eyeSquintRight !== undefined) inf[d.eyeSquintRight] = 0.17 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
       if (d.eyeBlinkLeft !== undefined) inf[d.eyeBlinkLeft] = blink;
       if (d.eyeBlinkRight !== undefined) inf[d.eyeBlinkRight] = blink;
       if (d.browInnerUp !== undefined) inf[d.browInnerUp] = anim === 'wave' ? 0.1 : 0.015 + Math.max(0, Math.sin(t * 0.31)) * 0.03;
