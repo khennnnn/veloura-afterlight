@@ -61,10 +61,10 @@ let menuCamRaf=0;const menuCamT0=performance.now();
 function menuCamera(){
  if(menu.classList.contains('hidden')){menuCamRaf=0;return;}
  const t=(performance.now()-menuCamT0)/1000;
- const ang=.2+Math.sin(t*.032)*.05;
- const r=62+Math.sin(t*.021)*2.5;
- game.camera.position.set(Math.sin(ang)*r,8.5+Math.sin(t*.038)*.7,18+Math.cos(ang)*r);
- game.camera.lookAt(-18,14,-16);
+ const ang=.24+Math.sin(t*.032)*.045;
+ const r=58+Math.sin(t*.021)*2.5;
+ game.camera.position.set(Math.sin(ang)*r,15+Math.sin(t*.038)*.7,24+Math.cos(ang)*r);
+ game.camera.lookAt(-4,10,-6);
  if(game.camera.fov!==38){game.camera.fov=38;game.camera.updateProjectionMatrix();}
  menuCamRaf=requestAnimationFrame(menuCamera);}
 function startMenuCamera(){if(!menuCamRaf)menuCamRaf=requestAnimationFrame(menuCamera);}
@@ -341,8 +341,8 @@ function showIntro(){
   if(introEl.classList.contains('hidden')){introRaf=0;return;}
   if(lastTs&&!document.hidden){
    const gap=ts-lastTs;
-   if(gap<=250)shownMs+=gap;
-   else introEl.classList.remove('paused');}
+   shownMs+=Math.min(gap,250); // hitch counts partially, never stalls forever
+   if(gap>250)introEl.classList.remove('paused');}
   lastTs=ts;
   if(shownMs>=3400){hideIntro();return;}
   introRaf=requestAnimationFrame(tick);};
@@ -572,14 +572,15 @@ function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');hu
  // Solo: take the mouse in the same click gesture. Online flows pass
  // lock=false — the lobby needs a visible cursor for room management.
  if(lock)relock();}
-$('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;identity();game.startSolo();enterGame(true);});
+$('#solo').addEventListener('click',async()=>{if(mobileGateBlocks())return;identity();await game.whenWorldReady();game.startSolo();enterGame(true);});
 const netBusy=()=>game.mode==='online'&&(game.net.status==='connecting'||game.net.status==='connected'||game.net.status==='reconnecting');
-$('#create').addEventListener('click',()=>{if(mobileGateBlocks())return;if(netBusy())return;const id=identity();game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);enterGame();showLobby();});
-$('#join').addEventListener('click',()=>{if(mobileGateBlocks())return;if(netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+$('#create').addEventListener('click',async()=>{if(mobileGateBlocks())return;if(netBusy())return;const id=identity();await game.whenWorldReady();game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);enterGame();showLobby();});
+$('#join').addEventListener('click',async()=>{if(mobileGateBlocks())return;if(netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
  input('#joinCode').value=code;const id=identity();
  // Only leave the menu once the join attempt is actually under way; a
  // synchronously rejected code stays on the menu with the error toast.
+ await game.whenWorldReady();
  if(!game.net.join(code,id.name,id.avatar,game.appearance))return;
  game.startOnline();enterGame();showLobby();});
 $('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
