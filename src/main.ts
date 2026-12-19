@@ -175,7 +175,7 @@ debugPanel.querySelectorAll('[data-net]').forEach(b=>b.addEventListener('click',
 debugPanel.querySelector('#debugBench')!.addEventListener('click',()=>{closeModal(debugPanel);game.benchmark();});
 const dialogue=modal('dialogue','Hội thoại',`<p id="dialogueText" style="font-size:18px;line-height:1.6"></p><button data-close2>Tiếp tục</button>`);
 dialogue.querySelector('[data-close2]')!.addEventListener('click',()=>closeModal(dialogue));
-const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">Tiếp tục chơi</button><button id="pauseSettings" class="secondary">Cài đặt</button><button id="pauseCustomize" class="secondary">Tùy chỉnh nhân vật</button><button id="saveNow" class="secondary">Lưu tiến trình ngay</button><button id="exportBackupPause" class="secondary">Xuất bản sao lưu</button><button id="quit" class="ghost">Về menu chính (giữ phòng, mai vào lại cùng mã)</button><button id="forgetRoomPause" class="ghost danger">Rời hẳn / xóa ghế của tôi khỏi phòng</button></div>`);
+const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">Tiếp tục chơi</button><button id="pauseAbandon" class="secondary hidden">Bỏ sự kiện / nhiệm vụ hiện tại (G)</button><button id="pauseSettings" class="secondary">Cài đặt</button><button id="pauseCustomize" class="secondary">Tùy chỉnh nhân vật</button><button id="saveNow" class="secondary">Lưu tiến trình ngay</button><button id="exportBackupPause" class="secondary">Xuất bản sao lưu</button><button id="quit" class="ghost">Về menu chính (giữ phòng, mai vào lại cùng mã)</button><button id="forgetRoomPause" class="ghost danger">Rời hẳn / xóa ghế của tôi khỏi phòng</button></div>`);
 
 const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;const input=(s:string)=>$(s) as HTMLInputElement;const select=(s:string)=>$(s) as HTMLSelectElement;
 // ---- KVC STUDIO intro / outro / credits ----
@@ -214,8 +214,8 @@ type CinematicScore={pad:number[];piano:[number,number,number][];
  whooshAt:number;shimmerAt:number;dur:number};
 const INTRO_SCORE:CinematicScore={
  pad:[110,164.81,246.94,329.63],
- piano:[[440,.95,.5],[554.37,1.32,.42],[659.25,1.72,.55],[987.77,2.3,.3]],
- whooshAt:.72,shimmerAt:.95,dur:4.2};
+ piano:[[440,1.9,.5],[554.37,2.45,.42],[659.25,3.05,.55],[987.77,3.9,.3]],
+ whooshAt:1.55,shimmerAt:1.9,dur:6.4};
 const OUTRO_SCORE:CinematicScore={
  pad:[146.83,220,293.66,369.99],
  piano:[[587.33,.15,.5],[493.88,.85,.44],[440,1.55,.5],[329.63,2.35,.4],[220,3.1,.34]],
@@ -318,7 +318,9 @@ function outroSound(){cinematicSound(OUTRO_SCORE,'outro');}
 let introDoneResolve:(()=>void)|null=null;
 function introKeySkip(e:KeyboardEvent){e.stopPropagation();hideIntro();}
 function hideIntro(){
- game.setBootBudget(8);
+ // NOTE: no setBootBudget downgrade here — it used to cancel the
+ // entry click's boostBoot and trickle the world build behind the
+ // entryWait screen (skip intro = slower entry, the reported hang).
  if(introRaf)cancelAnimationFrame(introRaf);introRaf=0;
  if(introTimer){clearTimeout(introTimer);introTimer=0;}
  introEl.classList.add('hidden');introEl.classList.remove('play','paused');
@@ -354,7 +356,7 @@ function showIntro(){
  introSound();
  addEventListener('keydown',introKeySkip,true);
  document.addEventListener('visibilitychange',introVisibility);
- // Duration is WALL-CLOCK 3.4s (minus hidden-tab time), matching the CSS
+ // Duration is WALL-CLOCK 5.8s (minus hidden-tab time), matching the CSS
  // animation. The old accumulated-frame clock capped each frame gap at
  // 250ms, so on a slow machine (multi-second frames) the CSS sequence
  // finished while the clock had barely advanced and an empty overlay
@@ -364,15 +366,15 @@ function showIntro(){
    -(introHiddenSince?performance.now()-introHiddenSince:0);
  const tick=()=>{
   if(introEl.classList.contains('hidden')){introRaf=0;return;}
-  if(!document.hidden&&elapsed()>=3400){hideIntro();return;}
+  if(!document.hidden&&elapsed()>=5800){hideIntro();return;}
   introRaf=requestAnimationFrame(tick);};
  introRaf=requestAnimationFrame(tick);
  const fallback=()=>{
   introTimer=0;
   if(introEl.classList.contains('hidden'))return;
-  if(document.hidden||elapsed()<3400){introTimer=setTimeout(fallback,250) as any;return;}
+  if(document.hidden||elapsed()<5800){introTimer=setTimeout(fallback,250) as any;return;}
   hideIntro();};
- introTimer=setTimeout(fallback,3550) as any;}
+ introTimer=setTimeout(fallback,5950) as any;}
 introEl.addEventListener('click',hideIntro);
 // Full-screen cinematic outro / credits: one overlay, compositor-only
 // motion (opacity/transform on bars, glow, type and the canvas itself —
@@ -589,9 +591,14 @@ let entryBusy=false; // one entry (and one intro) at a time, double-click safe
 // Immediate entry feedback: shown in the same click frame, under the
 // intro (z 89 < 90) so it is what remains if the world is still
 // building after the intro ends — never a silent dead menu.
-const entryWait=el(`<div id="entryWait" class="hidden" role="status" aria-live="polite"><div class="entry-wait-brand">VELOURA<span>AFTERLIGHT</span></div><div class="entry-wait-bar"><i></i></div><p id="entryWaitText">Đang dựng Vịnh Dương…</p></div>`);
+const entryWait=el(`<div id="entryWait" class="hidden" role="status" aria-live="polite"><div class="entry-wait-brand">VELOURA<span>AFTERLIGHT</span></div><div class="entry-wait-bar"><i id="entryWaitBar"></i></div><p id="entryWaitText">Đang dựng Vịnh Dương…</p><div id="entryWaitActions" class="hidden"><button id="entryRetry">Thử lại</button><button id="entryBack" class="ghost">Về menu</button></div></div>`);
 app.appendChild(entryWait);
-const ENTRY_TIMEOUT_MS=180000;
+const ENTRY_TIMEOUT_MS=240000;
+const ENTRY_STALL_MS=25000;
+let entryWaitDismissed=false;
+$('#entryRetry').addEventListener('click',()=>location.reload());
+$('#entryBack').addEventListener('click',()=>{
+ entryWaitDismissed=true;entryWait.classList.add('hidden');});
 function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  for(const id of ['#solo','#create','#join','#recent']){
   const b=$(id) as HTMLButtonElement;
@@ -604,26 +611,62 @@ function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  *  clicking looked like nothing happened for the whole boot. Bounded
  *  by a timeout with a visible error and buttons restored. */
 async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void){
- if(entryBusy)return;entryBusy=true;
+ if(entryBusy)return;entryBusy=true;entryWaitDismissed=false;
  setEntryButtons(btn,label);
- ($('#entryWaitText') as HTMLElement).textContent=label+'…';
+ const waitText=$('#entryWaitText') as HTMLElement;
+ const waitBar=$('#entryWaitBar') as HTMLElement;
+ const waitActions=$('#entryWaitActions') as HTMLElement;
+ waitActions.classList.add('hidden');
+ waitText.textContent=label+'…';
  entryWait.classList.remove('hidden');
  game.boostBoot();
+ // Real progress (bar % + stage name) + stall watchdog: entry must
+ // never sit on an unexplained spinner forever. If boot progress
+ // stops advancing (or boot throws), say so and offer retry/menu
+ // while still letting a slow-but-alive build finish underneath.
+ let lastProgress=-1,lastProgressAt=performance.now();
+ const progressTick=setInterval(()=>{
+  if(game.worldReady)return;
+  const pct=Math.round(Math.max(0,Math.min(1,game.bootProgress))*100);
+  waitBar.style.width=pct+'%';
+  if(game.bootError){
+   waitText.textContent='Dựng thế giới gặp lỗi: '+game.bootError;
+   waitActions.classList.remove('hidden');return;}
+  if(game.bootProgress>lastProgress+.001){
+   lastProgress=game.bootProgress;lastProgressAt=performance.now();
+   waitActions.classList.add('hidden');}
+  const stalled=performance.now()-lastProgressAt>ENTRY_STALL_MS;
+  waitText.textContent=stalled
+   ?'Dựng thế giới đang chậm bất thường ('+pct+'% — '+game.bootStageLabel+'). Bạn có thể đợi tiếp hoặc thử lại.'
+   :game.bootStageLabel+'… '+pct+'%';
+  waitActions.classList.toggle('hidden',!stalled);
+ },150) as any;
  try{
   const introP=playEntryIntro();
   if(start()===false)throw new Error('join-rejected');
-  let timer=0;const slowNote=setInterval(()=>{if(!game.worldReady)
-    ($('#entryWaitText') as HTMLElement).textContent='Máy đang dựng thế giới chậm, vẫn đang vào…';},45000) as any;
+  let timer=0;
   const timeout=new Promise<never>((_,rej)=>{timer=setTimeout(()=>rej(new Error('entry-timeout')),ENTRY_TIMEOUT_MS) as any;});
   try{await Promise.race([Promise.all([introP,game.whenWorldReady()]),timeout]);}
-  finally{clearTimeout(timer);clearInterval(slowNote);}
+  finally{clearTimeout(timer);}
+  if(entryWaitDismissed)return; // user went back to menu meanwhile
+  waitBar.style.width='100%';
   finish();
  }catch(e:any){
   hideIntro();
-  if(e?.message==='entry-timeout')toast('Dựng thế giới quá lâu trên máy này. Đợi thêm ít giây rồi bấm lại nhé.');
+  if(e?.message==='entry-timeout'){
+   waitText.textContent='Dựng thế giới quá lâu trên máy này. Thử lại hoặc về menu nhé.';
+   waitActions.classList.remove('hidden');
+   entryWait.classList.remove('hidden');
+   toast('Dựng thế giới quá lâu. Bấm Thử lại để tải lại trang.');}
+  else if(String(e?.message||'').startsWith('boot-failed')){
+   waitText.textContent='Dựng thế giới gặp lỗi: '+game.bootError;
+   waitActions.classList.remove('hidden');
+   entryWait.classList.remove('hidden');}
   else if(e?.message!=='join-rejected')toast('Không vào được game: '+(e?.message||'lỗi không rõ')+'. Thử lại nhé.');
  }finally{
-  entryWait.classList.add('hidden');
+  clearInterval(progressTick);
+  if(!game.bootError&&entryWaitDismissed===false)entryWait.classList.add('hidden');
+  if(game.worldReady)entryWait.classList.add('hidden');
   setEntryButtons(null);
   entryBusy=false;}}
 $('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;
@@ -862,6 +905,15 @@ async function refreshMicDevices(){const list=await game.voice.listDevices();if(
  sel.innerHTML='<option value="">Mặc định của hệ thống</option>'+list.map(d=>`<option value="${esc(d.deviceId)}">${esc(d.label)}</option>`).join('');
  sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';}
 $('#resume').addEventListener('click',()=>closeModal(pause));
+// Esc -> pause -> abandon: an auto-started world event must always be
+// escapable even if its point is unreachable. Button only shows while
+// a run is active; label refreshes on every pause open.
+function refreshPauseAbandon(){const b=$('#pauseAbandon');
+ const rv=game.runView();
+ b.classList.toggle('hidden',!rv);
+ if(rv)b.textContent='Bỏ: '+rv.title+' (G)';}
+$('#pauseAbandon').addEventListener('click',()=>{game.abandonRun();closeModal(pause);});
+$('#pauseBtn').addEventListener('click',refreshPauseAbandon);
 $('#pauseSettings').addEventListener('click',()=>{pause.classList.remove('open');openModal(settings,true);});
 $('#pauseCustomize').addEventListener('click',()=>{pause.classList.remove('open');buildCustomize();openModal(customize,true);});
 $('#saveNow').addEventListener('click',()=>{game.persist();game.flushPersist();toast('Đã lưu tiến trình trên trình duyệt này.');});
@@ -1171,7 +1223,7 @@ addEventListener('keydown',e=>{
    if($('#phoneSheet').classList.contains('open'))$('#phoneSheet').classList.remove('open');else togglePhone(false);}
  else if(e.code==='Escape'&&game.playing){
    const open=document.querySelector('.modal.open') as HTMLElement|null;
-   if(!open)openModal(pause);
+   if(!open){refreshPauseAbandon();openModal(pause);}
    else if(open.id!=='choiceModal'&&open.id!=='homeInvite')closeModal(open);}
  if(e.code==='F3'){e.preventDefault();toggleDebug();}
  if(e.code==='KeyH')hud.classList.toggle('hidden');

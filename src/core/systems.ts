@@ -202,7 +202,35 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
     ?{x:v.position.x,y:finiteNum(v.position.y)?v.position.y:0,z:v.position.z}
     :{...d.position};
   v.campaign=isPlainObj(v.campaign)?v.campaign:deepClone(d.campaign);
+  // NaN/null-proof numeric state: an old save written while a run was
+  // in a broken state (JSON turns NaN into null) must not resurrect
+  // NaN scores/progress/settings on load.
+  const clamp01=(x:any,fb:number)=>finiteNum(x)?Math.min(1,Math.max(0,x)):fb;
+  v.settings.music=clamp01(v.settings.music,d.settings.music);
+  v.settings.sfx=clamp01(v.settings.sfx,d.settings.sfx);
+  if(v.settings.voice!==undefined)v.settings.voice=clamp01(v.settings.voice,.8);
+  if(v.settings.ambientVolume!==undefined)v.settings.ambientVolume=clamp01(v.settings.ambientVolume,.7);
+  if(v.settings.masterVolume!==undefined)v.settings.masterVolume=clamp01(v.settings.masterVolume,1);
+  v.settings.sensitivity=finiteNum(v.settings.sensitivity)
+    ?Math.min(1.8,Math.max(.4,v.settings.sensitivity)):1;
+  v.settings.cameraShake=typeof v.settings.cameraShake==='boolean'?v.settings.cameraShake:true;
+  v.campaign.chapter=finiteNum(v.campaign.chapter)
+    ?Math.min(6,Math.max(1,Math.floor(v.campaign.chapter))):1;
+  v.campaign.mission=finiteNum(v.campaign.mission)
+    ?Math.min(5,Math.max(0,Math.floor(v.campaign.mission))):0;
+  if(!isPlainObj(v.campaign.choices))v.campaign.choices={};
   v.jobs=isPlainObj(v.jobs)?v.jobs:{};
+  for(const k of Object.keys(v.jobs)){const j=v.jobs[k];
+   if(!isPlainObj(j)){delete v.jobs[k];continue;}
+   j.level=finiteNum(j.level)?Math.max(1,Math.floor(j.level)):1;
+   j.xp=finiteNum(j.xp)?Math.max(0,Math.floor(j.xp)):0;
+   j.done=finiteNum(j.done)?Math.max(0,Math.floor(j.done)):0;}
+  if(isPlainObj(v.records)){
+   for(const k of Object.keys(v.records)){const r=v.records[k];
+    if(!isPlainObj(r)){delete v.records[k];continue;}
+    for(const f of['best','completions','count','lastAt'])
+     if(r[f]!==undefined)r[f]=finiteNum(r[f])?Math.max(0,r[f]):0;}}
+  else if(v.records!==undefined)v.records={};
   v.home=sanitizeHome(raw.home);
   return v as SaveData; }
 export class SaveSystem {

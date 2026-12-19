@@ -112,11 +112,11 @@ const clothTex = (() => { // original procedural weave: grain + seams, multiplie
   const cv = document.createElement('canvas'); cv.width = cv.height = 256;
   const c = cv.getContext('2d')!; c.fillStyle = '#e8e6e0'; c.fillRect(0, 0, 256, 256);
   let seed = 1234567; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  for (let y = 0; y < 256; y += 3) { c.fillStyle = `rgba(90,84,76,${0.05 + rnd() * 0.07})`; c.fillRect(0, y, 256, 1); }
-  for (let x = 0; x < 256; x += 3) { c.fillStyle = `rgba(255,255,252,${0.04 + rnd() * 0.06})`; c.fillRect(x, 0, 1, 256); }
-  for (let i = 0; i < 2600; i++) { c.fillStyle = `rgba(${70 + rnd() * 60 | 0},${64 + rnd() * 52 | 0},56,${0.05 + rnd() * 0.1})`;
+  for (let y = 0; y < 256; y += 3) { c.fillStyle = `rgba(90,84,76,${0.025 + rnd() * 0.035})`; c.fillRect(0, y, 256, 1); }
+  for (let x = 0; x < 256; x += 3) { c.fillStyle = `rgba(255,255,252,${0.02 + rnd() * 0.03})`; c.fillRect(x, 0, 1, 256); }
+  for (let i = 0; i < 1800; i++) { c.fillStyle = `rgba(${70 + rnd() * 60 | 0},${64 + rnd() * 52 | 0},56,${0.02 + rnd() * 0.04})`;
     c.fillRect(rnd() * 256, rnd() * 256, 2, 1); }
-  for (let i = 0; i < 26; i++) { c.fillStyle = `rgba(96,88,76,${0.04 + rnd() * 0.06})`;
+  for (let i = 0; i < 14; i++) { c.fillStyle = `rgba(96,88,76,${0.015 + rnd() * 0.025})`;
     c.beginPath(); c.ellipse(rnd() * 256, rnd() * 256, 14 + rnd() * 42, 8 + rnd() * 22, rnd() * 3, 0, 7); c.fill(); }
   const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
@@ -142,35 +142,35 @@ function faceMaterial(skin: string, female: boolean): THREE.MeshStandardMaterial
   c.fillStyle = grad; c.fillRect(0, 0, 512, 256);
   const dark = 'rgba(38,24,18,0.92)', soft = 'rgba(70,42,28,0.55)';
   for (const s of [-1, 1]) {
-    const ex = cx + s * 26;
+    const ex = cx + s * 28;
     // brow: straight, slightly angled — adult, not arched-cartoon
     c.strokeStyle = dark; c.lineWidth = female ? 4.5 : 6; c.lineCap = 'round';
-    c.beginPath(); c.moveTo(ex - s * 15, 106); c.quadraticCurveTo(ex, 100, ex + s * 15, 104); c.stroke();
+    c.beginPath(); c.moveTo(ex - s * 15, 98); c.quadraticCurveTo(ex, 92, ex + s * 15, 96); c.stroke();
     // eye: small almond, iris partly under the upper lid (a full round
     // iris + white ring is the painted-doll stare), lid shadow on top
     c.fillStyle = 'rgba(238,230,220,0.95)';
-    c.beginPath(); c.ellipse(ex, 121, 11, 4.6, 0, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#2a1a12'; c.beginPath(); c.arc(ex, 122, 3.9, 0, Math.PI * 2); c.fill();
-    c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 120.4, 1.1, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(ex, 113, 11, 4.6, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#2a1a12'; c.beginPath(); c.arc(ex, 114, 3.9, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 112.4, 1.1, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(90,58,40,0.35)';
-    c.beginPath(); c.ellipse(ex, 117.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(ex, 109.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
     c.strokeStyle = dark; c.lineWidth = 2.6;
-    c.beginPath(); c.ellipse(ex, 121, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
-    if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 119); c.lineTo(ex + s * 15, 116); c.stroke(); }
+    c.beginPath(); c.ellipse(ex, 113, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
+    if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 111); c.lineTo(ex + s * 15, 108); c.stroke(); }
     // cheek shading / faint blush
     c.fillStyle = female ? 'rgba(190,110,90,0.16)' : 'rgba(120,70,45,0.10)';
-    c.beginPath(); c.ellipse(cx + s * 34, 143, 15, 9, 0, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(cx + s * 36, 135, 15, 9, 0, 0, Math.PI * 2); c.fill();
   }
   // nose: soft bridge shadow + nostrils, no outline cartoon
   c.strokeStyle = soft; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(cx - 4, 128); c.quadraticCurveTo(cx - 6, 142, cx - 5, 148); c.stroke();
+  c.beginPath(); c.moveTo(cx - 4, 120); c.quadraticCurveTo(cx - 6, 134, cx - 5, 140); c.stroke();
   c.fillStyle = soft;
-  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * 6, 151, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
+  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * 6, 143, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
   // mouth: muted lips, closed, slight width
   c.fillStyle = female ? 'rgba(158,84,78,0.9)' : 'rgba(140,88,76,0.85)';
-  c.beginPath(); c.ellipse(cx, 167, female ? 15 : 14, female ? 4.6 : 3.8, 0, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.ellipse(cx, 159, female ? 15 : 14, female ? 4.6 : 3.8, 0, 0, Math.PI * 2); c.fill();
   c.strokeStyle = 'rgba(90,45,40,0.7)'; c.lineWidth = 1.8;
-  c.beginPath(); c.moveTo(cx - 14, 167); c.quadraticCurveTo(cx, 169, cx + 14, 167); c.stroke();
+  c.beginPath(); c.moveTo(cx - 14, 159); c.quadraticCurveTo(cx, 161, cx + 14, 159); c.stroke();
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72, metalness: 0 });
@@ -190,26 +190,30 @@ function nameTag(name: string): THREE.Sprite {
 }
 
 // ---------------------------------------------------------------- NPC model
-type HairStyle = 'short' | 'sidepart' | 'bun' | 'ponytail' | 'long' | 'buzz';
-type Look = { female?: boolean; hair: HairStyle; hairColor: string; pants: string; hat?: 'conical' | 'cap'; hatColor?: string;
+type HairStyle = 'short' | 'sidepart' | 'bun' | 'ponytail' | 'long' | 'buzz' | 'bob' | 'fringe';
+type Look = { female?: boolean; hair: HairStyle; hairColor: string; pants: string; hat?: 'conical' | 'cap' | 'bucket'; hatColor?: string;
   dress?: boolean; shorts?: boolean; apron?: boolean; vest?: boolean; backpack?: string; longSleeve?: boolean;
   tote?: string; scarf?: string; glasses?: boolean; stripe?: string;
+  // Silhouette variants so a crowd is not one body in recolours: sleeve
+  // length (0 short, 1 long, 2 three-quarter), trouser length, skirt
+  // length, untucked shirt hem, shoulder breadth.
+  sleeve?: 0 | 1 | 2; capri?: boolean; longSkirt?: boolean; untucked?: boolean; broad?: number;
   height: number; build: number; shoes?: string };
 const LOOKS: Record<string, Look> = {
-  'co-ba':    { female: true, hair: 'bun', hairColor: '#3a2a22', pants: '#5b4a3f', apron: true, height: 0.97, build: 1.06 },
-  'anh-hung': { hair: 'short', hairColor: '#1f1a17', pants: '#33404d', hat: 'cap', hatColor: '#7a3b2e', height: 1.02, build: 1.05 },
-  'chi-lan':  { female: true, hair: 'ponytail', hairColor: '#241a14', pants: '#3c4653', height: 0.97, build: 0.97 },
+  'co-ba':    { female: true, hair: 'bun', hairColor: '#3a2a22', pants: '#5b4a3f', apron: true, sleeve: 2, height: 0.96, build: 1.08, broad: 0.98 },
+  'anh-hung': { hair: 'fringe', hairColor: '#1f1a17', pants: '#33404d', hat: 'cap', hatColor: '#7a3b2e', sleeve: 2, height: 1.03, build: 1.07, broad: 1.08 },
+  'chi-lan':  { female: true, hair: 'bob', hairColor: '#241a14', pants: '#3c4653', capri: true, untucked: true, height: 0.97, build: 0.96 },
   'chu-tam':  { hair: 'short', hairColor: '#4a423c', pants: '#4d5548', hat: 'conical', height: 0.99, build: 1.0 },
-  'mai':      { female: true, hair: 'long', hairColor: '#2c1e16', pants: '#a44a7a', dress: true, height: 0.98, build: 0.94 },
+  'mai':      { female: true, hair: 'long', hairColor: '#2c1e16', pants: '#a44a7a', dress: true, longSkirt: true, tote: '#c9b896', height: 0.99, build: 0.93 },
   'khoa':     { hair: 'sidepart', hairColor: '#191512', pants: '#2f3a45', hat: 'cap', hatColor: '#2e4a63', backpack: '#b3543f', height: 1.0, build: 0.98 },
-  'ba-sau':   { female: true, hair: 'bun', hairColor: '#8a8378', pants: '#54483a', hat: 'conical', height: 0.94, build: 0.96 },
-  'thao':     { female: true, hair: 'ponytail', hairColor: '#201612', pants: '#2c3138', vest: true, height: 0.99, build: 0.97 },
-  'duc':      { hair: 'short', hairColor: '#241a12', pants: '#4a5138', backpack: '#55663c', height: 1.01, build: 1.0 },
-  'linh':     { female: true, hair: 'long', hairColor: '#332016', pants: '#3a4a63', backpack: '#7a4a6b', height: 0.97, build: 0.94 },
-  'ong-phat': { hair: 'buzz', hairColor: '#9a938a', pants: '#4a4038', longSleeve: true, height: 0.96, build: 0.94 },
+  'ba-sau':   { female: true, hair: 'bun', hairColor: '#8a8378', pants: '#54483a', hat: 'conical', sleeve: 1, longSleeve: true, height: 0.93, build: 0.97 },
+  'thao':     { female: true, hair: 'ponytail', hairColor: '#201612', pants: '#2c3138', vest: true, sleeve: 1, longSleeve: true, height: 1.0, build: 0.97 },
+  'duc':      { hair: 'short', hairColor: '#241a12', pants: '#4a5138', backpack: '#55663c', hat: 'bucket', hatColor: '#5d5546', capri: true, height: 1.02, build: 1.0, broad: 1.04 },
+  'linh':     { female: true, hair: 'long', hairColor: '#4a2c1c', pants: '#3a4a63', backpack: '#7a4a6b', untucked: true, glasses: true, height: 0.98, build: 0.92 },
+  'ong-phat': { hair: 'buzz', hairColor: '#9a938a', pants: '#4a4038', longSleeve: true, sleeve: 1, scarf: '#7a5a6e', height: 0.95, build: 0.92 },
   'vy':       { female: true, hair: 'ponytail', hairColor: '#1e150f', pants: '#26303a', shorts: true, shoes: '#d5d5d0', height: 1.0, build: 0.96 },
 };
-const SKINS = ['#c98d64', '#b87a52', '#d9a077', '#a9714b', '#e0aa80'];
+const SKINS = ['#c98d64', '#b87a52', '#d9a077', '#a9714b', '#e0aa80', '#96603e', '#e8b98f'];
 const HIP_Y = 0.92;
 // Deterministic seed helpers (important NPCs must behave identically for a
 // given world seed on both co-op machines; no Math.random in this module).
@@ -240,22 +244,29 @@ class LightNPC {
   private t: number; private phase: number;
   private walkAmt = 0; private sitAmt = 0; private exAmt = 0; private sleepAmt = 0; private workAmt = 0;
   private idleStance = 0; private idleArm = [0, 0]; private idleBend = [0, 0]; private idleShift = 0;
+  private poseKind = 0; private gestureSeed = 0;
+  seatY = 0.5; // world seat-top height when sitting (set by NPCSystem)
 
   constructor(def: NPCDef, idx: number, opts: { detail?: 'full' | 'ambient'; seed?: number } = {}) {
     this.detail = opts.detail ?? 'full';
     const seedRng = rngFrom(hashSeed(opts.seed ?? 20261217, def.id, idx));
     this.t = seedRng() * 20; this.phase = seedRng() * 6;
-    this.idleStance = 0.03 + seedRng() * 0.11;
-    this.idleArm = [(seedRng() - 0.5) * 0.52, (seedRng() - 0.5) * 0.52];
-    this.idleBend = [0.08 + seedRng() * 0.72, 0.08 + seedRng() * 0.72];
-    this.idleShift = (seedRng() - 0.5) * 0.11;
+    this.idleStance = 0.01 + seedRng() * 0.07;
+    this.idleArm = [(seedRng() - 0.5) * 0.40, (seedRng() - 0.5) * 0.40];
+    this.idleBend = [0.10 + seedRng() * 0.55, 0.10 + seedRng() * 0.55];
+    this.idleShift = (seedRng() - 0.5) * 0.09;
+    // Standing pose family per agent (neutral / hand-on-hip / folded arms /
+    // one arm raised holding something / hands clasped) so a waiting crowd
+    // is not a row of identical mannequins with arms pinned to their sides.
+    this.poseKind = (seedRng() * 5) | 0;
+    this.gestureSeed = seedRng() * 40;
     // Ambient townsfolk get a seeded look (no hand-authored LOOKS entry) and
-    // skip the near face LOD + name tag: mid silhouette is their closest LOD,
-    // which keeps 24 extra pedestrians cheap to build and draw.
+    // skip the near face LOD + name tag: mid silhouette (with face texture)
+    // is their closest LOD, which keeps 84 extra pedestrians cheap.
     const ambientLook = (): Look => {
       const r = seedRng, pick = <T,>(arr: T[]) => arr[(r() * arr.length) | 0];
       const female = r() < 0.48;
-      const hairs: HairStyle[] = female ? ['bun', 'ponytail', 'long'] : ['short', 'sidepart', 'buzz'];
+      const hairs: HairStyle[] = female ? ['bun', 'ponytail', 'long', 'bob', 'bob'] : ['short', 'sidepart', 'buzz', 'fringe', 'fringe'];
       const job = def.job;
       const port = /cảng|kiểm hàng|bốc xếp|container/.test(job);
       const vendor = /bán|tiểu thương|chủ sạp|chủ quán|thợ may/.test(job);
@@ -268,8 +279,8 @@ class LightNPC {
           : r() < 0.07 ? pick(['#6e4a3a', '#7a5a6e', '#5d4a38'])
           : pick(['#241a14', '#332016', '#4a423c', '#191512', '#2c1e16']),
         pants: pick(['#3c4653', '#4a4038', '#33404d', '#54483a', '#2f3a45', '#5d5546', '#3a4a44']),
-        hat: farmer || (beach && r() < 0.5) ? 'conical' : r() < 0.22 ? 'cap' : undefined,
-        hatColor: pick(['#7a3b2e', '#2e4a63', '#3f5a4a', '#5d5546']),
+        hat: farmer || (beach && r() < 0.5) ? 'conical' : r() < 0.16 ? 'cap' : r() < 0.1 ? 'bucket' : undefined,
+        hatColor: pick(['#7a3b2e', '#2e4a63', '#3f5a4a', '#5d5546', '#8a6a52', '#44546b']),
         backpack: r() < 0.3 ? pick(['#9a5a48', '#55663c', '#6e5468', '#4a6274']) : undefined,
         apron: vendor && r() < 0.55, vest: port,
         dress: female && !vendor && !port && r() < 0.24,
@@ -278,8 +289,11 @@ class LightNPC {
         scarf: r() < 0.12 ? pick(['#a85a4c', '#5d7d84', '#c9b18a', '#7a5a6e']) : undefined,
         glasses: r() < 0.16,
         stripe: r() < 0.3 ? pick(['#e6dcc8', '#3a4046', '#a85a4c', '#5d7d84']) : undefined,
-        longSleeve: r() < 0.38, height: 0.9 + r() * 0.15, build: 0.88 + r() * 0.24,
-        shoes: r() < 0.3 ? pick(['#d5d5d0', '#8a8578', '#5d4a38']) : undefined,
+        longSleeve: r() < 0.3, sleeve: (r() < 0.42 ? 0 : r() < 0.55 ? 2 : 1) as 0 | 1 | 2,
+        capri: r() < 0.18, longSkirt: r() < 0.4, untucked: r() < 0.34,
+        broad: 0.92 + r() * 0.18,
+        height: 0.9 + r() * 0.16, build: 0.87 + r() * 0.26,
+        shoes: r() < 0.42 ? pick(['#d5d5d0', '#8a8578', '#5d4a38', '#7a3b2e', '#3a4a63']) : undefined,
       };
     };
     const look = LOOKS[def.id] ?? ambientLook();
@@ -293,7 +307,7 @@ class LightNPC {
     this.group.add(this.hips);
     this.headPivot.position.set(0, 0.585, 0); this.hips.add(this.headPivot);
     for (const s of [-1, 1]) {
-      const sh = new THREE.Group(); sh.position.set(s * 0.215, 0.505, 0); this.hips.add(sh);
+      const sh = new THREE.Group(); sh.position.set(s * 0.208 * (look.broad ?? 1), 0.505, 0); this.hips.add(sh);
       const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
       const lh = new THREE.Group(); lh.position.set(s * 0.095, -0.02, 0); this.hips.add(lh);
       const kn = new THREE.Group(); kn.position.y = -0.42; lh.add(kn);
@@ -302,128 +316,186 @@ class LightNPC {
     this.tag = this.detail === 'ambient' ? new THREE.Sprite() : nameTag(def.name);
     this.tag.visible = false; this.group.add(this.tag);
 
+    const broad = look.broad ?? 1;
     const torsoParts = (level: number): Part[] => {
       const seg = [15, 11, 8][level], rad = [8, 6, 6][level];
+      // Hem below the pelvis top (untucked lower still): the old hem ended
+      // at the belt and left a dark pelvis sphere reading as underwear.
+      const hemY = look.dress ? 0.02 : look.untucked || look.shorts ? -0.105 : -0.018;
+      const hemR = look.untucked || look.shorts ? 0.170 : 0.154;
       const prof: [number, number][] = f
-        ? [[0.152, -0.02], [0.156, 0.08], [0.130, 0.20], [0.158, 0.34], [0.162, 0.44], [0.138, 0.53], [0.068, 0.585]]
-        : [[0.144, -0.02], [0.150, 0.08], [0.148, 0.20], [0.172, 0.34], [0.178, 0.44], [0.154, 0.53], [0.070, 0.585]];
+        ? [[hemR, hemY], [0.156, 0.06], [0.128, 0.20], [0.156, 0.34], [0.160, 0.44], [0.134, 0.53], [0.066, 0.585]]
+        : [[hemR - 0.004, hemY], [0.150, 0.06], [0.144, 0.20], [0.170, 0.34], [0.176, 0.44], [0.150, 0.53], [0.068, 0.585]];
       const parts: Part[] = [
-        P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, f ? 1.02 : 1.08, 1, 0.72)),
-        P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, 0.02, 0, 0, 0, 0, f ? 0.174 : 0.170, 0.115, 0.12)),
-        P(cyl(0.048, 0.055, 0.11, rad), skin, M(0, 0.60, 0)), // neck
+        P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, (f ? 1.02 : 1.08) * broad, 1, 0.72)),
+        P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, look.shorts ? -0.05 : -0.02, 0, 0, 0, 0, f ? 0.166 : 0.162, look.shorts ? 0.11 : 0.085, 0.105)),
+        P(cyl(0.046, 0.054, 0.11, rad), skin, M(0, 0.60, 0)), // neck
       ];
-      for (const s of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt, M(s * 0.188, 0.495, 0, 0, 0, s * -0.18, 0.074, 0.066, 0.074))); // sloped shoulders
+      // Sloped shoulder caps, elongated down the arm — the old 0.074 balls
+      // read as balloon sleeves / doll deltoids in every lineup shot.
+      for (const sd of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt,
+        M(sd * 0.188 * broad, 0.494, 0, 0, 0, sd * -0.42, 0.047, 0.052, 0.054)));
       if (look.dress) {
-        const skirt: [number, number][] = [[0.218, -0.34], [0.202, -0.18], [0.176, -0.02], [0.150, 0.10]];
-        parts.push(P(lathe(skirt, seg), shade(shirt, 0.92), M(0, 0, 0, 0, 0, 0, 1, 1, 0.82)));
-        parts.push(P(cyl(0.148, 0.152, 0.045, seg, true), shirtDark, M(0, 0.10, 0, 0, 0, 0, 1, 1, 0.78)));
-      } else if (level < 2) {
-        parts.push(P(cyl(0.163, 0.166, 0.05, seg, true), '#3a2e24', M(0, 0.045, 0, 0, 0, 0, 1, 1, 0.76))); // belt
+        const hem = look.longSkirt ? -0.52 : -0.32;
+        const skirt: [number, number][] = [[look.longSkirt ? 0.205 : 0.222, hem],
+          [0.196, hem + 0.18], [0.172, -0.02], [0.148, 0.10]];
+        parts.push(P(lathe(skirt, seg), shade(shirt, 0.94), M(0, 0, 0, 0, 0, 0, 1, 1, 0.82)));
+        parts.push(P(cyl(0.146, 0.150, 0.035, seg, true), shirtDark, M(0, 0.10, 0, 0, 0, 0, 1, 1, 0.78))); // waist seam
+        if (level < 2) parts.push(P(cyl(look.longSkirt ? 0.207 : 0.224, look.longSkirt ? 0.209 : 0.226, 0.028, seg, true),
+          shirtDark, M(0, hem + 0.02, 0, 0, 0, 0, 1, 1, 0.82))); // hem band
+      } else if (level < 2 && !look.untucked && !look.shorts) {
+        parts.push(P(cyl(0.160, 0.163, 0.042, seg, true), '#3a2e24', M(0, -0.005, 0, 0, 0, 0, broad, 1, 0.76))); // belt
       }
       if (look.backpack) {
-        parts.push(P(sph(10, 8), look.backpack, M(0, 0.28, -0.165, 0.05, 0, 0, 0.145, 0.20, 0.085))); // rounded pack body
-        parts.push(P(sph(9, 6), shade(look.backpack, 0.82), M(0, 0.45, -0.175, 0.12, 0, 0, 0.135, 0.055, 0.08))); // top flap
+        parts.push(P(sph(rad + 2, rad), look.backpack, M(0, 0.28, -0.160, 0.05, 0, 0, 0.140, 0.195, 0.082))); // rounded pack body
+        parts.push(P(sph(rad + 1, rad - 2), shade(look.backpack, 0.82), M(0, 0.45, -0.170, 0.12, 0, 0, 0.130, 0.052, 0.078))); // top flap
         if (level < 2) {
-          parts.push(P(sph(8, 6), shade(look.backpack, 0.88), M(0, 0.19, -0.235, 0, 0, 0, 0.095, 0.10, 0.028))); // front pocket
-          for (const s of [-1, 1]) parts.push(P(box(), shade(look.backpack, 0.85), M(s * 0.11, 0.38, 0.122, 0.10, 0, s * 0.06, 0.045, 0.30, 0.016)));
+          parts.push(P(sph(8, 6), shade(look.backpack, 0.88), M(0, 0.19, -0.230, 0, 0, 0, 0.092, 0.098, 0.026))); // front pocket
+          // Straps hug the chest and roll over the shoulder (the old flat
+          // slabs floated 3cm in front of the shirt like ribbons).
+          for (const sd of [-1, 1]) {
+            parts.push(P(box(), shade(look.backpack, 0.85), M(sd * 0.104 * broad, 0.33, 0.108, 0.06, -sd * 0.10, sd * 0.05, 0.038, 0.30, 0.014)));
+            parts.push(P(box(), shade(look.backpack, 0.85), M(sd * 0.122 * broad, 0.508, 0.008, 1.32, 0, sd * 0.08, 0.038, 0.15, 0.013)));
+          }
         }
       }
-      if (look.tote && level < 2) { // shoulder tote at the hip, strap over torso
-        parts.push(P(box(), look.tote, M(0.24, 0.02, 0.02, 0, 0, -0.06, 0.1, 0.3, 0.34)));
-        parts.push(P(box(), shade(look.tote, 0.85), M(0.13, 0.34, 0.1, 0, 0, 0.5, 0.035, 0.52, 0.014)));
+      if (look.tote && level < 2) { // shoulder tote at the hip, strap to shoulder
+        parts.push(P(box(), look.tote, M(0.228, -0.05, 0.01, 0, 0, -0.05, 0.08, 0.24, 0.27)));
+        parts.push(P(box(), shade(look.tote, 0.85), M(0.16, 0.30, 0.07, 0, 0, 0.42, 0.028, 0.55, 0.012)));
       }
       if (look.scarf && level < 2)
-        parts.push(P(cyl(0.085, 0.095, 0.09, 10, true), look.scarf, M(0, 0.545, 0, 0.06, 0, 0, 1, 1, 0.86)));
+        parts.push(P(cyl(0.080, 0.090, 0.075, 10, true), look.scarf, M(0, 0.545, 0, 0.06, 0, 0, 1, 1, 0.86)));
       if (look.stripe && level < 2 && !look.apron && !look.vest)
-        parts.push(P(cyl(0.172, 0.176, 0.07, seg, true), look.stripe, M(0, 0.3, 0, 0, 0, 0, f ? 1.0 : 1.06, 1, 0.76)));
+        parts.push(P(cyl(0.166, 0.170, 0.05, seg, true), look.stripe, M(0, 0.37, 0, 0, 0, 0, (f ? 1.0 : 1.06) * broad, 1, 0.74)));
       if (look.apron && level < 2) {
-        parts.push(P(box(), '#e6dcc8', M(0, 0.14, 0.126, 0.05, 0, 0, 0.30, 0.52, 0.018)));
-        parts.push(P(box(), '#efe6d4', M(0, 0.42, 0.130, -0.04, 0, 0, 0.22, 0.20, 0.018)));
-        if (level === 0) parts.push(P(box(), '#d8cbb0', M(0, 0.02, 0.140, 0.05, 0, 0, 0.20, 0.12, 0.012)));
+        parts.push(P(box(), '#e6dcc8', M(0, 0.12, 0.118, 0.04, 0, 0, 0.26, 0.50, 0.016)));
+        parts.push(P(box(), '#efe6d4', M(0, 0.41, 0.122, -0.04, 0, 0, 0.19, 0.19, 0.016)));
+        parts.push(P(cyl(0.158, 0.160, 0.035, seg, true), '#d8cbb0', M(0, 0.16, 0, 0, 0, 0, broad, 1, 0.76))); // waist tie
+        if (level === 0) parts.push(P(box(), '#d8cbb0', M(0, 0.0, 0.132, 0.04, 0, 0, 0.17, 0.11, 0.010)));
       }
       if (look.vest) {
-        const vestC = '#c96a2c';
-        if (level === 2) { parts.push(P(lathe(prof.map(p => [p[0] * 1.04, p[1]] as [number, number]), seg), vestC, M(0, 0.01, 0, 0, 0, 0, 1, 1, 0.76))); }
+        const vestC = '#b85f28';
+        if (level === 2) { parts.push(P(lathe(prof.map(pt => [pt[0] * 1.04, pt[1]] as [number, number]), seg), vestC, M(0, 0.01, 0, 0, 0, 0, broad, 1, 0.76))); }
         else {
-          for (const s of [-1, 1]) parts.push(P(box(), vestC, M(s * 0.088, 0.30, 0.120, 0, -s * 0.20, 0, 0.135, 0.44, 0.02)));
-          parts.push(P(box(), vestC, M(0, 0.30, -0.124, 0, 0, 0, 0.30, 0.44, 0.02)));
+          for (const sd of [-1, 1]) parts.push(P(box(), vestC, M(sd * 0.088 * broad, 0.30, 0.110, 0, -sd * 0.28, 0, 0.108, 0.44, 0.018)));
+          parts.push(P(box(), vestC, M(0, 0.30, -0.118, 0, 0, 0, 0.28 * broad, 0.44, 0.018)));
           if (level === 0) for (const y of [0.20, 0.38]) {
-            for (const s of [-1, 1]) parts.push(P(box(), '#c8ccd0', M(s * 0.088, y, 0.132, 0, -s * 0.20, 0, 0.135, 0.035, 0.006)));
-            parts.push(P(box(), '#c8ccd0', M(0, y, -0.136, 0, 0, 0, 0.30, 0.035, 0.006)));
+            for (const sd of [-1, 1]) parts.push(P(box(), '#c8ccd0', M(sd * 0.088 * broad, y, 0.122, 0, -sd * 0.28, 0, 0.108, 0.028, 0.006)));
+            parts.push(P(box(), '#c8ccd0', M(0, y, -0.130, 0, 0, 0, 0.28 * broad, 0.028, 0.006)));
           }
         }
       }
       if (level === 0 && !look.apron && !look.vest) {
-        parts.push(P(cyl(0.080, 0.096, 0.055, 14, true), shirtDark, M(0, 0.565, 0, 0, 0, 0, 1, 1, 0.85))); // collar
-        parts.push(P(box(), shirtDark, M(0, 0.36, 0.130, -0.05, 0, 0, 0.028, 0.42, 0.010))); // placket
-        for (const y of [0.24, 0.36, 0.48]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.138 - Math.abs(y - 0.36) * 0.05, 0, 0, 0, 0.011, 0.011, 0.006)));
-        parts.push(P(box(), shirtDark, M(-0.092, 0.42, 0.120, -0.06, 0.25, 0, 0.085, 0.095, 0.012))); // chest pocket
-        parts.push(P(box(), '#8a8f94', M(0, 0.045, 0.126, 0, 0, 0, 0.055, 0.038, 0.012))); // buckle
+        parts.push(P(cyl(0.072, 0.088, 0.045, 14, true), shirtDark, M(0, 0.565, 0, 0, 0, 0, 1, 1, 0.85))); // collar
+        if (!look.dress) {
+          parts.push(P(box(), shirtDark, M(0, 0.38, 0.122, -0.05, 0, 0, 0.020, 0.34, 0.008))); // placket
+          for (const y of [0.27, 0.38, 0.49]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.130 - Math.abs(y - 0.38) * 0.05, 0, 0, 0, 0.009, 0.009, 0.005)));
+          if (idx % 2 === 0) parts.push(P(box(), shirtDark, M(-0.090 * broad, 0.42, 0.112, -0.06, 0.28, 0, 0.072, 0.082, 0.010))); // chest pocket
+          if (!look.untucked) parts.push(P(box(), '#8a8f94', M(0, -0.005, 0.122, 0, 0, 0, 0.046, 0.032, 0.010))); // buckle
+        }
       }
       return parts;
     };
     const hairParts = (level: number, dy: number): Part[] => {
       const w = [16, 12, 9][level];
-      const theta = { short: 1.72, sidepart: 1.78, bun: 1.95, ponytail: 1.90, long: 2.42, buzz: 1.48 }[look.hair];
-      const hairM = M(0, dy + 0.144, -0.007, -0.20, 0, 0, 0.0945, look.hair === 'long' ? 0.132 : 0.119, 0.1045);
+      const theta = { short: 1.80, sidepart: 1.86, bun: 2.0, ponytail: 1.96, long: 2.46, buzz: 1.54, bob: 2.14, fringe: 1.84 }[look.hair];
+      // Hairline sits lower/forward than before: the old cap left a tall
+      // bare forehead that read as a helmet on a mannequin head.
+      const hairM = M(0, dy + 0.139, -0.004, -0.16, 0, 0, 0.098, look.hair === 'long' ? 0.130 : 0.117, 0.106);
       const parts: Part[] = [ // crown cap + back/side fall, leaving the face open
-        P(sph(w, 4, 0, Math.PI * 2, 0, 1.10), hairC, hairM),
-        P(sph(w, 5, Math.PI / 2 + 0.82, Math.PI * 2 - 1.64, 0.95, theta - 0.95), hairC, hairM),
+        P(sph(w, 4, 0, Math.PI * 2, 0, 1.24), hairC, hairM),
+        P(sph(w, 5, Math.PI / 2 + 0.80, Math.PI * 2 - 1.60, 1.02, theta - 1.02), hairC, hairM),
       ];
-      if (look.hair === 'bun') parts.push(P(sph(9, 7), hairC, M(0, dy + 0.248, -0.072, 0, 0, 0, 0.052, 0.047, 0.052)));
-      if (look.hair === 'ponytail') parts.push(P(cap(0.037, 0.24, 7), hairC, M(0, dy + 0.015, -0.118, 0.16, 0, 0)));
-      if (look.hair === 'long') parts.push(P(cap(0.078, 0.26, 8), hairC, M(0, dy - 0.045, -0.092, 0.06, 0, 0, 1, 1, 0.55)));
-      if (look.hair === 'sidepart' && level === 0) parts.push(P(sph(10, 7), hairC, M(0.022, dy + 0.222, 0.052, -0.25, 0, -0.14, 0.082, 0.042, 0.052)));
+      if (look.hair === 'bun') parts.push(P(sph(9, 7), hairC, M(0, dy + 0.242, -0.070, 0, 0, 0, 0.050, 0.045, 0.050)));
+      if (look.hair === 'ponytail') parts.push(P(cap(0.035, 0.24, 7), hairC, M(0, dy + 0.01, -0.116, 0.16, 0, 0)));
+      if (look.hair === 'long') {
+        parts.push(P(cap(0.074, 0.26, 8), hairC, M(0, dy - 0.05, -0.090, 0.06, 0, 0, 1, 1, 0.55)));
+        if (level < 2) for (const sd of [-1, 1]) // side strands frame the face
+          parts.push(P(cap(0.019, 0.20, 6), hairC, M(sd * 0.088, dy + 0.01, 0.002, 0.05, 0, sd * 0.06, 1, 1, 0.7)));
+      }
+      if (look.hair === 'bob' && level < 2) for (const sd of [-1, 1])
+        parts.push(P(cap(0.027, 0.13, 6), hairC, M(sd * 0.089, dy + 0.045, -0.002, 0.03, 0, sd * 0.05, 1, 1, 0.75)));
+      if (look.hair === 'sidepart' && level === 0) parts.push(P(sph(10, 7), hairC, M(0.022, dy + 0.216, 0.050, -0.25, 0, -0.14, 0.080, 0.040, 0.050)));
+      if (look.hair === 'fringe' && level < 2) // swept fringe across the forehead
+        parts.push(P(sph(11, 6, Math.PI / 2 - 0.85, 1.7, 0.72, 0.62), hairC,
+          M(0.008, dy + 0.142, -0.002, -0.10, 0, -0.08, 0.099, 0.118, 0.107)));
       if (look.hat === 'conical') {
-        parts.push(P(cone(0.215, 0.125, level === 0 ? 18 : 12), '#c9a86a', M(0, dy + 0.252, 0)));
-        if (level === 0) parts.push(P(tor(0.212, 0.008, 5, 18), '#a98a52', M(0, dy + 0.192, 0, Math.PI / 2, 0, 0)));
+        parts.push(P(cone(0.205, 0.12, level === 0 ? 18 : 12), '#c9a86a', M(0, dy + 0.246, 0)));
+        if (level === 0) parts.push(P(tor(0.202, 0.007, 5, 18), '#a98a52', M(0, dy + 0.188, 0, Math.PI / 2, 0, 0)));
       }
       if (look.hat === 'cap') {
-        parts.push(P(sph(w, 6, 0, Math.PI * 2, 0, 1.28), look.hatColor ?? '#444', M(0, dy + 0.152, -0.004, -0.07, 0, 0, 0.097, 0.104, 0.107)));
-        parts.push(P(cyl(0.112, 0.112, 0.012, 12, false, -Math.PI / 2, Math.PI), shade(look.hatColor ?? '#444', 0.85), M(0, dy + 0.188, 0.040, 0.10, 0, 0, 1, 1, 1.3)));
+        parts.push(P(sph(w, 6, 0, Math.PI * 2, 0, 1.30), look.hatColor ?? '#444', M(0, dy + 0.147, -0.004, -0.07, 0, 0, 0.100, 0.100, 0.108)));
+        parts.push(P(cyl(0.104, 0.104, 0.011, 12, false, -Math.PI / 2, Math.PI), shade(look.hatColor ?? '#444', 0.85), M(0, dy + 0.184, 0.042, 0.17, 0, 0, 1, 1, 1.18)));
       }
-      if (level < 2) for (const s of [-1, 1]) parts.push(P(sph(6, 5), skin, M(s * 0.088, dy + 0.128, 0, 0, 0, 0, 0.017, 0.028, 0.022))); // ears
+      if (look.hat === 'bucket') {
+        parts.push(P(cyl(0.094, 0.104, 0.095, level === 0 ? 14 : 10), look.hatColor ?? '#5d5546', M(0, dy + 0.205, -0.002, 0.04, 0, 0.03)));
+        parts.push(P(cyl(0.140, 0.152, 0.018, level === 0 ? 14 : 10), shade(look.hatColor ?? '#5d5546', 0.9), M(0, dy + 0.160, -0.002, 0.04, 0, 0.03)));
+      }
+      if (level < 2) for (const sd of [-1, 1]) parts.push(P(sph(6, 5), skin, M(sd * 0.090, dy + 0.126, 0, 0, 0, 0, 0.014, 0.024, 0.019))); // ears
       if (look.glasses && level < 2) {
-        for (const s of [-1, 1]) parts.push(P(tor(0.026, 0.0045, 4, 10), '#2c2622', M(s * 0.036, dy + 0.142, 0.092)));
-        parts.push(P(box(), '#2c2622', M(0, dy + 0.146, 0.094, 0, 0, 0, 0.03, 0.006, 0.006)));
+        for (const sd of [-1, 1]) parts.push(P(tor(0.024, 0.0038, 4, 10), '#2c2622', M(sd * 0.034, dy + 0.156, 0.094)));
+        parts.push(P(box(), '#2c2622', M(0, dy + 0.159, 0.096, 0, 0, 0, 0.028, 0.005, 0.005)));
       }
       return parts;
     };
+    // Tapered limb profiles (lathe): uniform capsules read as wooden
+    // mannequin sticks with a pinch at every joint.
+    const armUpperProf: [number, number][] = [[0.034, -0.30], [0.044, -0.20], [0.052, -0.08], [0.055, 0.0], [0.042, 0.045], [0.001, 0.06]];
+    const armForeProf: [number, number][] = [[0.026, -0.26], [0.034, -0.16], [0.042, -0.05], [0.040, 0.01], [0.001, 0.03]];
+    const sleeveProf: [number, number][] = [[0.053, -0.17], [0.057, -0.08], [0.054, 0.0], [0.040, 0.045], [0.001, 0.06]];
     const armParts = (level: number, whole: boolean): { upper: Part[]; fore: Part[] } => {
-      const rad = [8, 6, 6][level];
-      const sleeveC = shirt, armC = look.longSleeve ? shirt : skin;
+      const rad = [9, 7, 6][level];
+      const sleeve = look.sleeve ?? (look.longSleeve ? 1 : 0);
+      const hand = (dy: number): Part[] => [
+        P(sph(8, 6), skin, M(0, dy, 0.002, 0.08, 0, 0, 0.034, 0.072, 0.021)),
+        ...(level < 2 ? [P(sph(6, 5), skin, M(0.030, dy + 0.035, 0.014, 0, 0, -0.5, 0.013, 0.032, 0.014))] : []), // thumb
+      ];
       if (whole) return { upper: [
-        P(cap(0.064, 0.10, rad), sleeveC, M(0, -0.09, 0)),
-        P(cap(0.048, 0.30, rad), armC, M(0, -0.37, 0)),
-        P(sph(7, 6), skin, M(0, -0.605, 0, 0, 0, 0, 0.034, 0.068, 0.020)),
+        P(lathe(sleeveProf, rad), shirt),
+        P(lathe(armUpperProf, rad), sleeve === 0 ? skin : shirt),
+        P(lathe(armForeProf.map(pt => [pt[0], pt[1] - 0.30] as [number, number]), rad), sleeve === 1 ? shirt : skin),
+        ...hand(-0.595),
       ], fore: [] };
       return {
-        upper: [P(cap(0.066, 0.09, rad), sleeveC, M(0, -0.085, 0)), P(cap(0.052, 0.12, rad), armC, M(0, -0.205, 0))],
-        fore: [P(cap(0.045, 0.15, rad), armC, M(0, -0.125, 0)),
-               P(sph(8, 6), skin, M(0, -0.290, 0.004, 0, 0, 0, 0.038, 0.078, 0.022)),
-               ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.046, 0.046, 0.032, 10, true), '#2c2c30', M(0, -0.228, 0))] : [])],
+        upper: sleeve === 0
+          ? [P(lathe(sleeveProf, rad), shirt), P(lathe(armUpperProf, rad), skin)]
+          : [P(lathe(armUpperProf, rad), shirt)],
+        fore: sleeve === 1
+          ? [P(lathe(armForeProf, rad), shirt), ...hand(-0.295)]
+          : sleeve === 2
+            ? [P(lathe([[0.040, -0.15], [0.045, -0.05], [0.042, 0.01], [0.001, 0.03]], rad), shirt),
+               P(lathe(armForeProf, rad), skin), ...hand(-0.295)]
+            : [P(lathe(armForeProf, rad), skin), ...hand(-0.295),
+               ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.037, 0.037, 0.028, 10, true), '#2c2c30', M(0, -0.235, 0))] : [])],
       };
     };
+    const thighProf: [number, number][] = [[0.053, -0.42], [0.064, -0.30], [0.079, -0.12], [0.085, -0.02], [0.064, 0.045], [0.001, 0.06]];
+    const shinProf: [number, number][] = [[0.034, -0.42], [0.043, -0.28], [0.058, -0.13], [0.056, -0.03], [0.042, 0.02], [0.001, 0.035]];
     const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[] } => {
-      const rad = [8, 6, 6][level];
+      const rad = [9, 7, 6][level];
       const bare = look.dress || look.shorts;
       const shoe: Part[] = [
-        P(box(), shoeC, M(0, whole ? -0.855 : -0.438, 0.048, 0, 0, 0, 0.092, 0.058, 0.24)),
-        P(sph(8, 6), shoeC, M(0, whole ? -0.862 : -0.445, 0.162, 0, 0, 0, 0.045, 0.030, 0.048)),
-        ...(level < 2 ? [P(box(), '#242220', M(0, whole ? -0.888 : -0.471, 0.052, 0, 0, 0, 0.096, 0.020, 0.255))] : []),
+        P(box(), shoeC, M(0, whole ? -0.862 : -0.444, 0.034, 0, 0, 0, 0.086, 0.044, 0.205)),
+        P(sph(8, 6), shoeC, M(0, whole ? -0.868 : -0.450, 0.128, 0, 0, 0, 0.042, 0.023, 0.040)),
+        ...(level < 2 ? [P(box(), '#242220', M(0, whole ? -0.888 : -0.470, 0.042, 0, 0, 0, 0.092, 0.018, 0.232))] : []),
       ];
       if (whole) {
         const upper: Part[] = look.shorts || look.dress
-          ? [P(cap(0.078, 0.20, rad), look.dress ? skin : pants, M(0, -0.17, 0)), P(cap(0.056, 0.42, rad), skin, M(0, -0.58, 0))]
-          : [P(cap(0.076, 0.66, rad), pants, M(0, -0.43, 0))];
+          ? [P(lathe(thighProf, rad), look.dress ? skin : pants),
+             P(lathe(shinProf.map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), skin)]
+          : [P(lathe(thighProf, rad), pants),
+             P(lathe(shinProf.map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), look.capri ? skin : pants)];
         return { thigh: [...upper, ...shoe], shin: [] };
       }
       return {
         thigh: look.shorts
-          ? [P(cap(0.084, 0.13, rad), pants, M(0, -0.115, 0)), P(cap(0.070, 0.16, rad), skin, M(0, -0.29, 0))]
-          : [P(cap(0.082, 0.30, rad), bare ? skin : pants, M(0, -0.20, 0))],
-        shin: [P(sph(rad, rad - 2), bare ? skin : pants, M(0, -0.01, 0.005, 0, 0, 0, 0.062, 0.066, 0.062)),
-               P(cap(0.058, 0.30, rad), bare ? skin : pants, M(0, -0.20, 0)), ...shoe],
+          ? [P(lathe([[0.074, -0.24], [0.086, -0.10], [0.088, -0.02], [0.064, 0.045], [0.001, 0.06]], rad), pants),
+             P(lathe(thighProf, rad), skin)]
+          : [P(lathe(thighProf, rad), bare ? skin : pants)],
+        shin: look.capri && !bare
+          ? [P(lathe([[0.058, -0.20], [0.064, -0.10], [0.062, -0.03], [0.046, 0.02], [0.001, 0.035]], rad), pants),
+             P(lathe(shinProf, rad), skin), ...shoe]
+          : [P(lathe(shinProf, rad), bare ? skin : pants), ...shoe],
       };
     };
 
@@ -432,29 +504,35 @@ class LightNPC {
       const add = (m: THREE.Object3D, parent: THREE.Object3D) => { parent.add(m); this.lodMeshes[level].push(m); return m; };
       if (level === 2) {
         // Far: torso+head merged into the hips, one-piece limbs.
-        const headParts = [P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(2, 0.585)];
+        const headParts = [P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)), ...hairParts(2, 0.585)];
         add(mesh([...torsoParts(2), ...headParts], clothMat), this.hips);
       } else {
         const torso = mesh(torsoParts(level), clothMat, cast);
         this.torsoMeshes.push(torso); add(torso, this.hips);
-        if (level === 0) {
-          const head = new THREE.Mesh(cached('headGeo', () => new THREE.SphereGeometry(1, 17, 12)), faceMaterial(skin, f));
-          head.scale.set(0.089, 0.114, 0.099); head.position.y = 0.135; head.castShadow = true;
+        // Face texture at BOTH near and mid LOD (shared geometry/material,
+        // +1 mesh at mid): ambient townsfolk never reach near LOD, and a
+        // blank skin sphere at conversational distance was the strongest
+        // mannequin/clone read in the crowd.
+        {
+          const head = new THREE.Mesh(level === 0
+            ? cached('headGeo', () => new THREE.SphereGeometry(1, 17, 12))
+            : cached('headGeoMid', () => new THREE.SphereGeometry(1, 13, 10)), faceMaterial(skin, f));
+          head.scale.set(0.093, 0.110, 0.100); head.position.y = 0.128;
+          head.castShadow = level === 0;
           add(head, this.headPivot);
-          add(mesh(hairParts(0, 0), clothMat), this.headPivot);
+          add(mesh(hairParts(level, 0), clothMat), this.headPivot);
+        }
+        if (level === 0) {
           // Blink eyelids (near LOD only): skin patches over the painted
           // eyes, scaled open in update(). Painted eyes that never blink
           // are the foreground-NPC doll stare; 2 tiny meshes, no texture.
           for (const s of [-1, 1]) {
             const lid = mesh([P(sph(8, 6), shade(skin, 0.97),
-              M(s * 0.028, 0.146, 0.0915, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
+              M(s * 0.031, 0.158, 0.0935, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
             lid.scale.y = 0.12;
             this.eyelids.push(lid);
             add(lid, this.headPivot);
           }
-        } else {
-          const headHair = mesh([P(sph(12, 9), skin, M(0, 0.135, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(1, 0)], clothMat); // mid head: torso shadow grounds the figure
-          add(headHair, this.headPivot);
         }
       }
       const arm = armParts(level, level === 2), leg = legParts(level, level === 2);
@@ -476,11 +554,11 @@ class LightNPC {
     {
       const arm = armParts(2, true), leg = legParts(2, true);
       const parts: Part[] = [...torsoParts(2),
-        P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.089, 0.114, 0.099)),
+        P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.093, 0.110, 0.100)),
         ...hairParts(2, 0.585)];
       for (const sd of [-1, 1]) {
         for (const pt of arm.upper)
-          parts.push(P(pt.g, pt.c, M(sd * 0.215, 0.505, 0, 0, 0, sd * 0.08).multiply(pt.m)));
+          parts.push(P(pt.g, pt.c, M(sd * 0.208 * broad, 0.505, 0, 0, 0, sd * 0.08).multiply(pt.m)));
         for (const pt of leg.thigh)
           parts.push(P(pt.g, pt.c, M(sd * 0.095, -0.02, 0).multiply(pt.m)));
       }
@@ -507,20 +585,31 @@ class LightNPC {
     this.exAmt = lerpAmt(this.exAmt, anim === 'exercise', 3.2);
     this.sleepAmt = lerpAmt(this.sleepAmt, anim === 'sleep', 2.5);
     this.workAmt = lerpAmt(this.workAmt, anim === 'work', 3.5);
-    // Cadence from stride geometry (leg swing 0.58 rad, leg ~0.86 m):
-    // stance foot ground speed ~= agent speed, no skating.
-    if (anim === 'walk') this.phase += dt * Math.min(11, Math.max(4.2, speed / 0.44));
+    // Stride amplitude follows speed; cadence from stride geometry so the
+    // stance foot matches ground speed (no skating, no mincing at hurry).
+    const stride = Math.min(0.62, 0.34 + speed * 0.13);
+    if (anim === 'walk') this.phase += dt * Math.min(11.5, Math.max(4.0, speed / (0.62 * stride)));
     const w = this.walkAmt, sit = this.sitAmt, ex = this.exAmt, sl = this.sleepAmt, wk = this.workAmt;
+    const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl) * (1 - wk);
     const sw = Math.sin(this.phase), sw2 = Math.sin(this.phase + Math.PI);
     const exRaise = 0.5 + 0.5 * Math.sin(this.t * 3.4);
-    this.hips.position.y = HIP_Y - sit * 0.43 + Math.abs(Math.cos(this.phase)) * 0.034 * w + ex * exRaise * 0.045;
-    this.hips.position.x = this.idleShift * (1 - w) * (1 - sit) + Math.sin(this.phase) * 0.022 * w;
+    // Sitting: pelvis rests ON the actual seat top (bench 0.565, cafe chair
+    // 0.485, market stool 0.285, banyan stone 0.84). The old fixed drop put
+    // hips at 0.49 — sunk through every bench, floating over every stool.
+    const sitHipsY = (this.seatY + 0.085) / Math.max(0.8, this.look.height);
+    this.hips.position.y = HIP_Y + (sitHipsY - HIP_Y) * sit
+      + Math.abs(Math.cos(this.phase)) * 0.030 * w + ex * exRaise * 0.05
+      + Math.sin(this.t * 0.55 + this.gestureSeed) * 0.006 * idleAmt; // idle weight sway
+    this.hips.position.x = this.idleShift * (1 - w) * (1 - sit) + Math.sin(this.phase) * 0.020 * w;
     this.hips.rotation.set(
-      w * 0.07 + sit * 0.06 + sl * 0.10 - ex * 0.04,
-      sw * 0.09 * w,
-      sw * 0.035 * w + (Math.sin(this.t * 0.6) * 0.012 + this.idleShift * 0.55) * (1 - w)); // weight on one hip
+      w * 0.06 + sit * -0.03 + sl * 0.10 - ex * 0.04 + wk * (0.10 + 0.05 * Math.sin(this.t * 1.7 + this.gestureSeed)),
+      sw * 0.075 * w,
+      sw * 0.032 * w + (Math.sin(this.t * 0.5 + this.gestureSeed) * 0.016 + this.idleShift * 0.5) * (1 - w));
     const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.009 * (1 - w);
-    for (const m of this.torsoMeshes) m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
+    for (const m of this.torsoMeshes) {
+      m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
+      m.rotation.y = -sw * 0.055 * w + Math.sin(this.t * 0.4 + this.gestureSeed) * 0.03 * idleAmt; // chest counter-twist
+    }
     // Blink (near LOD eyelids): per-NPC phase from the seeded clock,
     // fast close / slower open, occasional double-blink.
     if (this.eyelids.length && this.lod === 0) {
@@ -530,7 +619,7 @@ class LightNPC {
       for (const m of this.eyelids) m.scale.y = 0.12 + lid * 0.95;
     }
     // Head: stepped glances (hold, then turn) instead of sine drift,
-    // plus stride counter-bob while walking.
+    // plus stride counter-bob while walking. Work looks down at the task.
     const glanceSeg = Math.floor(this.t / 2.6);
     const glanceHash = (n: number) => {
       const x = Math.sin(n * 127.1 + this.phase * 311.7) * 43758.5453;
@@ -541,31 +630,52 @@ class LightNPC {
     const glance = glanceHash(glanceSeg - 1)
       + (glanceHash(glanceSeg) - glanceHash(glanceSeg - 1)) * glanceEase;
     this.headPivot.rotation.set(
-      sl * 0.44 + sit * 0.10 + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.04
-        + Math.sin(this.phase * 2) * 0.014 * w,
-      glance * 0.34 * (1 - w) * (1 - sl) + sw * 0.03 * w,
-      Math.sin(this.t * 0.5) * 0.02 * (1 - w) + Math.cos(this.phase) * 0.016 * w);
+      sl * 0.44 + sit * 0.06 + wk * 0.22 + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.03
+        + Math.sin(this.phase * 2) * 0.013 * w,
+      glance * 0.34 * (1 - w) * (1 - sl) * (1 - wk * 0.7) + sw * 0.025 * w,
+      Math.sin(this.t * 0.5 + this.gestureSeed) * 0.025 * (1 - w) + Math.cos(this.phase) * 0.015 * w);
+    // Occasional small idle gesture (shift weight, lift a hand) on a slow
+    // per-agent cycle — stillness is what reads as "đơ cứng".
+    const gCycle = (this.t + this.gestureSeed * 3.1) % 11;
+    const gesture = idleAmt * (gCycle < 1.6 ? Math.sin(gCycle / 1.6 * Math.PI) : 0);
+    // Sit leg geometry from seat height: thigh slopes down from a high
+    // bench, knees up on a low stool, feet planted either way.
+    const sitThigh = Math.max(-1.62, Math.min(-0.72, -1.50 + (this.seatY - 0.485) * 1.05));
+    const sitKnee = Math.max(0.55, Math.min(2.05, 1.62 - (this.seatY - 0.485) * 1.55));
     const swings = [sw, sw2];
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1, s = swings[i];
       // Legs (negative rotation.x = swing forward)
-      const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl);
       this.legHip[i].rotation.set(
-        -s * 0.58 * w * (1 - sit) - sit * 1.42 + ex * 0.06
-          + idleAmt * (i === 0 ? this.idleArm[0] * 0.35 : -this.idleArm[1] * 0.3),
-        sit * side * 0.28,
-        side * (0.025 + this.idleStance * idleAmt + sit * 0.34 + ex * exRaise * 0.20));
-      this.legHip[i].rotation.y = idleAmt * side * (0.06 + this.idleStance * 0.8); // feet turned out, not parade stance
-      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.7)) * 0.95 * w * (1 - sit)
-        + sit * 1.82 + ex * (1 - exRaise) * 0.35 + idleAmt * this.idleBend[i] * 0.22;
-      // Arms counter-swing; sit rests forearms toward knees; work gestures with right arm
-      const workGesture = i === 1 ? wk * (0.55 + 0.30 * Math.sin(this.t * 2.6)) : wk * 0.18;
+        -s * stride * w * (1 - sit) + sit * sitThigh + ex * 0.05
+          + idleAmt * (i === 0 ? this.idleArm[0] * 0.30 : -this.idleArm[1] * 0.26),
+        sit * side * 0.10 + idleAmt * side * (0.04 + this.idleStance * 0.7),
+        side * (0.018 + this.idleStance * idleAmt + sit * 0.10 + ex * exRaise * 0.16));
+      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.40 + stride * 0.38) * w * (1 - sit)
+        + sit * sitKnee + ex * (1 - exRaise) * 0.42 + idleAmt * this.idleBend[i] * 0.16;
+      // Arms: counter-swing walk; sit forearms rest toward thighs; work is
+      // a two-hand task cycle (serve/type/sort), phase-offset per agent.
+      const workPhase = this.t * 2.4 + this.gestureSeed;
+      const workGesture = wk * (i === 1
+        ? 0.62 + 0.26 * Math.sin(workPhase)
+        : 0.48 + 0.22 * Math.sin(workPhase + 2.1));
+      // Idle pose family (shoulder x/z, elbow) per side.
+      let poseX = this.idleArm[i], poseZ = 0.07, poseElbow = this.idleBend[i], poseY = 0;
+      if (this.poseKind === 1 && i === 1) { poseX = 0.10; poseZ = 0.52; poseElbow = 1.85; poseY = 0.35; } // hand on hip
+      else if (this.poseKind === 2) { poseX = -0.30; poseZ = -0.18; poseElbow = 2.25; poseY = -side * 1.05; } // folded arms
+      else if (this.poseKind === 3 && i === 1) { poseX = -0.55; poseZ = 0.16; poseElbow = 1.55; } // holding phone/bag up
+      else if (this.poseKind === 4) { poseX = -0.34; poseZ = -0.16; poseElbow = 1.05; poseY = -side * 0.55; } // hands clasped
+      const gestArm = i === 1 ? gesture * 0.5 : gesture * 0.12;
       this.shoulder[i].rotation.set(
-        s * (i === 0 ? 0.42 : 0.54) * w * (1 - sit) - sit * 0.34 - workGesture - ex * 0.15
-          + idleAmt * this.idleArm[i] + Math.sin(this.t * 0.7 + i * 2.4) * 0.03 * idleAmt,
-        idleAmt * side * 0.06,
-        side * (0.075 + sit * 0.16 + ex * (0.25 + exRaise * 1.95)) + Math.sin(this.t * 1.3 + i * 2) * 0.015 * (1 - w));
-      this.elbow[i].rotation.x = -(0.14 + idleAmt * this.idleBend[i] + Math.max(0, s) * 0.35 * w + sit * 0.34 + (i === 1 ? wk * (0.45 + 0.30 * Math.sin(this.t * 2.6 + 0.8)) : wk * 0.25) + sl * 0.1);
+        s * (0.40 + stride * 0.35) * w * (1 - sit) - sit * 0.52 - workGesture - ex * 0.12
+          + idleAmt * poseX - gestArm + Math.sin(this.t * 0.7 + i * 2.4) * 0.025 * idleAmt,
+        idleAmt * (side * 0.05 + poseY),
+        side * (0.065 + sit * 0.10 + ex * (0.22 + exRaise * 1.85)) + idleAmt * side * (poseZ - 0.07)
+          + Math.sin(this.t * 1.3 + i * 2) * 0.014 * (1 - w));
+      this.elbow[i].rotation.x = -(0.16 + idleAmt * poseElbow + gesture * (i === 1 ? 0.7 : 0.15)
+        + Math.max(0, s) * 0.38 * w + sit * 0.42
+        + wk * (i === 1 ? 0.55 + 0.28 * Math.sin(workPhase + 0.8) : 0.48 + 0.24 * Math.sin(workPhase + 2.9))
+        + ex * (0.22 + (1 - exRaise) * 0.35) + sl * 0.1);
     }
   }
 }
@@ -1343,7 +1453,7 @@ type AgentInternal = NPCAgent & {
   talkCooldown: number; nearMissCooldown: number; hornCooldown: number; simAcc: number; animAcc: number;
   framePhase: number; decisionTimer: number; arrived: boolean; homeHidden: boolean; pendingLine: string; pendingScore: number;
   scheduleOffset: number; lastState: string; crowdTier: number;
-  heroSlot: number; curAnim: string; curSpeed: number;
+  heroSlot: number; curAnim: string; curSpeed: number; seatIdx: number;
 };
 export type TrafficAgent = {
   veh: LightVehicle; route: THREE.Vector3[]; idx: number; speed: number; wait: number;
@@ -1377,30 +1487,72 @@ const PROGRESS_LINES: Record<string, string> = {
   'ong-phat': 'Bản đồ cũ vừa hiện thêm một nét. Hai đứa đang đi đúng hướng rồi đó.',
 };
 
-// Real seats in city.ts: [x, z, facingYaw]. 'sit' anim is only used on one
-// of these — sitting in mid-air / inside a planter was a gate failure.
-const SEATS: [number, number, number][] = [];
+// Real seats in city.ts: [x, z, facingYaw, seatTopY, backOffset].
+// 'sit' anim is only used on one of these — sitting in mid-air / inside a
+// planter was a gate failure. Seat heights are the actual furniture tops
+// (bench 0.565, cafe chair 0.485, market stool 0.285, banyan stone 0.84);
+// the sit pose rests the pelvis on seatTopY instead of a fixed drop.
+// Plaza benches are radial spokes (length along the radius, backrest on
+// the tangent), so sitters face along the ring (yaw=-a) — the old yaw
+// faced the fountain and sat people sideways across the bench.
+type Seat = [number, number, number, number, number];
+const SEATS: Seat[] = [];
 for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * Math.PI * 2;
-  SEATS.push([Math.cos(a) * 13, 24 + Math.sin(a) * 13, Math.atan2(-Math.cos(a), -Math.sin(a))]); }
+  SEATS.push([Math.cos(a) * 13, 24 + Math.sin(a) * 13, -a, 0.565, 0.10]); }
 for (const x of [-24, -16, -8, 8, 16, 24]) for (const z of [39, 44]) {
   if ((x + 24) / 8 % 2 === 0 && z === 44) continue; if ((x + 24) / 8 % 2 === 1 && z === 39) continue;
-  SEATS.push([x - 1.12, z, Math.PI / 2], [x + 1.12, z, -Math.PI / 2]); }
-SEATS.push([-188, 55, 0.4], [-186.8, 56.2, -0.6], [-182, 55, 2.6], [-34, 18.7, 0]);
-for (let x = 154; x <= 266; x += 16) SEATS.push([x + 6, 129.6, 0]);
-for (const x of [166, 254]) SEATS.push([x - 1.7, 115.4, Math.PI], [x + 1.7, 115.4, Math.PI]);
-SEATS.push([-2, -196, 0.4], [-12, -267.5, Math.PI], [-1.5, -265.5, Math.PI]);
+  SEATS.push([x - 1.12, z, Math.PI / 2, 0.485, 0.04], [x + 1.12, z, -Math.PI / 2, 0.485, 0.04]); }
+SEATS.push([-188, 55, 0.4, 0.285, 0], [-186.8, 56.2, -0.6, 0.285, 0], [-182, 55, 2.6, 0.285, 0]);
+for (let x = 154; x <= 266; x += 16) SEATS.push([x + 6, 129.6, 0, 0.565, 0.10]);
+for (const x of [166, 254]) SEATS.push([x - 1.7, 115.4, Math.PI, 0.565, 0.10], [x + 1.7, 115.4, Math.PI, 0.565, 0.10]);
+SEATS.push([-2, -196, 0.4, 0.565, 0.10], [-12, -267.5, 0.25, 0.565, 0.10], [-1.5, -265.5, -0.3, 0.565, 0.10]);
 for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2;
-  SEATS.push([-205 + Math.cos(a) * 4.6, 222 + Math.sin(a) * 4.6, Math.atan2(Math.cos(a), Math.sin(a))]); }
-const seatCache = new Map<string, [number, number, number] | null>();
-function nearestSeat(x: number, z: number, maxD = 7): [number, number, number] | null {
+  SEATS.push([-205 + Math.cos(a) * 4.6, 222 + Math.sin(a) * 4.6, Math.atan2(Math.cos(a), Math.sin(a)), 0.84, 0.12]); }
+const seatCache = new Map<string, Seat | null>();
+function nearestSeat(x: number, z: number, maxD = 7): Seat | null {
   const key = `${Math.round(x * 2)},${Math.round(z * 2)},${maxD}`;
   const hit = seatCache.get(key);
   if (hit !== undefined) return hit;
-  let best: [number, number, number] | null = null, bd = maxD;
+  let best: Seat | null = null, bd = maxD;
   for (const st of SEATS) { const d = Math.hypot(st[0] - x, st[1] - z); if (d < bd) { bd = d; best = st; } }
   if (seatCache.size > 512) seatCache.clear();
   seatCache.set(key, best);
   return best;
+}
+
+// Furniture keep-outs (plaza / market / beach hotspots, mirroring city.ts
+// bench/planter/cafe/stall placement): micro-strolls and direct walks used
+// to end inside planters and cafe sets. Circles [x, z, r]; sitters on a
+// claimed seat are exempt (their chair is inside the cafe circle).
+const KEEPOUTS: [number, number, number][] = [[0, 24, 6.3]]; // fountain
+for (let i = 0; i < 8; i++) { const a = (i + .5) / 8 * Math.PI * 2;
+  KEEPOUTS.push([Math.cos(a) * 13, 24 + Math.sin(a) * 13, 1.02]); } // plaza benches
+for (let i = 0; i < 14; i += 2) { const a = i / 14 * Math.PI * 2;
+  KEEPOUTS.push([Math.cos(a) * 16.5, 24 + Math.sin(a) * 16.5, 0.98]); } // planter ring
+for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2 + Math.PI / 8;
+  KEEPOUTS.push([Math.cos(a) * 15.2, 24 + Math.sin(a) * 15.2, 0.92]); } // flower planters
+for (let i = 0; i < 7; i++) { if (i === 3) continue;
+  KEEPOUTS.push([-24 + i * 8, 39 + (i % 2) * 5, 1.28]); } // cafe sets
+KEEPOUTS.push([-20.5, 50.8, 1.95], [21, 50.8, 1.95]); // plaza stalls
+for (const x of [-40, -30, -20, 20, 30, 40]) KEEPOUTS.push([x, 19.5, 0.92]);
+for (const x of [-30, -10, 10, 30]) KEEPOUTS.push([x, 50.5, 0.88]);
+for (let i = 0; i < 7; i++) KEEPOUTS.push([-214 + i * 10, 52, 1.95]); // market stalls
+for (let x = 154; x <= 266; x += 16) KEEPOUTS.push([x + 6, 129.6, 1.02]); // beach benches
+for (let i = 0; i < 8; i++) KEEPOUTS.push([156 + i * 15, 72, 0.92]); // beach planters
+function pushOutOfFurniture(x: number, z: number): [number, number] {
+  // Cheap district bbox reject: keep-outs only exist at the three hotspots.
+  const near = (x > -52 && x < 52 && z > 2 && z < 62)
+    || (x > -232 && x < -138 && z > 38 && z < 72)
+    || (x > 140 && x < 285 && z > 58 && z < 142);
+  if (!near) return [x, z];
+  for (const [cx, cz, r] of KEEPOUTS) {
+    const dx = x - cx, dz = z - cz, rr = r + 0.30, d2 = dx * dx + dz * dz;
+    if (d2 < rr * rr && d2 > 1e-6) {
+      const d = Math.sqrt(d2);
+      x = cx + dx / d * rr; z = cz + dz / d * rr;
+    }
+  }
+  return [x, z];
 }
 
 export class NPCSystem {
@@ -1428,6 +1580,7 @@ export class NPCSystem {
   private heroPool: { char: Character; female: boolean; agent: AgentInternal | null; appKey?: string }[] = [];
   private heroCap = 0;
   private heroTimer = 0;
+  private seatOwner: (string | null)[] = SEATS.map(() => null);
   // Reused per-update working lists (no per-frame filter/map allocation):
   // active traffic for dodge/crossing scans, agents near the player for
   // separation/social, and a 26m grid of agents for traffic obstacle scans.
@@ -1476,7 +1629,7 @@ export class NPCSystem {
         simAcc: 0, animAcc: 0, framePhase: idx % 3, decisionTimer: rng() * 0.5,
         arrived: true, homeHidden: false, pendingLine: '', pendingScore: -1,
         scheduleOffset: (rng() - 0.5) * (def.important ? 0.35 : 0.9), lastState: 'work', crowdTier,
-        heroSlot: -1, curAnim: 'idle', curSpeed: 0,
+        heroSlot: -1, curAnim: 'idle', curSpeed: 0, seatIdx: -1,
       };
       char.group.rotation.y = agent.faceYaw;
       this.agents.push(agent);
@@ -1766,24 +1919,41 @@ export class NPCSystem {
       if (key !== a.destKey) {
         if (sched.state === 'shelter' && a.activity !== 'shelter') a.memory.shelterRuns++;
         a.activity = sched.state; a.anim = sched.anim; a.destKey = key;
-        const seat = sched.anim === 'sit' ? nearestSeat(sched.at[0], sched.at[1]) : null;
-        a.pendingDest = seat ? { ...sched, at: [seat[0], seat[1]] } : sched;
+        // Claim a free seat (one sitter per seat — two agents used to stack
+        // on the same bench spot); no free seat nearby means idle standing.
+        if (a.seatIdx >= 0 && this.seatOwner[a.seatIdx] === a.def.id)
+          this.seatOwner[a.seatIdx] = null;
+        a.seatIdx = -1;
+        let seat: Seat | null = null;
+        if (sched.anim === 'sit') {
+          let bd = 7;
+          for (let si = 0; si < SEATS.length; si++) {
+            if (this.seatOwner[si]) continue;
+            const st = SEATS[si], d = Math.hypot(st[0] - sched.at[0], st[1] - sched.at[1]);
+            if (d < bd) { bd = d; seat = st; a.seatIdx = si; }
+          }
+          if (seat) { this.seatOwner[a.seatIdx] = a.def.id; a.char.seatY = seat[3]; }
+          else a.anim = 'idle';
+        }
+        a.pendingDest = seat
+          ? { ...sched, at: [seat[0] - Math.sin(seat[2]) * seat[4], seat[1] - Math.cos(seat[2]) * seat[4]] }
+          : sched;
         if (seat) a.faceYaw = seat[2];
         a.homeHidden = false;
       } else if (a.arrived && a.timer <= 0 && a.reactTimer <= 0) {
         // Micro-behaviour at the destination: stroll to a nearby spot, pause,
-        // face the view / a stall / the sea. Radius keeps them off furniture.
+        // face the view / a stall / the sea. Destination is pushed out of
+        // bench/planter/cafe keep-outs so nobody idles inside furniture.
         a.timer = 4 + a.rng() * 8;
-        if (sched.anim === 'sit') {
-          const seat = nearestSeat(pos.x, pos.z, 1.6);
-          if (seat) a.faceYaw = seat[2];
-        } else {
+        if (sched.anim === 'sit' && a.seatIdx >= 0) {
+          a.faceYaw = SEATS[a.seatIdx][2];
+        } else if (sched.anim !== 'sit') {
           const radius = a.activity === 'exercise' ? 3.4
             : a.activity === 'leisure' ? 1.9 : a.activity === 'work' ? 1.15
             : a.activity === 'shelter' || a.activity === 'home' || a.activity === 'sleep' ? 1.0 : 1.6;
           const ang = a.rng() * Math.PI * 2, r = radius * (0.35 + a.rng() * 0.65);
           const base = sched.at;
-          a.pendingDest = { at: [base[0] + Math.cos(ang) * r, base[1] + Math.sin(ang) * r], state: sched.state, anim: sched.anim };
+          a.pendingDest = { at: pushOutOfFurniture(base[0] + Math.cos(ang) * r, base[1] + Math.sin(ang) * r), state: sched.state, anim: sched.anim };
           a.faceYaw = a.rng() * Math.PI * 2;
         }
       }
@@ -1926,6 +2096,10 @@ export class NPCSystem {
     }
     a.curAnim = anim; a.curSpeed = moving ? moveSpeed : 0;
     a.state = moving && Math.hypot(a.target.x - pos.x, a.target.z - pos.z) > 20 ? 'commute' : a.activity;
+    if (a.seatIdx < 0 || anim !== 'sit') {
+      const [px2, pz2] = pushOutOfFurniture(pos.x, pos.z);
+      pos.x = px2; pos.z = pz2;
+    }
     pos.y = groundHeight(pos.x, pos.z);
     a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw, dt * (fleeing ? 9 : 4.5));
 
@@ -2336,10 +2510,10 @@ export class NPCSystem {
     const lk = a.char.look, h = hashSeed(this.seed, a.def.id, 'hero');
     return {
       skin: a.char.skinTone, hair: lk.hairColor,
-      hairStyle: lk.female ? (lk.hair === 'bun' ? 4 : 2) : (lk.hair === 'buzz' ? 3 : lk.hair === 'sidepart' ? 1 : 0),
+      hairStyle: lk.female ? (lk.hair === 'bun' ? 4 : 2) : (lk.hair === 'buzz' ? 3 : lk.hair === 'sidepart' || lk.hair === 'fringe' ? 1 : 0),
       face: h % 3, shirt: a.char.shirtTone, pants: lk.pants,
       shoes: lk.shoes ?? '#e8e4da',
-      hat: lk.hat === 'cap' ? 1 : lk.hat === 'conical' ? 2 : 0,
+      hat: lk.hat === 'cap' || lk.hat === 'bucket' ? 1 : lk.hat === 'conical' ? 2 : 0,
       glasses: lk.glasses ? 1 : 0,
       backpack: lk.backpack ? 1 + (h % 3) : 0,
       accessory: h % 4 === 0 ? 1 : 0,
@@ -2467,6 +2641,10 @@ export class NPCSystem {
       const a = slot.agent; if (!a) continue;
       const src = a.char.group;
       slot.char.group.position.copy(src.position);
+      // Hero sit clip is authored for a standard chair; lift/lower onto
+      // the actual bench/stool top so the GLB pelvis meets the seat.
+      if (a.curAnim === 'sit')
+        slot.char.group.position.y += clamp(a.char.seatY - 0.485, -0.08, 0.08);
       slot.char.group.rotation.y = src.rotation.y;
       const lk = a.char.look;
       slot.char.group.scale.set(clamp(lk.build, 0.92, 1.08), lk.height, clamp(lk.build, 0.92, 1.08));

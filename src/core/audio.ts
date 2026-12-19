@@ -144,6 +144,19 @@ export class AudioManager {
   private traffic = new Map<string, TrafficVoice>();
   private rand = mulberry(20261218);
   private activeVoices = 0;
+  // Crackle guard: real frame time EMA (Game passes raw dt). When
+  // frames run long the scheduler horizon grows, stale steps are
+  // dropped instead of stacked, layers thin, and the voice cap
+  // shrinks — melody/pad/bass always survive, so music stays
+  // clearly audible instead of muting to dodge the problem.
+  private frameEmaMs = 16;
+  private nodesCreated = 0;
+  private nodesWindowStart = 0;
+  private nodesPerSec = 0;
+  private voicesPeak = 0;
+  private droppedSteps = 0;
+  private lastListenerAt = 0;
+  private lastEngineAt = 0;
   private lastCrashAt = 0;
   private lastHornAt = 0;
   private stepSide = 1;
@@ -402,8 +415,15 @@ export class AudioManager {
   private get isDawnDusk() { return (this.hour >= 5.2 && this.hour < 7) || (this.hour >= 17 && this.hour < 18.4); }
 
   setListener(pos: Vec3Like, forward: Vec3Like, up: Vec3Like = { x: 0, y: 1, z: 0 }) {
+    const moved = Math.hypot(pos.x - this.listenerPos.x, pos.y - this.listenerPos.y,
+      pos.z - this.listenerPos.z);
     this.listenerPos = { ...pos };
     if (!this.ctx) return;
+    // 9 setTargetAtTime calls per frame is pure automation churn on a
+    // weak main thread; 20Hz (or a real move) is inaudibly different.
+    const nowMs = performance.now();
+    if (moved < .4 && nowMs - this.lastListenerAt < 50) return;
+    this.lastListenerAt = nowMs;
     const l = this.ctx.listener;
     const t = this.ctx.currentTime;
     if (l.positionX) {
@@ -526,10 +546,25 @@ export class AudioManager {
     return bus ?? this.sfxGain;
   }
 
+  private voiceCap() {
+    return this.frameEmaMs > 50 ? 18 : this.frameEmaMs > 34 ? 26
+      : this.frameEmaMs > 24 ? 34 : 42;
+  }
+  private countNode() {
+    const now = performance.now();
+    if (now - this.nodesWindowStart >= 1000) {
+      this.nodesPerSec = this.nodesCreated;
+      this.nodesCreated = 0;
+      this.nodesWindowStart = now;
+    }
+    this.nodesCreated++;
+    if (this.activeVoices > this.voicesPeak) this.voicesPeak = this.activeVoices;
+  }
+
   /** Short enveloped oscillator voice. Returns false when capped/not ready. */
   private tone(freq: number, dur = .4, type: OscillatorType = 'sine', gain = .12,
                dest?: AudioNode | null, slideTo = 0, when = 0, attack = .008): boolean {
-    if (!this.ready() || this.activeVoices > 56) return false;
+    if (!this.ready() || this.activeVoices >= this.voiceCap()) return false;
     const ctx = this.ctx!;
     const t0 = ctx.currentTime + Math.max(0, when);
     const osc = ctx.createOscillator();
@@ -541,7 +576,7 @@ export class AudioManager {
     g.gain.exponentialRampToValueAtTime(Math.max(.0002, gain), t0 + attack);
     g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
     osc.connect(g).connect(dest ?? this.sfxGain!);
-    this.activeVoices++;
+    this.activeVoices++; this.countNode();
     osc.onended = () => { this.activeVoices--; try { g.disconnect(); } catch { /* noop */ } };
     osc.start(t0);
     osc.stop(t0 + dur + .05);
@@ -551,7 +586,7 @@ export class AudioManager {
   /** Filtered noise burst (footsteps, crashes, splashes, gusts…). */
   private noiseBurst(dur: number, gain: number, type: BiquadFilterType, freq: number,
                      opts: { q?: number; sweepTo?: number; dest?: AudioNode | null; when?: number; buf?: AudioBuffer | null; rate?: number } = {}): boolean {
-    if (!this.ready() || this.activeVoices > 56) return false;
+    if (!this.ready() || this.activeVoices >= this.voiceCap()) return false;
     const ctx = this.ctx!;
     const t0 = ctx.currentTime + Math.max(0, opts.when || 0);
     const src = ctx.createBufferSource();
@@ -566,7 +601,7 @@ export class AudioManager {
     g.gain.exponentialRampToValueAtTime(Math.max(.0002, gain), t0 + Math.min(.02, dur * .25));
     g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
     src.connect(filter).connect(g).connect(opts.dest ?? this.sfxGain!);
-    this.activeVoices++;
+    this.activeVoices++; this.countNode();
     src.onended = () => { this.activeVoices--; try { g.disconnect(); } catch { /* noop */ } };
     src.start(t0, this.rand() * 2);
     src.stop(t0 + dur + .05);
@@ -727,13 +762,15 @@ export class AudioManager {
     const rainSparse = 1 - this.rainLevel * .35;
     const rng = mulberry(this.melodySeed * 7919 + bar * 104729 + step * 1299709);
 
+    const thin = this.frameEmaMs > 34; // long frames: fewer voices
     if (step === 0) {
       // Pad: two detuned triangles + fifth, slow attack, through reverb.
+      // Under load the detune layer goes first; root/third/fifth stay.
       const padGain = .028 + inten * .02;
       for (const semi of [0, third, 7, 12]) {
         const f = NOTE(chordRoot + 12 + semi);
         this.tone(f, 3.4, 'triangle', padGain * (semi === 12 ? .5 : 1), this.musicGain, 0, when, .5);
-        this.tone(f * 1.003, 3.4, 'sine', padGain * .55, this.musicGain, 0, when, .6);
+        if (!thin) this.tone(f * 1.003, 3.4, 'sine', padGain * .55, this.musicGain, 0, when, .6);
       }
       if (this.reverb) this.tone(NOTE(chordRoot + 19), 3.2, 'sine', padGain * .5, this.reverb, 0, when, .7);
     }
@@ -754,8 +791,8 @@ export class AudioManager {
       const bright = this.district === 'market' || this.mood === 'activity';
       const g = .026 + inten * .02;
       this.tone(NOTE(midi), bright ? .5 : .9, bright ? 'triangle' : 'sine', g, this.musicGain, 0, when, .006);
-      this.tone(NOTE(midi) * 2, .3, 'sine', g * .3, this.musicGain, 0, when, .004);
-      if ((this.mood === 'night' || this.mood === 'menu') && this.delay) {
+      if (!thin) this.tone(NOTE(midi) * 2, .3, 'sine', g * .3, this.musicGain, 0, when, .004);
+      if (!thin && (this.mood === 'night' || this.mood === 'menu') && this.delay) {
         this.tone(NOTE(midi), .8, 'sine', g * .7, this.delay, 0, when, .006);
       }
     }
@@ -763,7 +800,7 @@ export class AudioManager {
     if (inten > .52) {
       if (step % 8 === 0 || step % 8 === 4) this.tone(96, .16, 'sine', .05 * inten, this.musicGain, 48, when, .004); // kick-ish
       if (step % 8 === 4) this.noiseBurst(.12, .02 * inten, 'bandpass', 1800, { dest: this.musicGain, when, buf: this.pinkBuf });
-      if (step % 2 === 1) this.noiseBurst(.04, .008 * inten, 'highpass', 6500, { dest: this.musicGain, when });
+      if (!thin && step % 2 === 1) this.noiseBurst(.04, .008 * inten, 'highpass', 6500, { dest: this.musicGain, when });
       if (this.mood === 'tension' && step % 4 === 2) this.tone(NOTE(chordRoot + 12), .18, 'square', .012, this.musicGain, 0, when, .004);
     }
     // Occasional high shimmer at dawn/dusk and by the sea.
@@ -777,8 +814,21 @@ export class AudioManager {
     this.intensity = lerp(this.intensity, this.intensityTarget, 1 - Math.exp(-dt * .7));
     const { tempo } = this.progression();
     const stepDur = 60 / tempo / 4;
-    if (this.nextStepAt < this.ctx!.currentTime - .25) this.nextStepAt = this.ctx!.currentTime + .05;
-    while (this.nextStepAt < this.ctx!.currentTime + .18) {
+    const now = this.ctx!.currentTime;
+    // Drop steps that are already in the past instead of firing them
+    // all at once (the stacked-notes crackle after a long frame).
+    while (this.nextStepAt < now - .04) {
+      this.nextStepAt += stepDur;
+      this.musicStep++;
+      if (this.musicStep >= 16) { this.musicStep = 0; this.bar++; }
+      this.droppedSteps++;
+    }
+    // Horizon grows with real frame time so a 100ms frame cannot
+    // starve the scheduler; capped steps per update bound node churn.
+    const horizon = clamp(this.frameEmaMs / 1000 * 2.2, .22, .65);
+    let scheduled = 0;
+    while (this.nextStepAt < now + horizon && scheduled < 10) {
+      scheduled++;
       if (this.musicStep === 0 && this.pendingMood !== this.mood) {
         // State changes land on the bar line — no harmonic jump cuts.
         this.mood = this.pendingMood;
@@ -879,6 +929,10 @@ export class AudioManager {
   private applyEngine(state: VehicleAudioState) {
     const e = this.engine;
     if (!e || !this.ctx) return;
+    // ~17 automation writes per call; 30Hz is plenty for engine params.
+    const nowMs = performance.now();
+    if (nowMs - this.lastEngineAt < 33) return;
+    this.lastEngineAt = nowMs;
     const t = this.ctx.currentTime;
     const p = profileFor(e.kind);
     const rpm = clamp01(state.rpm ?? .18);
@@ -1248,6 +1302,9 @@ export class AudioManager {
   update(dt: number) {
     if (!this.ctx || !this.unlocked) return; // never creates a context
     if (this.ctx.state !== 'running') return;
+    // dt is the RAW frame time (Game passes it uncapped): the EMA
+    // drives scheduler horizon / layer thinning / voice cap.
+    if (dt > 0 && dt < 2) this.frameEmaMs = this.frameEmaMs * .85 + dt * 1000 * .15;
     const step = clamp(dt, 0, .1);
     this.updateMusic(step);
 
@@ -1303,6 +1360,11 @@ export class AudioManager {
       engineKind: this.engine?.kind || null,
       trafficVoices: this.traffic.size,
       activeVoices: this.activeVoices,
+      voiceCap: this.voiceCap(),
+      voicesPeak: this.voicesPeak,
+      nodesPerSec: this.nodesPerSec,
+      droppedSteps: this.droppedSteps,
+      frameEmaMs: Math.round(this.frameEmaMs),
       settings: { ...this.settings },
     };
   }

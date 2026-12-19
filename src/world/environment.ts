@@ -299,7 +299,7 @@ export class Environment {
    // Sunset contrast: stronger key sun, weaker hemisphere/IBL fill. The old
    // hemi .72 + env .52 washed every surface to the same value (flat/kid);
    // shaded sides now actually fall off and raking light models relief.
-   sunset:{top:'#2a4a74',mid:'#7d8fa0',bot:'#eec088',sun:'#eda96e',sunI:3.95,hemiSky:'#9ab6cc',hemiGnd:'#5d5044',hemi:.58,fog:'#a3947c',fogNear:260,fogFar:930,cloud:'#f0cda0',farFar:'#a89c84',farMid:'#7d8f8c',farNear:'#5a6e6a',city:'#5d6e72',env:.44,cloudOp:.95},
+   sunset:{top:'#2a4a74',mid:'#7d8fa0',bot:'#eec088',sun:'#f0bc8a',sunI:4.05,hemiSky:'#9ab6cc',hemiGnd:'#5d5044',hemi:.52,fog:'#9d9078',fogNear:260,fogFar:930,cloud:'#f0cda0',farFar:'#a89c84',farMid:'#7d8f8c',farNear:'#5a6e6a',city:'#5d6e72',env:.4,cloudOp:.95},
    rain:{top:'#5d6d7a',mid:'#85929a',bot:'#a8a89c',sun:'#c8cdd0',sunI:1.55,hemiSky:'#93a5b0',hemiGnd:'#4c5044',hemi:.66,fog:'#929c98',fogNear:60,fogFar:380,cloud:'#78858e',farFar:'#8b979c',farMid:'#75868c',farNear:'#5f727c',city:'#54666e',env:.18,cloudOp:1.5},
    night:{top:'#0c1a2c',mid:'#203850',bot:'#38506a',sun:'#b4cce8',sunI:1.08,hemiSky:'#46637e',hemiGnd:'#2a332c',hemi:.63,fog:'#1e3246',fogNear:95,fogFar:540,cloud:'#42586e',farFar:'#364e64',farMid:'#2c4258',farNear:'#243a4e',city:'#203446',env:.18,cloudOp:.5},
    rainNight:{top:'#070f1a',mid:'#142634',bot:'#223a4c',sun:'#93b2cf',sunI:.6,hemiSky:'#2e4456',hemiGnd:'#1e2622',hemi:.38,fog:'#12222f',fogNear:55,fogFar:340,cloud:'#2e4254',farFar:'#263c50',farMid:'#1e3244',farNear:'#1a2c3e',city:'#162636',env:.06,cloudOp:.7}}[p];

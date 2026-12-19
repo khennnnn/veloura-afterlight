@@ -402,12 +402,12 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // was sub-pixel on the face's share of the atlas, hence clay.
       m.roughnessMap = cloneTex(skinRoughTexture(), 8, 8) ?? m.roughnessMap;
       m.bumpMap = cloneTex(skinBumpTexture(), 11, 11) ?? null;
-      m.bumpScale = src.name === 'Skin' ? 0.5 : 0.22;
+      m.bumpScale = src.name === 'Skin' ? 0.7 : 0.3;
       m.envMapIntensity = 0.24;
       // Living skin needs a broad, broken specular response; the old
       // near-zero values flattened it, while clearcoat stays minimal
       // so it does not turn glossy/plastic under a studio key.
-      pm.specularIntensity = 0.46;
+      pm.specularIntensity = 0.38;
       pm.clearcoat = 0.035; pm.clearcoatRoughness = 0.72;
       pm.sheen = 0.2; pm.sheenRoughness = 0.76;
       pm.sheenColor = new THREE.Color(0x9a5a44);
@@ -423,9 +423,10 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
                 + velNoise(vMapUv * 520.0) * 0.32
                 + velNoise(vMapUv * 1180.0) * 0.18;
               float blood = velNoise(vMapUv * 78.0 + 7.3);
+              ${src.name === 'Mouth' ? 'diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.18, 0.72, 0.74), 0.55);' : ''}
               float pore = velNoise(vMapUv * 1750.0 + 3.1);
               float porePit = smoothstep(0.72, 0.94, pore);
-              diffuseColor.rgb *= 0.865 + mottle * 0.24;
+              diffuseColor.rgb *= 0.9 + mottle * 0.17;
               diffuseColor.rgb *= 0.975 + pore * 0.045 - porePit * 0.055;
               diffuseColor.rgb = mix(diffuseColor.rgb,
                 diffuseColor.rgb * vec3(1.07, 0.93, 0.89), smoothstep(0.48, 0.86, blood) * 0.3);
@@ -440,7 +441,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.44, 0.17, 0.095) * fres * 0.21;
             }`);
       };
-      m.customProgramCacheKey = () => 'vel-skin';
+      m.customProgramCacheKey = () => src.name === 'Mouth' ? 'vel-mouth' : 'vel-skin';
       break;
     }
     case 'Hair': {
@@ -454,19 +455,19 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       // 0.12 cutoff + smoothstep(0.02, 0.27) remap filled every gap).
       m.roughness = 0.62;
       m.bumpMap = cloneTex(strandTexture(), 2, 1.5) ?? null;
-      m.bumpScale = 0.03;
-      m.alphaTest = src.map ? 0.28 : 0;
+      m.bumpScale = 0.05;
+      m.alphaTest = src.map ? 0.35 : 0;
       m.alphaToCoverage = true;
       m.depthWrite = true;
       m.transparent = false;
       if (m.map) m.map.anisotropy = 8;
       // More env/sheen separation for crown/back, but anisotropy is
       // reduced: at 0.45 it blew whole Vy crown locks to white patches.
-      m.envMapIntensity = 0.3;
-      pm.sheen = 0.42; pm.sheenRoughness = 0.52;
+      m.envMapIntensity = 0.2;
+      pm.sheen = 0.38; pm.sheenRoughness = 0.46;
       pm.sheenColor = new THREE.Color(0x6b4a30);
-      pm.specularIntensity = 0.36;
-      pm.anisotropy = 0.24;
+      pm.specularIntensity = 0.26;
+      pm.anisotropy = 0.14;
       // Secondary hair motion: tips lag/sway in the vertex shader
       // (locks are rigidly skinned to Head, so without this the hair
       // is glued to the skull during gait/turns).
@@ -495,21 +496,21 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               // card UVs (shipped glTF): v=1 root -> v=0 tip; u spans one
               // atlas variant (4 across), so fract(u*4) is bundle space.
               float bu = fract(vMapUv.x * 4.0);
-              float strand = velNoise(vec2(bu * 24.0, vMapUv.y * 5.0));
+              float strand = velNoise(vec2(bu * 64.0, vMapUv.y * 4.0));
               float clump = velNoise(vec2(bu * 6.0, vMapUv.y * 2.5));
               float rootShade = 0.78 + 0.22 * smoothstep(1.0, 0.6, vMapUv.y);
               float shaft = smoothstep(0.22, 0.55, vMapUv.y)
                 * smoothstep(0.96, 0.62, vMapUv.y);
-              diffuseColor.rgb *= (0.84 + strand * 0.16 + clump * 0.13)
+              diffuseColor.rgb *= (0.9 + strand * 0.1 + clump * 0.1)
                 * rootShade;
               diffuseColor.rgb += diffuseColor.rgb * vec3(0.38, 0.22, 0.11)
                 * shaft * strand;
               // soften only the bundle edge for alpha-to-coverage;
               // gaps (alpha ~0) stay discarded at the 0.28 cutoff
-              diffuseColor.a = smoothstep(0.1, 0.58, diffuseColor.a);
+              diffuseColor.a = smoothstep(0.18, 0.62, diffuseColor.a);
             }`);
       };
-      m.customProgramCacheKey = () => 'vel-hair7';
+      m.customProgramCacheKey = () => 'vel-hair9';
       break;
     }
     case 'HairUnder': {
@@ -550,14 +551,14 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               vec2 c2 = vec2(0.704, 0.297);
               float d1 = distance(vMapUv, c1);
               float d2 = distance(vMapUv, c2);
-              vec2 ctr = d1 < d2 ? c1 : c2;
+              vec2 ctr = (d1 < d2 ? c1 : c2) + vec2(0.0, 0.03);
               float d = min(d1, d2);
               vec2 rel = vMapUv - ctr;
               float ang = atan(rel.y, rel.x);
               // Rendered iris is shrunk well inside the texture disc:
               // the stock iris fills the whole eye opening (doll read);
               // adult eyes show sclera above/below the iris.
-              float iris = smoothstep(0.086, 0.076, d);
+              float iris = smoothstep(0.076, 0.068, d);
               float pupil = smoothstep(0.034, 0.026, d);
               float limbal = smoothstep(0.045, 0.082, d);
               float striae = velNoise(vec2(ang * 14.0, d * 60.0)) * 0.6
@@ -575,7 +576,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               // rel.y < 0 is up): the lid must cover the top of the iris
               // or the eye stares like a doll marble.
               float lidShadow = smoothstep(-0.01, -0.085, rel.y);
-              eyeCol *= 1.0 - lidShadow * 0.42;
+              eyeCol *= 1.0 - lidShadow * 0.52;
               float lidLine = exp(-pow((rel.y + 0.062) / 0.012, 2.0))
                 * smoothstep(0.13, 0.05, abs(rel.x));
               eyeCol = mix(eyeCol, vec3(0.16, 0.09, 0.07), lidLine * 0.55);
@@ -618,8 +619,8 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               // vertical fold streaks + stronger range: flat panels were
               // the clay read on the white shirt / dark trousers
               float folds = velNoise(vec2(vMapUv.x * 90.0, vMapUv.y * 5.0));
-              diffuseColor.rgb *= 0.885 + grain * 0.08 + drape * 0.09
-                + folds * 0.045;
+              diffuseColor.rgb *= 0.85 + grain * 0.09 + drape * 0.12
+                + folds * 0.07;
             }`);
       };
       m.customProgramCacheKey = () => 'vel-cloth';
@@ -664,15 +665,15 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
     }
     case 'Eyebrows': {
       // softer, less painted-on brows
-      m.roughness = 1; m.alphaTest = 0.16; m.depthWrite = false;
-      m.transparent = true; m.opacity = 0.88;
+      m.roughness = 1; m.alphaTest = 0.09; m.depthWrite = false;
+      m.transparent = true; m.opacity = 1;
       m.envMapIntensity = 0.1;
       break;
     }
     case 'Eyelashes': {
       // stock lashes are doll-thick; cut the sparse fringe of the card
-      m.roughness = 0.85; m.alphaTest = 0.45; m.depthWrite = false;
-      m.transparent = true; m.opacity = 0.75;
+      m.roughness = 0.85; m.alphaTest = 0.34; m.depthWrite = false;
+      m.transparent = true; m.opacity = 0.92;
       m.envMapIntensity = 0.1;
       break;
     }
@@ -1170,6 +1171,10 @@ export class Character {
   private glbMorphMeshes: THREE.Mesh[] = [];
   private glbOwnedGeos: THREE.BufferGeometry[] = [];
   private glbFingerBind = new Map<string, THREE.Quaternion>();
+  // Bind quats for bones the mocap clips do not drive (clavicles,
+  // Spine1): reset to bind each frame before offsetting, so life-layer
+  // rotations on them never accumulate into a zombie pose.
+  private glbBindQuat = new Map<string, THREE.Quaternion>();
   private glbRate = 1;
   // Locomotion blend space (idle/walk/run weighted by speed, phase
   // synced) + turn/accel lean state. The old single-clip crossfade
@@ -1468,6 +1473,8 @@ export class Character {
       // claw at rest; the life layer relaxes them back toward bind.
       if (/Hand(Thumb|Index|Middle|Ring|Pinky)[1-4]$/.test(o.name))
         this.glbFingerBind.set(o.name, o.quaternion.clone());
+      if (['LeftShoulder', 'RightShoulder', 'Spine1'].includes(o.name))
+        this.glbBindQuat.set(o.name, o.quaternion.clone());
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
       m.receiveShadow = true;
@@ -1531,7 +1538,7 @@ export class Character {
     // so the result reads as skin, not spray tan, at any chosen tone.
     const skinCorrect = (c: THREE.Color) => {
       const lum = c.r * 0.35 + c.g * 0.45 + c.b * 0.2;
-      c.lerp(new THREE.Color(lum, lum, lum), 0.5);
+      c.lerp(new THREE.Color(lum, lum, lum), 0.62);
       c.r *= 0.95; c.g *= 1.03; c.b *= 1.2;
       return c.multiplyScalar(0.98);
     };
@@ -1542,9 +1549,9 @@ export class Character {
         // (blazer over blouse) fold to solid factors whose luminance keeps
         // the pieces apart under one tint colour.
         case 'Shirt': m.color.copy(new THREE.Color(a.shirt))
-          .multiplyScalar(0.72 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.55, 1)); break;
+          .multiplyScalar(0.58 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.55, 1)); break;
         case 'Blouse': m.color.copy(new THREE.Color(a.shirt))
-          .lerp(new THREE.Color(0xffffff), 0.4).multiplyScalar(0.84); break;
+          .lerp(new THREE.Color(0xffffff), 0.08).multiplyScalar(0.66); break;
         case 'Pants': m.color.copy(new THREE.Color(a.pants))
           .multiplyScalar(1.24 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.62, 1)); break;
         case 'Shoes': case 'Sneaker leather': m.color.copy(new THREE.Color(a.shoes))
@@ -1558,7 +1565,7 @@ export class Character {
         case 'Skin': case 'Mouth':
           m.color.copy(skinCorrect(base.clone().multiply(ratio(a.skin, '#c98d64', 0.45, 1.35)))); break;
         // stock hair factor is near-black; lift it so strands/sheen can read
-        case 'Hair': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(1.12); break;
+        case 'Hair': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(1.32); break;
         case 'HairUnder': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 6)).multiplyScalar(1.18); break;
         case 'Eyebrows': m.color.copy(base).multiply(ratio(a.hair, '#241a16', 0.3, 3)).multiplyScalar(1.1); break;
         case 'Eyes': m.color.setRGB(0.93, 0.91, 0.89); break;
@@ -1886,7 +1893,7 @@ export class Character {
         hipsBone.getWorldPosition(bw); hipsBone.getWorldQuaternion(bq);
         hips = new THREE.Group();
         hips.quaternion.copy(bq.invert());
-        hips.position.copy(new THREE.Vector3(0, 1.035, 0.004).sub(bw).applyQuaternion(hips.quaternion));
+        hips.position.copy(new THREE.Vector3(0, 1.012, 0.004).sub(bw).applyQuaternion(hips.quaternion));
         hipsBone.add(hips);
         this.accessoryHolders.push(hips);
       }
@@ -1897,24 +1904,24 @@ export class Character {
         // and the 5 cm band read as a plank. Tapered top follows the
         // waist; stitch seams top/bottom sell it as leather.
         const belt = new THREE.Mesh(loft([
-          { y: -0.021, rx: 0.1735, rz: 0.1385 },
-          { y: 0.0, rx: 0.1745, rz: 0.1395 },
-          { y: 0.021, rx: 0.17, rz: 0.136 },
+          { y: -0.016, rx: 0.16, rz: 0.126 },
+          { y: 0.0, rx: 0.161, rz: 0.127 },
+          { y: 0.016, rx: 0.157, rz: 0.124 },
         ], { seg: 40, exp: 2.4, uvRep: 3 }), beltM);
         belt.castShadow = true;
         hips.add(belt);
         const stitchM = M(mat('#a8875e', 0.85));
-        for (const sy of [-0.016, 0.016]) {
+        for (const sy of [-0.012, 0.012]) {
           const seamPts: V3[] = [];
           for (let i = 0; i <= 24; i++) {
             const ang = (i / 24) * Math.PI * 2;
-            seamPts.push([Math.sin(ang) * 0.1755, sy, Math.cos(ang) * 0.1405]);
+            seamPts.push([Math.sin(ang) * 0.162, sy, Math.cos(ang) * 0.128]);
           }
           this.detail(seam(hips, seamPts, 0.0011, stitchM));
         }
         const buckleM = M(mat('#8a8f94', 0.42, { metal: 0.7, desat: 0 }));
-        rbox(hips, [0.036, 0.024, 0.007], 0.004, buckleM, [0, 0.001, 0.1395]);
-        rbox(hips, [0.023, 0.013, 0.004], 0.003, beltM, [0, 0.001, 0.1425]);
+        rbox(hips, [0.034, 0.022, 0.007], 0.004, buckleM, [0, 0.001, 0.127]);
+        rbox(hips, [0.022, 0.012, 0.004], 0.003, beltM, [0, 0.001, 0.13]);
       }
     }
     if (a.backpack > 0) {
@@ -2042,7 +2049,7 @@ export class Character {
     this.mixer.update(dt);
     this.glbLifeLayer(anim, speed);
     // Hair secondary motion: tips trail speed, sway with gait, lag turns.
-    const hairAmp = this.glbVariant === 'vy' ? 1 : 0.45;
+    const hairAmp = this.glbVariant === 'vy' ? 1.7 : 0.45;
     const swayX = (Math.sin(this.gaitPhase * Math.PI * 2) * 0.009
       * clamp(speed / 3, 0, 1.4) - this.yawRate * 0.012) * hairAmp;
     const swayZ = (-clamp(speed * 0.0045, 0, 0.026)
@@ -2114,6 +2121,11 @@ export class Character {
     // Soft elbows + wrist lag: mocap arms hang/run with locked elbows and
     // rigid wrists, a big part of the stiff read. Small local offsets
     // only; locomotion keeps the authored swing.
+    // Undriven bones: back to bind, then life offsets below.
+    for (const [name, bind] of this.glbBindQuat) {
+      const b = this.glbBones.get(name);
+      if (b) b.quaternion.copy(bind);
+    }
     if (!fading) {
       const elbow = anim === 'idle' || anim === 'crouch' || anim === 'sit'
         || anim === 'passenger' ? -0.11
@@ -2132,7 +2144,7 @@ export class Character {
         // pelvis roll + spine counter-rotation + head stabilization
         rot('Hips', 0, sway * 0.035 * effort, Math.cos(gp) * 0.028 * effort);
         rot('Spine', 0.02 * effort, -sway * 0.045 * effort, -Math.cos(gp) * 0.02 * effort);
-        rot('Spine2', 0.015 + 0.045 * effort, sway * 0.03 * effort, 0);
+        rot('Spine2', 0.015 + 0.075 * effort, sway * 0.035 * effort, 0);
         rot('Neck', -0.02 * effort, -sway * 0.02 * effort, Math.cos(gp) * 0.012 * effort);
         // head counter-bob at twice stride freq sells weight transfer
         rot('Head', -0.01 - 0.03 * effort + Math.sin(gp * 2) * 0.012 * effort,
@@ -2143,10 +2155,31 @@ export class Character {
         // and the leg bones in idle below.
         // arm swing amplification + elbow pump (mocap arms hang stiff);
         // slight L/R asymmetry so the swing is not metronome-mirrored
-        rot('LeftArm', sway * 0.075 * effort, 0, 0.015);
-        rot('RightArm', -sway * 0.064 * effort, 0, -0.015);
+        rot('LeftArm', sway * 0.1 * effort, 0, 0.02);
+        rot('RightArm', -sway * 0.088 * effort, 0, -0.02);
+        // clavicles roll/swing with the arm swing (bind-reset above):
+        // locked shoulders were a core stiff read in walk/run
+        rot('LeftShoulder', sway * 0.055 * effort, sway * 0.03 * effort,
+          Math.cos(gp) * 0.035 * effort);
+        rot('RightShoulder', -sway * 0.055 * effort, -sway * 0.03 * effort,
+          Math.cos(gp) * 0.035 * effort);
+        rot('Spine1', 0.012 * effort, -sway * 0.03 * effort, 0);
         rot('LeftForeArm', -0.06 * effort - Math.max(0, sway) * 0.1 * effort, 0, 0);
         rot('RightForeArm', -0.055 * effort - Math.max(0, -sway) * 0.09 * effort, 0, 0);
+        // Legs: mocap retarget splays the feet (measured walk toe-out
+        // L +10..23°, run stance 0.33m vs 0.22m hips — the 'chân bè'
+        // read from behind). Adduct the hips slightly and counter-yaw
+        // the feet toward the travel direction; knees track inward
+        // with the thigh. Mixer rewrites leg bones every loco frame,
+        // so these offsets never accumulate.
+        // Walk clip carries the toe-out; run clip is already near
+        // neutral, so scale by walk weight or run goes toe-in.
+        const legFix = effort * (0.25 + 0.75 * this.locoW.walk);
+        const adduct = 0.028 * legFix;
+        rot('LeftUpLeg', 0, 0.05 * legFix, -adduct);
+        rot('RightUpLeg', 0, -0.05 * legFix, adduct);
+        rot('LeftFoot', 0, 0.07 * legFix, 0);
+        rot('RightFoot', 0, -0.07 * legFix, 0);
         const hips = this.glbBones.get('Hips');
         if (hips) {
           hips.position.x += sway * 0.011 * effort;
@@ -2200,10 +2233,13 @@ export class Character {
       rot('Spine2', breath * 0.015, shift * 0.022, shift * 0.018);
       rot('Neck', breath * 0.006, 0, -shift * 0.013);
       // head micro-motion: slow wander + tiny tremor, never frozen
-      rot('Head', 0.035 + Math.sin(t * 0.53 + 1.2) * 0.02 + Math.sin(t * 2.3) * 0.0035,
+      rot('Head', 0.008 + Math.sin(t * 0.53 + 1.2) * 0.02 + Math.sin(t * 2.3) * 0.0035,
         Math.tanh(Math.sin(t * 0.21) + Math.sin(t * 0.083) * 0.7) * 0.062
           + Math.sin(t * 1.9 + 0.7) * 0.004,
         Math.sin(t * 0.31) * 0.02);
+      rot('LeftShoulder', breath * 0.012, 0, 0.018 - Math.max(0, shift) * 0.02);
+      rot('RightShoulder', breath * 0.012, 0, -0.012 + Math.max(0, -shift) * 0.02);
+      rot('Spine1', breath * 0.008, shift * 0.014, shift * 0.01);
       rot('LeftArm', Math.sin(t * 0.87) * 0.02, 0, breath * 0.012 - Math.max(0, shift) * 0.022);
       rot('RightArm', Math.sin(t * 0.79 + 1.7) * 0.02, 0, -breath * 0.012 + Math.max(0, -shift) * 0.022);
       const hips = this.glbBones.get('Hips');
@@ -2233,13 +2269,13 @@ export class Character {
     const fixT = clamp((t % fixDur) / 0.07, 0, 1);
     const fixEase = fixT * fixT * (3 - 2 * fixT);
     const loco = anim === 'walk' || anim === 'run' || anim === 'sprint';
-    const gazeAmpX = loco ? 0.07 : 0.15, gazeAmpY = loco ? 0.03 : 0.06;
+    const gazeAmpX = loco ? 0.05 : 0.055, gazeAmpY = loco ? 0.025 : 0.045;
     const gazeX = (fixHash(fixSeg - 1, 1)
       + (fixHash(fixSeg, 1) - fixHash(fixSeg - 1, 1)) * fixEase) * gazeAmpX;
     const gazeY = (fixHash(fixSeg - 1, 2)
       + (fixHash(fixSeg, 2) - fixHash(fixSeg - 1, 2)) * fixEase) * gazeAmpY
       + (loco ? Math.sin(this.gaitPhase * Math.PI * 4) * 0.012 : 0)
-      + 0.018; // resting gaze slightly down, not level-staring
+      - 0.028; // resting gaze slightly down (sign: +rot.x looks up)
     rot('LeftEye', gazeY, gazeX, 0);
     rot('RightEye', gazeY, gazeX, 0);
     // Procedural blink (the clips do not reliably drive it): ~every 3.7 s
@@ -2259,8 +2295,8 @@ export class Character {
       if (d.mouthUpperUp !== undefined) inf[d.mouthUpperUp] = 0;
       if (d.noseSneerLeft !== undefined) inf[d.noseSneerLeft] = 0;
       if (d.noseSneerRight !== undefined) inf[d.noseSneerRight] = 0;
-      if (d.eyeSquintLeft !== undefined) inf[d.eyeSquintLeft] = smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
-      if (d.eyeSquintRight !== undefined) inf[d.eyeSquintRight] = smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
+      if (d.eyeSquintLeft !== undefined) inf[d.eyeSquintLeft] = 0.16 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
+      if (d.eyeSquintRight !== undefined) inf[d.eyeSquintRight] = 0.16 + smile * 0.18 + (anim === 'run' || anim === 'sprint' ? 0.1 : 0);
       if (d.eyeBlinkLeft !== undefined) inf[d.eyeBlinkLeft] = blink;
       if (d.eyeBlinkRight !== undefined) inf[d.eyeBlinkRight] = blink;
       if (d.browInnerUp !== undefined) inf[d.browInnerUp] = anim === 'wave' ? 0.1 : 0.015 + Math.max(0, Math.sin(t * 0.31)) * 0.03;
@@ -2272,7 +2308,7 @@ export class Character {
       // Barely-there eyeWide: the previous 0.05-0.08 plus the shader
       // lid shadow absence made both heroes stare. Squint carries
       // the relaxed lid instead.
-      const wide = this.glbVariant === 'vy' ? 0.025 : 0.015;
+      const wide = 0; // eyeWide = doll stare; squint carries the lid
       if (d.eyeWideLeft !== undefined) inf[d.eyeWideLeft] = wide;
       if (d.eyeWideRight !== undefined) inf[d.eyeWideRight] = wide;
       if (this.glbVariant !== 'vy') {
@@ -2290,7 +2326,7 @@ export class Character {
     for (const g of this.glbOwnedGeos) g.dispose();
     this.glbOwnedGeos = [];
     this.glbMats = []; this.hairUniforms = []; this.glbBaseColor.clear(); this.glbBones.clear(); this.glbFingerBind.clear();
-    this.glbDetailMeshes = []; this.glbMorphMeshes = []; this.glbTailMeshes = []; this.actions.clear(); this.currentClip = '';
+    this.glbDetailMeshes = []; this.glbMorphMeshes = []; this.glbTailMeshes = []; this.glbBindQuat.clear(); this.actions.clear(); this.currentClip = '';
     this.glbVariant = null; this.glbState = 'procedural';
   }
 
@@ -3044,7 +3080,7 @@ export class Character {
     const packDark = M(mat(shade(base, -0.02), 0.96, { tex: 'ripstop', repeat: 3, desat: 0.04, dl: 0.03, vcol: true }));
     const strapM = M(mat(shade(base, -0.045), 0.95, { tex: 'weave', repeat: 2 }));
     const pack = new THREE.Group();
-    pack.position.set(0, 0.185, -0.124);
+    pack.position.set(0, 0.168, -0.104);
     pack.scale.set(0.8, 0.8, 0.68);
     pack.rotation.x = 0.04;
     const body = new THREE.Mesh(loft([
@@ -3118,9 +3154,9 @@ export class Character {
     for (const s of [-1, 1]) {
       const strap = new THREE.Mesh(ribbon(
         [
-          [s * 0.074, 0.41, -0.125], [s * 0.112, 0.436, -0.04], [s * 0.128, 0.418, 0.034],
-          [s * 0.137, 0.33, 0.076], [s * 0.134, 0.17, 0.074], [s * 0.154, 0.03, 0.016],
-          [s * 0.144, -0.035, -0.08],
+          [s * 0.074, 0.385, -0.118], [s * 0.108, 0.408, -0.045], [s * 0.124, 0.4, 0.028],
+          [s * 0.134, 0.325, 0.068], [s * 0.131, 0.17, 0.066], [s * 0.142, 0.085, 0.0],
+          [s * 0.128, 0.095, -0.055],
         ],
         [
           [0, 0.45, -1], [s * 0.15, 1, -0.25], [s * 0.35, 0.55, 1], [s * 0.5, 0.05, 1],
