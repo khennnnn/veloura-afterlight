@@ -74,6 +74,7 @@ document.addEventListener('click',function(e){
  var b=e.target.closest&&e.target.closest('#menu button');
  if(!b)return;
  window.__pendingMenuClick=b.id;
+ if(!b.dataset.label)b.dataset.label=b.innerHTML;
  b.textContent='Đang tải…';
 },true);
 </script>
