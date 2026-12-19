@@ -26,7 +26,10 @@ export type GameEvents={toast:string;dialogue:{name:string;text:string};state:an
 const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
 const UP=V3(0,1,0);
 export class Game {
- renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder=new CityBuilder(); npcs=new NPCSystem(undefined,true); worldReady=false; bootStage='menu'; bootMs:Record<string,number>={}; bootSliceMaxMs=0; bootSlices=0; private bootBudgetMs=8; private frameEmaMs=16; private bootHoldUntil=0; private menuCamT=0; private menuCamFrom=V3(0,8,34); private worldReadyResolve!:()=>void; private worldReadyPromise=new Promise<void>(r=>{this.worldReadyResolve=r;}); whenWorldReady(){return this.worldReadyPromise;}
+ renderer:THREE.WebGLRenderer; camera:THREE.PerspectiveCamera; env=new Environment(); city:CityBuilder=new CityBuilder(); npcs=new NPCSystem(undefined,true); worldReady=false; bootStage='menu'; bootMs:Record<string,number>={}; bootSliceMaxMs=0; bootSlices=0; bootProgress=0; bootStageLabel='Đang mở Vịnh Dương'; bootError=''; private bootBudgetMs=8; private entryBoost=false; private frameEmaMs=16; private bootHoldUntil=0; private menuCamT=0; private menuCamFrom=V3(0,8,34); private worldReadyResolve!:()=>void; private worldReadyReject!:(e:Error)=>void; private worldReadyPromise=new Promise<void>((r,j)=>{this.worldReadyResolve=r;this.worldReadyReject=j;}); whenWorldReady(){return this.worldReadyPromise;}
+ // (handled branch: a boot failure must not surface as unhandledrejection
+ // before the entry flow attaches its own await)
+ private bootPromiseGuard=this.worldReadyPromise.catch(()=>{});
  input=new InputManager(); saveSys=new SaveSystem(); save:SaveData; quality:QualityManager; profiler=new Profiler(); audio=new AudioManager();
  net=new NetClient(); voice:VoiceChat; events=new EventBus<GameEvents>(); ecs=new ECS(); assets=new AssetManager();
  player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
@@ -71,7 +74,7 @@ export class Game {
  private onVisibility=()=>{ this.pacer.reset(); this.last=performance.now();
    if(document.hidden&&this.benchmarkUntil)this.finishBenchmark(true); };
  private particles:THREE.Points; private particlePool:ObjectPool<{pos:THREE.Vector3;vel:THREE.Vector3;life:number}>;
- private skidPool:ObjectPool<any>; private skidTimer=0; private stepTimer=0; private benchmarkUntil=0; fpsCap=0; debug=false;
+ private skidPool:ObjectPool<any>; private skidTimer=0; private stepTimer=0; private benchmarkUntil=0; fpsCap=0; debug=false; debugTimeScale=1;
  activity:any=null; eventHistory:{id:string;at:number}[]=[]; eventTimer=45; private interactCooldown=0;
  // --- Mechanic engine (vòng C): one real gameplay run at a time, composed of
  // stages (race/carry/sequence/fishing/photo/stealth/escort/coop/hunt/...).
@@ -95,6 +98,11 @@ export class Game {
   // With autoReset on, info.render only describes the LAST pass (the
   // fullscreen OutputPass quad: 1 call / 1 triangle) — a lying profiler.
   this.renderer.info.autoReset=false;
+  // Production: shader error diagnostics (getProgramInfoLog /
+  // getShaderInfoLog / LINK_STATUS on first use of every program)
+  // synchronously wait for link completion — measured as multi-second
+  // main-thread stalls on weak GPUs / SwiftShader during entry.
+  this.renderer.debug.checkShaderErrors=false;
   this.camera=new THREE.PerspectiveCamera(58,innerWidth/innerHeight,.1,1600);this.camera.position.set(0,8,34);
   // IBL is owned by environment.ts: a painted-canvas fallback now, the CC0
   // sunset HDRI once it loads (env.hdriTex). Game must NOT overwrite it with
@@ -128,12 +136,16 @@ export class Game {
   addEventListener('pointerdown',bootHold);addEventListener('keydown',bootHold);
   this.resize();addEventListener('resize',this.onResize);document.addEventListener('visibilitychange',this.onVisibility);this.applyQuality();this.last=performance.now();this.loop();this.scheduleWorldBuild();this.precompileShaders();addEventListener('beforeunload',()=>this.flushPersist());
  }
- /** Boot slice budget per frame; main.ts lowers it during the intro. */
- setBootBudget(ms:number){this.bootBudgetMs=Math.max(1,Math.min(16,ms));}
+ /** Boot slice budget per macrotask. Never downgrades an entry boost:
+  *  hideIntro used to call setBootBudget(8) and silently cancel the
+  *  entry click's boostBoot, trickling boot at ~9.6ms slices. */
+ setBootBudget(ms:number){if(this.entryBoost&&!this.worldReady)return;
+  this.bootBudgetMs=Math.max(1,Math.min(16,ms));}
  /** Entry click: stop holding boot for menu interaction and build at
-  *  full adaptive budget behind the intro, so a weak machine reaches
-  *  worldReady as fast as possible instead of trickling. */
- boostBoot(){this.bootHoldUntil=0;this.bootBudgetMs=16;}
+  *  full throughput behind the intro/entryWait (both are compositor
+  *  CSS, so long JS slices do not judder them), so a weak machine
+  *  reaches worldReady as fast as possible instead of trickling. */
+ boostBoot(){this.bootHoldUntil=0;this.entryBoost=true;this.bootBudgetMs=16;}
  private scheduleWorldBuild(){
   const t0=performance.now();
   // One cooperative work generator for the whole boot: city chunks, NPCs,
@@ -160,59 +172,163 @@ export class Game {
    self.buildMechProps();
    yield 'props';
    self.buildHomeDoors();
+   yield 'shaders';
+   yield* self.warmupVisibleSteps();
   }
   const it=work();
+  // Real progress for the entryWait bar: stage floors from measured
+  // stage shares (textures ~7%, city ~55%, finish ~8%, npcs ~13%,
+  // player/vehicles/props the rest) blended with slice count, always
+  // monotonic so the bar never runs backwards.
+  const stageFloor=(s:string)=>s==='textures'?.02:s==='terrain'?.08
+   :s==='Trung Tâm Ánh Dương'?.16:s==='plaza material'||s==='plaza south'?.24
+   :s==='Phố Cũ Vĩnh An'?.32:s==='Vịnh Lam'||s==='beach life layer'?.4
+   :s==='Đèo Hải Vân'||s==='ridge'?.48:s==='Cảng Đông Thành'?.54
+   :s==='Ngoại Ô An Bình'?.58:s==='Outer expansion'||s==='district identity'?.62
+   :s==='finish'?.66:s==='npcs'?.76:s==='hero-prewarm'?.86:s==='player'?.89
+   :s==='vehicles'?.92:s==='props'?.95:s==='shaders'?.97:.1;
+  const stageLabel=(s:string)=>s==='textures'?'Đang tải chất liệu thành phố'
+   :s==='terrain'?'Đang dựng địa hình Vịnh Dương'
+   :s==='finish'?'Đang ghép các khu phố'
+   :s==='npcs'?'Đang gọi cư dân Vịnh Dương'
+   :s==='hero-prewarm'||s==='player'?'Đang chuẩn bị nhân vật'
+   :s==='vehicles'?'Đang đưa xe ra phố'
+   :s==='props'?'Đang hoàn thiện điểm đến'
+   :s==='shaders'?'Đang làm nóng đồ họa'
+   :s==='chunk'||s==='ridge'?'Đang dựng thành phố'
+   :'Đang dựng '+s;
+  // MessageChannel macrotasks avoid the 4ms nested-setTimeout clamp
+  // that capped boot duty cycle at ~70% (9.6ms work / 4ms idle).
+  const channel=typeof MessageChannel!=='undefined'?new MessageChannel():null;
+  const scheduleTick=()=>{if(channel)channel.port2.postMessage(0);
+   else setTimeout(tick,0);};
   const tick=()=>{
-   if(this.disposed)return;
+   if(this.disposed||this.bootError)return;
    if(performance.now()<this.bootHoldUntil){setTimeout(tick,50);return;}
    const frameStart=performance.now();
-   // Adaptive chunk budget: one macrotask chunk runs per render frame on
-   // a saturated main thread, so a fixed 8ms budget on a weak machine
-   // (100ms+ menu frames) stretches boot over hundreds of frames. When
-   // frames are already slow, spend up to ~60% of a frame on boot work
-   // (capped 64ms) — relative judder is unchanged, ready time collapses.
-   // The intro budget (2ms) stays strict: CSS animation wins there.
-   const budget=this.bootBudgetMs<=2?this.bootBudgetMs
-     :Math.max(this.bootBudgetMs,Math.min(32,this.frameEmaMs*.6));
+   // Entry (intro/entryWait on screen, both compositor CSS): spend
+   // 42ms slices — the main thread has nothing better to do and the
+   // old ~9.6ms budget + 4ms timer clamp stretched ~5s of boot CPU
+   // over 9s+ wall. Menu idle: adaptive, keep interaction smooth.
+   const budget=this.entryBoost?42
+     :this.bootBudgetMs<=2?this.bootBudgetMs
+     :Math.max(this.bootBudgetMs,Math.min(24,this.frameEmaMs*.6));
    let done=false;
-   while(performance.now()-frameStart<budget){
-    const s0=performance.now();const r=it.next();
-    const ms=performance.now()-s0;
-    this.bootSlices++;
-    if(ms>this.bootSliceMaxMs)this.bootSliceMaxMs=Math.round(ms);
-    if(r.done){done=true;break;}
-    this.bootStage=String(r.value);
-    // bootMs[stage] = worst slice of that stage, not the last one.
-    if(ms>(this.bootMs[this.bootStage]??0))this.bootMs[this.bootStage]=Math.round(ms);
+   try{
+    while(performance.now()-frameStart<budget){
+     const s0=performance.now();const r=it.next();
+     const ms=performance.now()-s0;
+     this.bootSlices++;
+     if(ms>this.bootSliceMaxMs)this.bootSliceMaxMs=Math.round(ms);
+     if(r.done){done=true;break;}
+     this.bootStage=String(r.value);
+     // bootMs[stage] = worst slice of that stage, not the last one.
+     if(ms>(this.bootMs[this.bootStage]??0))this.bootMs[this.bootStage]=Math.round(ms);
+     const p=Math.max(stageFloor(this.bootStage),
+       Math.min(.97,this.bootSlices/480));
+     if(p>this.bootProgress)this.bootProgress=p;
+     this.bootStageLabel=stageLabel(this.bootStage);
+    }
+   }catch(e:any){
+    // A throwing boot slice used to kill the tick silently and entry
+    // waited forever on 'Đang vào Vịnh Dương'. Surface it instead:
+    // entryWait shows the error with a retry (reload) button.
+    this.bootError=String(e?.message||e||'lỗi dựng thế giới');
+    this.bootStage='error';this.bootStageLabel='Dựng thế giới gặp lỗi';
+    console.error('[veloura] boot failed at stage',this.bootStage,e);
+    this.worldReadyReject(new Error('boot-failed: '+this.bootError));
+    return;
    }
-   // Timer, not rAF: coupling boot slices to render frames meant a weak
-   // machine (50-100ms menu frames) needed hundreds of frames to finish
-   // booting. Macrotask chunks still yield to rendering/input between
-   // slices, but boot progress no longer waits for vsync each slice.
-   if(!done){setTimeout(tick,0);return;}
-   this.bootStage='ready';this.bootMs.total=Math.round(performance.now()-t0);
+   if(!done){scheduleTick();return;}
+   this.bootStage='ready';this.bootProgress=1;
+   this.bootStageLabel='Vịnh Dương đã sẵn sàng';
+   this.bootMs.total=Math.round(performance.now()-t0);
    this.bootMs.sliceMax=this.bootSliceMaxMs;this.bootMs.slices=this.bootSlices;
    this.worldReady=true;this.worldReadyResolve();
   };
+  if(channel)channel.port1.onmessage=()=>tick();
   // Let the first menu/intro frame paint before any heavy slice.
   requestAnimationFrame(()=>requestAnimationFrame(tick));
  }
+ shaderWarmup={done:0,total:0};
+ /** Sliced shader/texture warmup for the materials visible at the
+  *  menu plaza + save spawn, run as the last boot stage so entry
+  *  progress covers it. NEVER whole-scene compileAsync: compile()
+  *  synchronously creates every program (423 unique materials) and
+  *  measured as a single 10-14s main-thread longtask during entry
+  *  on SwiftShader/weak GPUs — the 'intro xong kẹt Đang vào Vịnh
+  *  Dương' freeze. First-frame visible materials only (~dozens);
+  *  the rest compile spread out as districts stream in. */
+ private *warmupVisibleSteps():Generator<string,void,void>{
+  const mats=new Set<THREE.Material>();
+  const collect=()=>{this.env.scene.traverse(o=>{
+   const mesh=o as THREE.Mesh;
+   if(!mesh.isMesh&&!(o as any).isPoints&&!(o as any).isSprite)return;
+   if(!mesh.visible)return;
+   const m=mesh.material;
+   if(Array.isArray(m))m.forEach(x=>mats.add(x));else if(m)mats.add(m);});};
+  try{
+   this.city.updateStreaming(0,40,118);collect();
+   if(Math.hypot(this.pos.x,this.pos.z-40)>30){
+    this.city.updateStreaming(this.pos.x,this.pos.z,118);collect();
+    this.city.updateStreaming(0,40,118);}
+   // Player/near vehicles are hidden in the menu but visible at entry.
+   const extra=(root:THREE.Object3D|undefined)=>root?.traverse(o=>{
+    const m=(o as THREE.Mesh).material;
+    if(Array.isArray(m))m.forEach(x=>mats.add(x));else if(m)mats.add(m);});
+   extra(this.player?.group);
+   for(const v of this.vehicles.values())
+    if(Math.hypot(v.group.position.x-this.pos.x,v.group.position.z-this.pos.z)<60)
+     extra(v.group);
+  }catch{/* warmup is an optimisation, never a blocker */}
+  const list=[...mats];this.shaderWarmup={done:0,total:list.length};
+  const geo=new THREE.PlaneGeometry(1,1);
+  const tmp=new THREE.Scene();
+  tmp.fog=this.env.scene.fog;
+  tmp.environment=this.env.scene.environment;
+  const sun=new THREE.DirectionalLight(0xffffff,3);sun.castShadow=true;
+  tmp.add(sun,sun.target,new THREE.HemisphereLight(0xaec4d8,0x4c5040,.6),
+    new THREE.AmbientLight(0xdfe8f0,.055));
+  let sliceT=performance.now();
+  for(let i=0;i<list.length;i++){
+   const mat=list[i];
+   try{
+    const mesh=new THREE.Mesh(geo,mat);tmp.add(mesh);
+    this.renderer.compile(tmp,this.camera);
+    tmp.remove(mesh);
+    const sm=mat as THREE.MeshStandardMaterial;
+    for(const tex of[sm.map,sm.normalMap,sm.roughnessMap,sm.emissiveMap])
+     if(tex)this.renderer.initTexture(tex);
+   }catch{/* one bad material must not kill warmup */}
+   this.shaderWarmup.done=i+1;
+   if(performance.now()-sliceT>6){yield 'shaders';sliceT=performance.now();}
+  }
+  geo.dispose();
+  // compile() only creates programs; the link/first-use wait is what
+  // froze the first frame for seconds (getProgramParameter inside
+  // getUniforms). With KHR_parallel_shader_compile the driver links
+  // on worker threads — poll isReady() in boot slices (progress bar
+  // keeps moving) instead of paying the wait inside frame one.
+  // Capped: a driver without real parallel compile must not hang entry.
+  try{
+   const props=(this.renderer as any).properties;
+   const programs=list.map(m=>props?.get(m)?.currentProgram).filter(Boolean);
+   const waitStart=performance.now();
+   let readyCount=0;
+   while(performance.now()-waitStart<20000){
+    readyCount=0;
+    for(const p of programs)if(p.isReady())readyCount++;
+    this.shaderWarmup.done=list.length;
+    if(readyCount>=programs.length)break;
+    yield 'shaders';
+   }
+   this.bootMs.shaderWait=Math.round(performance.now()-waitStart);
+   this.bootMs.programsReady=readyCount;
+   this.bootMs.programsTotal=programs.length;
+  }catch{/* isReady is an optimisation, never a blocker */}
+ }
  private precompileShaders(delayMs=5000){
-  const run=()=>{try{const r=this.renderer as any;
-    // compileAsync still calls compile() synchronously to create every
-    // program in the scene; only the link is parallel, and only with
-    // KHR_parallel_shader_compile. Without the extension it is a full
-    // main-thread stall over hundreds of materials (measured: menu/intro
-    // frozen for seconds) — skip it and let programs compile on first
-    // visible use instead. Delayed past the intro either way.
-    if(typeof r.compileAsync==='function'
-      &&r.extensions?.has?.('KHR_parallel_shader_compile'))
-      r.compileAsync(this.env.scene,this.camera).catch(()=>{});
-    }catch{}};
   const idle=(window as any).requestIdleCallback as any;
-  const schedule=()=>{if(typeof idle==='function')idle(run,{timeout:3000});
-   else setTimeout(run,600);};
-  if(delayMs>0)setTimeout(schedule,delayMs);else schedule();
   // Preload (not install) the post chain chunk while the menu is light,
   // so entering the game at Medium+ does not pay import/parse then.
   const preload=()=>{if(!this.quality.settings.post)return;
@@ -1237,7 +1353,13 @@ story(){const raw=(this.save as any).story;
   // Also after an entry click: startOnline flips mode/playing before
   // the world is ready, and rendering the half-built city behind the
   // opaque intro/entry overlay only starves the boot slices.
-  if(!this.worldReady){this.last=now;return;}
+  if(!this.worldReady){
+   // Keep the frame EMA alive during boot (it used to freeze at
+   // 16ms, so the adaptive boot budget never adapted on slow
+   // machines); rendering itself stays skipped under the backdrop.
+   const gap=now-this.last;this.last=now;
+   if(gap>0&&gap<1000)this.frameEmaMs=this.frameEmaMs*.85+gap*.15;
+   return;}
   const cap=this.inMenu?Math.min(this.fpsCap||30,30):this.fpsCap;
   if(!this.pacer.shouldRender(now,cap))return;
   let frame=(now-this.last)/1000;this.last=now;
@@ -1254,8 +1376,14 @@ story(){const raw=(this.save as any).story;
   if(this.playing&&!this.benchmarkUntil&&this.quality.update(rawFrame,this.profiler.fps,!document.hidden,this.fpsCap,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:this.profiler.p95})){
    this.profiler.reset();this.save.settings.autoLevel=this.quality.level;
    this.persist();this.applyQuality(true);}
-  this.pumpHousingQueue();this.fixed.advance(frame,dt=>this.fixedUpdate(dt));
-  this.updateCamera(frame);this.env.update(frame,this.inMenu?this.tmpV3.set(0,0,24):this.pos,this.camera,this.inMenu);{const fwd=this.tmpV1.set(0,0,-1).applyQuaternion(this.camera.quaternion);const up=this.tmpV2.set(0,1,0).applyQuaternion(this.camera.quaternion);this.audio.setListener(this.camera.position,fwd,up);}this.audio.update(frame);this.updateParticles(frame);
+  this.pumpHousingQueue();
+  // QA fast-forward (console only, never persisted/UI): simulation
+  // steps run at the same fixed dt with the same real input, just
+  // more steps per rendered frame — playthrough automation on a
+  // software renderer otherwise runs ~35x slower than real time.
+  {const ts=Math.min(20,Math.max(1,this.debugTimeScale||1));
+   for(let i=0;i<ts;i++)this.fixed.advance(frame,dt=>this.fixedUpdate(dt));}
+  this.updateCamera(frame);this.env.update(frame,this.inMenu?this.tmpV3.set(0,0,24):this.pos,this.camera,this.inMenu);{const fwd=this.tmpV1.set(0,0,-1).applyQuaternion(this.camera.quaternion);const up=this.tmpV2.set(0,1,0).applyQuaternion(this.camera.quaternion);this.audio.setListener(this.camera.position,fwd,up);}this.audio.update(rawFrame);this.updateParticles(frame);
   const lodNow=this.renderSettings().lod;
   // Menu backdrop looks at the plaza: stream/shadow around it, not around
   // wherever the save position happens to be.
@@ -1335,7 +1463,12 @@ story(){const raw=(this.save as any).story;
    interact:this.playing?this.nearestInteract()?.label:null,time:this.time,weather:this.weather,ping:this.net.ping,code:this.net.code,
    players:this.snapshot?.players||[],locked:this.snapshot?.locked||false,roomName:this.snapshot?.roomName||'',profiler:prof,netStatus:this.net.status,netError:this.netError,connected:this.net.connected,persistent:this.net.persistentRoom,restored:this.net.restoredRoom,roomVersion:this.snapshot?.version??null,hasRoomBackup:this.net.code?this.net.hasRoomBackup(this.net.code):false,reconnectAttempt:this.net.reconnectAttempt,jitter:this.net.jitter,isHost:!!this.snapshot?.players.find(p=>p.id===this.net.playerId)?.host,playerId:this.net.playerId,waypoint:this.waypoint?{x:Math.round(this.waypoint.x),z:Math.round(this.waypoint.z),label:this.waypointLabel}:null,coopMission:this.coopMission,campaignMission:this.campaignMission,voice:this.voice.stateInfo(),sim:{latency:this.net.artificialLatency,loss:this.net.packetLoss,dropped:this.net.droppedSim},reconCorrections:this.reconCorrections,remoteCount:this.remote.size,
    quality:this.quality.mode,qualityLevel:this.quality.level,qualitySettings:{...this.quality.settings},customQuality:this.quality.customSettings,autoQuality:this.quality.state(),fpsCap:this.fpsCap,postReady:this.postReady,pools:{particles:this.particlePool.stats(),skids:this.skidPool.stats()},housing:sc.housing,life:sc.life,story:sc.story,run:this.runView(),partnerRun:this.partnerRun,records:this.records(),pos:{x:Math.round(this.pos.x),z:Math.round(this.pos.z)},chunks:(this as any)._visibleChunks||0,
-   npcCount:this.npcs.agents.length,traffic:this.npcs.traffic.length,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-light':'game',framesRendered:this.framesRendered,worldReady:this.worldReady,bootStage:this.bootStage,bootMs:this.bootMs};}
+   npcCount:this.npcs.agents.length,traffic:this.npcs.traffic.length,
+   vehicles:[...this.vehicles.entries()].map(([id,v])=>({id,kind:v.spec.kind,
+    x:Math.round(v.group.position.x),z:Math.round(v.group.position.z),
+    yaw:+v.group.rotation.y.toFixed(2),speed:+v.speed.toFixed(1),
+    mine:this.currentVehicle===id})),
+   currentVehicle:this.currentVehicle,paused:this.paused,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-light':'game',framesRendered:this.framesRendered,worldReady:this.worldReady,bootStage:this.bootStage,bootMs:this.bootMs,bootProgress:this.bootProgress,bootStageLabel:this.bootStageLabel,bootError:this.bootError,shaderWarmup:this.shaderWarmup};}
  private cooldownLeft(bestKey:string,cooldownSec:number){const last=this.records()[bestKey]?.lastAt||0;
   return Math.max(0,Math.ceil((last+cooldownSec*1000-Date.now())/1000));}
  startJob(jobId:string){const job=JOBS.find(j=>j.id===jobId);if(!job)return;
@@ -2429,7 +2562,8 @@ story(){const raw=(this.save as any).story;
   this.lastRunDef=def;
   const run={...def,stageIdx:0,stage:null,state:'travel',score:0,combo:0,maxCombo:0,integrity:100,
    carrying:false,elapsed:0,countdown:0,attemptId:def.id.replace(/[^A-Za-z0-9-]/g,'')+'-'+Date.now().toString(36)+Math.floor(Math.random()*999),
-   objective:def.objective,best:(this.records()[def.bestKey]?.best||0)};
+   objective:def.objective,best:(()=>{const b=this.records()[def.bestKey]?.best;
+    return Number.isFinite(b)?Math.max(0,b):0;})()};
   this.run=run;this.setupStage(0);
   this.syncMech('start',def.title);
   return true;}
@@ -2448,6 +2582,12 @@ story(){const raw=(this.save as any).story;
   const def=run.stages[i];if(!def){this.finishRun(true);return;}
   const st={...def,cp:0,elapsed:0,timer:def.timeLimit||0,phase:def.phase||'',hold:0,misses:0,
    detection:0,objective:def.label,frozen:!!def.frozen,started:false};
+  // Pre-initialise mini-game counters at setup (not only beginStage):
+  // runView/HUD must never see step/t/center/caught as undefined
+  // (that rendered '(NaN/3)' with a live sequence bar during travel).
+  // beginStage re-inits, so gameplay randomness/timing is unchanged.
+  if(st.kind==='sequence')this.initSequence(st);
+  if(st.kind==='fishing'){st.phase='wait';st.waitT=2;st.caught=0;st.escapes=0;st.tension=.5;st.reel=0;}
   if(['scan','stealth','coop','carry','checkpoints'].includes(st.kind)){
    if(st.points)st.points=st.points.map((p:any)=>({...p,...this.freePoint(p)}));
    if(st.pads)st.pads=st.pads.map((p:any)=>this.freePoint(p));
@@ -2510,8 +2650,16 @@ story(){const raw=(this.save as any).story;
    if(left>0){this.toast(`Vừa nhận thưởng việc này — chơi lại nhận thưởng sau ${Math.ceil(left/60)} phút nữa. Làm việc khác trong lúc chờ nhé.`);return false;}}
   this.clearRun(false);return this.startRun(def);}
  runFrozen(){const r=this.run;if(!r)return false;
-  return r.state==='countdown'||!!r.stage?.frozen||(r.blind||0)>0||!!r.waitChoice;}
- private addScore(n:number){const r=this.run;if(!r)return;r.score=Math.max(0,Math.round(r.score+n));}
+  // 'travel' NEVER freezes: a frozen stage (sequence/fishing/photo)
+  // only locks movement once it has actually begun at its point.
+  // World events auto-start wherever the player stands — freezing in
+  // travel meant the player could never reach the event point and
+  // was stuck for good (user report: 'Mất điện khu phố' NaN/3).
+  if(r.state==='travel')return false;
+  return r.state==='countdown'||(r.state==='active'&&!!r.stage?.started&&!!r.stage?.frozen)
+   ||(r.blind||0)>0||!!r.waitChoice;}
+ private addScore(n:number){const r=this.run;if(!r||!Number.isFinite(n))return;
+  r.score=Math.max(0,Math.round((Number.isFinite(r.score)?r.score:0)+n));}
  damageIntegrity(n:number,why=''){const r=this.run;if(!r||n<=0)return;
   const st=r.stage;if(!st||!(st.fragile||st.kind==='taxi'||st.kind==='transport'||r.carrying))return;
   if(r.jobId&&this.records()['equip:'+r.jobId])n*=.6;
@@ -2826,7 +2974,7 @@ story(){const raw=(this.save as any).story;
   this.updateMechProps(dt,st);
   if(run.state==='travel'){const start=this.stageStart(st);
    const d=Math.hypot(this.pos.x-start.x,this.pos.z-start.z);
-   st.objective=st.label+' — tới điểm đánh dấu ('+Math.round(d)+' m)';
+   st.objective=st.label+' — tới điểm đánh dấu ('+Math.round(d)+' m) • G: bỏ qua';
    if(d<this.beginRadius(st)){const block=this.beginBlocker(st);
     if(block){const now=performance.now();if(now-(run.lastBlockToast||0)>4000){run.lastBlockToast=now;this.toast(block+'.');}}
     else this.beginStage();}
@@ -3001,9 +3149,13 @@ story(){const raw=(this.save as any).story;
    {symptom:'Phanh kêu rít, đạp phanh thấy rung chân',options:['Gương chiếu hậu lệch','Má phanh mòn','Đèn hậu cháy'],correct:1},
    {symptom:'Máy nóng nhanh, quạt két nước không quay',options:['Còi hỏng','Radio nhiễu','Quạt làm mát hỏng'],correct:2}];
    st.diag=cases[Math.floor(Math.random()*cases.length)];st.diagPhase='choose';}}
- private seqNeedle(st:any){const speed=(st.speed||.85)*(1+st.step*.09);
-  const ph=(st.t*speed)%2;return ph<1?ph:2-ph;}
- private upd_sequence(dt:number,st:any){const run=this.run;st.t+=dt;
+ private seqNeedle(st:any){const step=Number.isFinite(st.step)?st.step:0;
+  const t=Number.isFinite(st.t)?st.t:0;
+  const speed=(Number.isFinite(st.speed)&&st.speed>0?st.speed:.85)*(1+step*.09);
+  const ph=(t*speed)%2;return ph<1?ph:2-ph;}
+ private upd_sequence(dt:number,st:any){const run=this.run;
+  if(!Number.isFinite(st.step)||!Number.isFinite(st.t)||!Number.isFinite(st.center))this.initSequence(st);
+  st.t+=dt;
   if(st.feedbackT>0)st.feedbackT-=dt;
   if(st.variant==='memory'){
    if(st.memPhase==='show'){st.memT-=dt;st.objective='Ghi nhớ thứ tự dấu khắc…';
@@ -3389,29 +3541,35 @@ story(){const raw=(this.save as any).story;
   else this.toast('Đổi vai cần chơi online hai người.');}
  runView(){const run=this.run;if(!run)return null;const st=run.stage;
   const target=st?this.stageTarget(st):null;
+  const fin=(v:any,d=0)=>Number.isFinite(v)?v:d;
   const view:any={title:run.title,source:run.source,state:run.state,objective:st?.objective||run.objective,
    // Design: main content is always solo-completable; a second player is
    // optional (faster/bonus/roles). Only 1v1 hide-seek vs a person needs
    // a partner, and it has an NPC fallback (startMinigame mini-0).
    soloOptional:true,partnerPresent:!!this.partnerPos(),
-   score:run.score,best:run.best,combo:run.combo,integrity:Math.round(run.integrity),
-   carrying:run.carrying,elapsed:Math.round(run.elapsed),countdown:Math.ceil(run.countdown||0),
-   blind:Math.ceil(run.blind||0),stageIdx:run.stageIdx,stageCount:run.stages.length,
-   kind:st?.kind||'',timer:st?.timeLimit&&run.state!=='travel'?Math.max(0,Math.ceil(st.timer)):null,
-   dist:target?Math.round(Math.hypot(this.pos.x-target.x,this.pos.z-target.z)):null,
+   score:fin(run.score),best:fin(run.best),combo:fin(run.combo),integrity:Math.round(fin(run.integrity,100)),
+   carrying:run.carrying,elapsed:Math.round(fin(run.elapsed)),countdown:Math.ceil(fin(run.countdown)),
+   blind:Math.ceil(fin(run.blind)),stageIdx:fin(run.stageIdx),stageCount:run.stages.length,
+   kind:st?.kind||'',timer:st?.timeLimit&&run.state!=='travel'?Math.max(0,Math.ceil(fin(st.timer))):null,
+   dist:target&&Number.isFinite(target.x)&&Number.isFinite(target.z)
+    ?Math.round(Math.hypot(this.pos.x-target.x,this.pos.z-target.z)):null,
    hideRemote:st?.kind==='hide-seek'&&st.role==='seeker',
    checkpoints:st?.kind==='checkpoints'?st.points.map((p:any,i:number)=>({x:p.x,z:p.z,done:i<st.cp,next:i===st.cp})):null};
-  if(st?.kind==='sequence'){view.seq={variant:st.variant,step:st.step,steps:st.steps?.length||1,
-    label:st.steps?.[st.step]||'',pos:this.seqNeedle(st),center:st.center,
-    zoneW:Math.max(.07,(st.zoneW||.16)-st.step*.012-(st.variant==='rally'?st.streak*.006:0)),
-    feedback:st.feedbackT>0?st.feedback:'',misses:st.misses,
-    heat:st.variant==='cook'?st.heat:null,cook:st.variant==='cook'?st.cookProgress:null,
-    streak:st.variant==='rally'?st.streak:null,target:st.target||null,
-    mem:st.variant==='memory'?{phase:st.memPhase,seq:st.memPhase==='show'?st.memSeq:[],idx:st.memIdx,len:st.memSeq?.length||0}:null,
+  // Mini-game overlays only once the stage has begun at its point:
+  // during travel the HUD shows the objective/distance, never a
+  // sequence/fishing panel for a stage that has not started.
+  if(st?.kind==='sequence'&&st.started){const step=Math.min(fin(st.step),Math.max(0,(st.steps?.length||1)-1));
+   view.seq={variant:st.variant,step,steps:st.steps?.length||1,
+    label:st.steps?.[step]||'',pos:this.seqNeedle(st),center:fin(st.center,.5),
+    zoneW:Math.max(.07,(st.zoneW||.16)-step*.012-(st.variant==='rally'?fin(st.streak)*.006:0)),
+    feedback:st.feedbackT>0?st.feedback:'',misses:fin(st.misses),
+    heat:st.variant==='cook'?fin(st.heat,.3):null,cook:st.variant==='cook'?fin(st.cookProgress):null,
+    streak:st.variant==='rally'?fin(st.streak):null,target:st.target||null,
+    mem:st.variant==='memory'?{phase:st.memPhase||'show',seq:st.memPhase==='show'?(st.memSeq||[]):[],idx:fin(st.memIdx),len:st.memSeq?.length||0}:null,
     diag:st.variant==='diagnose'&&st.diagPhase==='choose'?st.diag:null,
-    shot:st.variant==='shot'?{n:st.shot,total:st.shots,power:st.power}:null};}
-  if(st?.kind==='fishing')view.fish={phase:st.phase,tension:st.tension||.5,reel:st.reel||0,
-   caught:st.caught||0,target:st.catches,escapes:st.escapes||0};
+    shot:st.variant==='shot'?{n:fin(st.shot),total:fin(st.shots,1),power:Number.isFinite(st.power)?st.power:null}:null};}
+  if(st?.kind==='fishing'&&st.started)view.fish={phase:st.phase||'wait',tension:fin(st.tension,.5),reel:fin(st.reel),
+   caught:fin(st.caught),target:fin(st.catches,1),escapes:fin(st.escapes)};
   if(st?.kind==='photo')view.photo=st.photo||null;
   if(st?.kind==='stealth')view.detection=Math.round(st.detection||0);
   if(run.source==='heist')view.heist={bankId:run.bankId,approach:run.approach||'stealth',
