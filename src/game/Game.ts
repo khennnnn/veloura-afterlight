@@ -130,6 +130,10 @@ export class Game {
  }
  /** Boot slice budget per frame; main.ts lowers it during the intro. */
  setBootBudget(ms:number){this.bootBudgetMs=Math.max(1,Math.min(16,ms));}
+ /** Entry click: stop holding boot for menu interaction and build at
+  *  full adaptive budget behind the intro, so a weak machine reaches
+  *  worldReady as fast as possible instead of trickling. */
+ boostBoot(){this.bootHoldUntil=0;this.bootBudgetMs=16;}
  private scheduleWorldBuild(){
   const t0=performance.now();
   // One cooperative work generator for the whole boot: city chunks, NPCs,
@@ -169,7 +173,7 @@ export class Game {
    // (capped 64ms) — relative judder is unchanged, ready time collapses.
    // The intro budget (2ms) stays strict: CSS animation wins there.
    const budget=this.bootBudgetMs<=2?this.bootBudgetMs
-     :Math.max(this.bootBudgetMs,Math.min(64,this.frameEmaMs*.6));
+     :Math.max(this.bootBudgetMs,Math.min(32,this.frameEmaMs*.6));
    let done=false;
    while(performance.now()-frameStart<budget){
     const s0=performance.now();const r=it.next();
@@ -1230,7 +1234,10 @@ story(){const raw=(this.save as any).story;
   // While the world builds, the opaque cinematic backdrop covers the
   // canvas: skip 3D rendering entirely so boot slices get the main
   // thread and no half-built city/floating blocks can show or judder.
-  if(this.inMenu&&!this.worldReady){this.last=now;return;}
+  // Also after an entry click: startOnline flips mode/playing before
+  // the world is ready, and rendering the half-built city behind the
+  // opaque intro/entry overlay only starves the boot slices.
+  if(!this.worldReady){this.last=now;return;}
   const cap=this.inMenu?Math.min(this.fpsCap||30,30):this.fpsCap;
   if(!this.pacer.shouldRender(now,cap))return;
   let frame=(now-this.last)/1000;this.last=now;
