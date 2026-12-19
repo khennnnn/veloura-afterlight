@@ -345,13 +345,14 @@ export class Environment {
   if(!freezeShadow)this.shadowAge+=dt;
   const cell=fx+','+fz+','+this.preset;
   const mapPx=this.sun.shadow.mapSize.x;
-  const interval=mapPx>=2048?.45:mapPx>=1024?.35:.3;
-  const jumped=Math.hypot(fx-this.shadowFocusX,fz-this.shadowFocusZ)>14;
+  const interval=mapPx>=2048?.45:mapPx>=1024?.5:.45; // shadow frame is the p99 spike: refresh rarer, contact shadows carry between
+  const jumpDist=Math.hypot(fx-this.shadowFocusX,fz-this.shadowFocusZ);
+  const jumped=jumpDist>14;
   // freezeShadow (menu backdrop): the scene is static, so after the first
   // shadow render (needsUpdate from construction/setShadow) the map is
   // never redrawn — a per-frame shadow pass in the menu was pure judder.
-  if(!freezeShadow&&this.sun.castShadow&&(jumped||this.preset!==this.shadowPreset
-    ||(cell!==this.shadowCell&&this.shadowAge>=interval))){
+  if(!freezeShadow&&this.sun.castShadow&&(this.preset!==this.shadowPreset
+    ||jumpDist>32||(this.shadowAge>=interval&&(cell!==this.shadowCell||jumped)))){ // fast driving must not re-render shadow every 14m
     this.shadowCell=cell;this.shadowAge=0;this.shadowPreset=this.preset;
     this.shadowFocusX=fx;this.shadowFocusZ=fz;
     this.sun.shadow.needsUpdate=true;}

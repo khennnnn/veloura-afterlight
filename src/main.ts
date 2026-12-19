@@ -10,22 +10,17 @@ import { exposureForTime, effectivePixelRatio } from './core/systems';
 
 const app=document.getElementById('app')!;
 const el=(html:string)=>{const d=document.createElement('div');d.innerHTML=html;return d.firstElementChild as HTMLElement;};
-// Cinematic boot backdrop: pre-rendered plaza still declared in
-// index.html (preloaded), painted before the JS bundle/world build so
-// the first menu frame is finished, never empty sky/floating blocks.
-// Crossfades to live 3D only after worldReady; transform-only drift.
+// Cinematic menu backdrop: sharp pre-rendered still declared in
+// index.html (preloaded), painted before the JS bundle/world build.
+// It IS the menu background (no crossfade to live 3D): the 3D menu
+// arc read worse than the still and cost a full city render at 30fps
+// on weak machines. Game skips 3D render/sim while in menu; the
+// backdrop hides on entry and returns when back at the menu.
 const menuBackdrop=document.getElementById('menuBackdrop')||el(
  `<div id="menuBackdrop" aria-hidden="true"><img class="menu-backdrop-art" src="/assets/menu-backdrop.webp" alt=""/><div class="menu-backdrop-vignette"></div></div>`);
 if(!menuBackdrop.isConnected)app.appendChild(menuBackdrop);
 const game=new Game(app);(window as any).veloura=game;
-game.whenWorldReady().then(()=>{
- // Crossfade only after a few real 3D frames (shader/texture warmup
- // happens under the opaque backdrop, not as a visible hitch).
- const reveal=()=>{if(game.framesRendered<3){requestAnimationFrame(reveal);return;}
-  menuBackdrop.classList.add('ready');
-  setTimeout(()=>menuBackdrop.remove(),1150);};
- requestAnimationFrame(reveal);
-});
+// No crossfade: backdrop stays for the whole menu session.
 const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 // Bộ icon line nguyên bản vẽ tay cho VELOURA (stroke 24×24, không emoji, không icon font).
 const ICONS:Record<string,string>={
@@ -586,7 +581,7 @@ if(inviteCode)input('#joinCode').value=inviteCode.slice(0,6);
 const recentCode=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
 if(/^[A-HJ-NP-Z2-9]{6}$/.test(recentCode))$('#recent').textContent='Gần nhất · '+recentCode;
 function identity(){game.setNameAvatar(input('#playerName').value.trim()||'Người chơi',select('#avatar').value);return {name:game.save.name,avatar:game.save.avatar};}
-function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');hud.classList.remove('hidden');game.audio.resume();
+function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');menuBackdrop.classList.add('hidden');hud.classList.remove('hidden');game.audio.resume();
  if(game.camera.fov!==58){game.camera.fov=58;game.camera.updateProjectionMatrix();}
  // Solo: take the mouse in the same click gesture. Online flows pass
  // lock=false — the lobby needs a visible cursor for room management.
@@ -698,7 +693,7 @@ let lobbySig='';
 function quitToMenu(forget=false){returnToPause=null;document.exitPointerLock?.();
  document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'));
  if(phone.classList.contains('open'))togglePhone(false,false);
- game.stopToMenu(forget);hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');syncVoiceUI();refreshBackupHint();resetHistory();
+ game.stopToMenu(forget);hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');menuBackdrop.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');syncVoiceUI();refreshBackupHint();resetHistory();
  if(forget)toast('Đã rời hẳn phòng và xóa ghế/backup của bạn trên máy này. Nếu bạn là người cuối cùng, phòng đã bị xóa.');}
 // ---- Backup phòng: xuất/nhập file JSON + rời hẳn (2 chạm xác nhận) ----
 function backupCode(){const typed=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();

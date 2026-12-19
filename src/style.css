@@ -98,13 +98,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 .menu-form::-webkit-scrollbar,.modal .panel::-webkit-scrollbar,#phoneBody::-webkit-scrollbar,#lobby::-webkit-scrollbar{width:6px}
 .menu-form::-webkit-scrollbar-thumb,.modal .panel::-webkit-scrollbar-thumb,#phoneBody::-webkit-scrollbar-thumb,#lobby::-webkit-scrollbar-thumb{background:rgba(194,160,109,.38);border-radius:99px}
 
-/* Boot backdrop: opaque cinematic skyline from the first paint, so the
-   menu never shows the empty sky / floating blocks of the async world
-   build. Crossfades to the live 3D backdrop once the world is ready.
-   Animation is transform-only (compositor) — no judder with boot slices. */
+/* Menu backdrop: opaque cinematic still for the whole menu session
+   (no crossfade to live 3D — sharper and zero GPU city render on weak
+   machines). Drift is transform-only (compositor). Hidden on entry. */
 #menuBackdrop{position:absolute;inset:0;z-index:1;overflow:hidden;pointer-events:none;
-  background:#1a222b;opacity:1;transition:opacity 1.05s ease}
-#menuBackdrop.ready{opacity:0}
+  background:#1a222b;opacity:1}
+#menuBackdrop.hidden{display:none}
 .menu-backdrop-art{position:absolute;inset:-2.5%;width:105%;height:105%;display:block;
   object-fit:cover;object-position:center 38%;
   animation:menuBackdropDrift 26s ease-in-out infinite alternate;will-change:transform}

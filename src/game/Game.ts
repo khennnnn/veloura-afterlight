@@ -62,7 +62,7 @@ export class Game {
  private streamAt=0; private streamX=1e9; private streamZ=1e9; private streamLod=-1;
  private visibleChunks=0; private npcAcc=0;
  private persistTimer=0; private stateCache:{at:number;housing:any;life:any;story:any;crowd:any;audio:any;assets:any}|null=null;
- colliders=new SpatialHash<any>(28); mode:'menu'|'solo'|'online'='menu'; playing=false; paused=false; snapshot:RoomSnapshot|null=null;
+ colliders=new SpatialHash<any>(28); private colliderScratch:any[]=[]; private colliderQueryR=48; private audioCtxTimer=0; mode:'menu'|'solo'|'online'='menu'; playing=false; paused=false; snapshot:RoomSnapshot|null=null;
  mission={title:'Chuyến hàng đầu tiên',objective:'Đến điểm nhận hàng ở quảng trường Ánh Dương',target:V3(14,0,28),stage:0,progress:0};
  marker:THREE.Group; waypoint:THREE.Vector3|null=null; time=17.35; weather='nắng nhẹ'; money=850; xp=0; level=1;
  private last=performance.now(); private acc=0; private seq=0; private sendTimer=0; private saveTimer=0; private composer:EffectComposer|null=null; private bloom:UnrealBloomPass|null=null;
@@ -169,13 +169,17 @@ export class Game {
    const city=yield* buildCitySteps();
    self.city=city;self.env.scene.add(city.group);
    city.colliders.forEach(c=>self.colliders.insert(c));self.npcs.setColliders(city.colliders);self.streamLod=-1;
+   // Query radius from the largest collider diagonal (+vehicle reach):
+   // the old fixed 48m scanned 25 hash cells + hundreds of candidates
+   // per fixed step for a 0.35m player capsule.
+   self.colliderQueryR=Math.min(48,Math.max(14,...city.colliders.map(c=>Math.hypot(c.hw,c.hd)))+6);
    yield 'npcs';
    yield* self.npcs.buildSteps();
    self.polishNpcPlates();
    yield 'hero-prewarm';
    self.npcs.prewarmHeroes(); // GLB loads async during menu, not gameplay
    yield 'player';
-   self.player=new Character(self.appearance,self.save.name);
+   self.player=new Character(self.appearance,self.save.name,{lod:['potato','verylow','low'].includes(self.quality.level)}); // weak preset: load decimated GLB first, no full->LOD double load
    self.player.group.position.copy(self.pos);
    self.env.scene.add(self.player.group);self.player.nameTag.visible=false;self.player.group.visible=!self.inMenu;
    yield* self.createLocalVehiclesSteps();
@@ -628,6 +632,18 @@ export class Game {
    if(this.composer){this.composer.setPixelRatio(pr);this.composer.setSize(w,h);}}
   this.env.sun.castShadow=q.shadow>0;
   if(q.shadow>0)this.env.setShadow(q.shadow,q.shadowDist);
+  // PCF (not PCFSoft) at <=1024px maps: soft radius sampling is a large
+  // fragment cost on weak iGPUs and contact shadows carry the grounding.
+  // Type change needs material program refresh — only on actual change.
+  const wantShadowType=q.shadow>1024?THREE.PCFSoftShadowMap:THREE.PCFShadowMap;
+  if(this.renderer.shadowMap.type!==wantShadowType){
+   this.renderer.shadowMap.type=wantShadowType;
+   this.env.scene.traverse(o=>{const m=(o as THREE.Mesh).material as THREE.Material|THREE.Material[]|undefined;
+    if(Array.isArray(m))m.forEach(x=>x.needsUpdate=true);else if(m)m.needsUpdate=true;});}
+  const forceLod=['potato','verylow','low'].includes(this.quality.level);
+  this.player?.setForcedLod(forceLod);
+  for(const r of this.remote.values())r.char.setForcedLod(forceLod);
+  this.escortChar?.setForcedLod(forceLod);
   // Low presets disable the HDRI reflection upgrade, not image-based fill
   // itself: dropping scene.environment entirely made Low read like night at
   // sunset. The cheap canvas env keeps exposure parity across presets.
@@ -669,7 +685,7 @@ export class Game {
    composer.addPass(new rp.RenderPass(this.env.scene,this.camera));
    if(q.ao){const ao=new ssao.SSAOPass(this.env.scene,this.camera,innerWidth,innerHeight);
     ao.kernelRadius=6;(ao as any).minDistance=.002;(ao as any).maxDistance=.08;composer.addPass(ao);}
-   this.bloom=new ub.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),q.bloom,q.bloomRadius,q.bloomThreshold);
+   this.bloom=new ub.UnrealBloomPass(new THREE.Vector2(innerWidth/2,innerHeight/2),q.bloom,q.bloomRadius,q.bloomThreshold); // half-res bloom chain: fill saving, threshold-tight glow unchanged
    composer.addPass(this.bloom);
    // SMAA only when MSAA is off: stacking both is a second full-frame
    // edge filter that softens signs/foliage for no extra aliasing win.
@@ -1141,7 +1157,7 @@ story(){const raw=(this.save as any).story;
   unit.veh.group.position.y=groundHeight(unit.veh.group.position.x,unit.veh.group.position.z);
   resolveVehicleColliders(unit.veh.group.position,unit.veh.group.rotation.y,
    unit.veh.spec.length,unit.veh.spec.width,
-   this.colliders.query(unit.veh.group.position.x,unit.veh.group.position.z,48),
+   this.colliders.queryInto(this.colliderScratch,unit.veh.group.position.x,unit.veh.group.position.z,this.colliderQueryR),
    unit.veh.group.position.y);
   unit.veh.group.rotation.y=Math.atan2(this.pos.x-unit.veh.group.position.x,
    this.pos.z-unit.veh.group.position.z);
@@ -1220,7 +1236,7 @@ story(){const raw=(this.save as any).story;
    p.x=THREE.MathUtils.clamp(p.x,-1150,1150);p.z=THREE.MathUtils.clamp(p.z,-1150,1150);
    p.y=groundHeight(p.x,p.z);
    if(resolveVehicleColliders(p,unit.veh.group.rotation.y,unit.veh.spec.length,
-      unit.veh.spec.width,this.colliders.query(p.x,p.z,48),p.y)){
+      unit.veh.spec.width,this.colliders.queryInto(this.colliderScratch,p.x,p.z,this.colliderQueryR),p.y)){
     if(Math.hypot(p.x-before.x,p.z-before.z)<unit.speed*dt*.25)unit.speed*=.45;}
    unit.veh.speed=unit.speed;
    unit.veh.updateVisual(dt,dist<16,this.time>18||this.time<5);
@@ -1576,7 +1592,7 @@ story(){const raw=(this.save as any).story;
   // centres were outside the first query) until truly outside all.
   let hit=false;
   for(let i=0;i<3;i++){
-   const cols=this.colliders.query(pos.x,pos.z,48);
+   const cols=this.colliders.queryInto(this.colliderScratch,pos.x,pos.z,this.colliderQueryR);
    if(!insideAnyCollider(pos.x,pos.z,radius,cols,pos.y))break;
    hit=resolveColliderPocket(pos,radius,cols,pos.y)||hit;}
   return hit;}
@@ -1598,7 +1614,11 @@ story(){const raw=(this.save as any).story;
   return false;}
  private fixedUpdate(dt:number){if(!this.worldReady)return;if(!this.playing||this.paused)return;const t0=performance.now();
   if(this.mode==='solo'){this.time=(this.time+dt*.006)%24;}
-  this.env.setTimeWeather(this.time,this.weather);{const dist=districtAt(this.pos.x,this.pos.z);this.audio.setEnvironment(this.weather,dist.ambient,this.time,{inside:!!this.inside,playerPos:this.pos});const veh=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;this.audio.setMusicContext({mode:this.mode,playing:this.playing,paused:this.paused,inside:!!this.inside,runSource:this.run?.source,runState:this.run?.state,stageKind:this.run?.stage?.kind,timerRatio:this.run?.stage?.timeLimit?Math.max(0,this.run.stage.timer/this.run.stage.timeLimit):undefined,combo:this.run?.combo||0,speed:veh?Math.abs(veh.speed):Math.hypot(this.vel.x,this.vel.z),inVehicle:!!veh});this.audio.setVoiceActive(this.voice.speaking,this.voice.remoteSpeaking);if(this.input.hit('KeyN'))this.toast(this.audio.toggleMute()?'Đã tắt tiếng (N để bật lại).':'Đã bật tiếng.');}
+  this.env.setTimeWeather(this.time,this.weather);
+  this.audioCtxTimer-=dt;
+  if(this.audioCtxTimer<=0){this.audioCtxTimer=.1; // 10Hz: mood/env context, not per-sample audio
+   const dist=districtAt(this.pos.x,this.pos.z);this.audio.setEnvironment(this.weather,dist.ambient,this.time,{inside:!!this.inside,playerPos:this.pos});const veh=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;this.audio.setMusicContext({mode:this.mode,playing:this.playing,paused:this.paused,inside:!!this.inside,runSource:this.run?.source,runState:this.run?.state,stageKind:this.run?.stage?.kind,timerRatio:this.run?.stage?.timeLimit?Math.max(0,this.run.stage.timer/this.run.stage.timeLimit):undefined,combo:this.run?.combo||0,speed:veh?Math.abs(veh.speed):Math.hypot(this.vel.x,this.vel.z),inVehicle:!!veh});this.audio.setVoiceActive(this.voice.speaking,this.voice.remoteSpeaking);}
+  if(this.input.hit('KeyN'))this.toast(this.audio.toggleMute()?'Đã tắt tiếng (N để bật lại).':'Đã bật tiếng.');
   if(this.emoteTimer>0)this.emoteTimer-=dt;
   if(this.placement){this.updateGhost();
    if(this.input.hit('KeyR'))this.rotatePlacement();
@@ -1631,7 +1651,7 @@ story(){const raw=(this.save as any).story;
    let partner:any=null;for(const r of this.remote.values())if(r.connected){partner=r;break;}
    this.npcAcc+=dt;
    const npcStep=(this.quality.level==='potato'||this.quality.level==='verylow'
-     ||this.quality.level==='low'||this.profiler.fps<45)?1/30:dt;
+     ||this.quality.level==='low'||this.profiler.fps<52)?1/30:dt;
    if(this.npcAcc>=npcStep){const ndt=Math.min(this.npcAcc,.1);this.npcAcc=0;
     this.npcs.update(ndt,this.time,this.weather,this.pos,this.quality.settings.vegetation,
      {playerVelocity:this.npcVel,playerInVehicle:!!veh,partnerPos:partner?.target,progress:this.npcProgress()});
@@ -1729,7 +1749,7 @@ story(){const raw=(this.save as any).story;
    const dir=this.tmpDir.set(Math.sin(v.group.rotation.y),0,Math.cos(v.group.rotation.y));
    const before=this.tmpBefore.copy(v.group.position);v.group.position.addScaledVector(dir,v.speed*dt);
    if(spec.kind==='boat'){if(!this.isWater(v.group.position.x,v.group.position.z)){v.group.position.copy(before);v.speed*=.35;if(Math.abs(v.speed)>2)this.toast('Thuyền cần ở dưới nước.');}}
-   else if(resolveVehicleColliders(v.group.position,v.group.rotation.y,spec.length,spec.width,this.colliders.query(v.group.position.x,v.group.position.z,48),v.group.position.y)){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
+   else if(resolveVehicleColliders(v.group.position,v.group.rotation.y,spec.length,spec.width,this.colliders.queryInto(this.colliderScratch,v.group.position.x,v.group.position.z,this.colliderQueryR),v.group.position.y)){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
    v.group.position.x=THREE.MathUtils.clamp(v.group.position.x,-1150,1150);v.group.position.z=THREE.MathUtils.clamp(v.group.position.z,-1150,1150);
    v.group.position.y=spec.kind==='boat'?.12+Math.sin(performance.now()*.0016)*.08:groundHeight(v.group.position.x,v.group.position.z)+Math.abs(Math.sin(performance.now()*.02))*Math.min(.05,Math.abs(v.speed)*.0012);
    this.audio.setVehicle({on:true,kind:spec.kind,rpm:v.rpm,speed:v.speed,throttle,gear:v.gear,skid:Math.abs(v.speed)>10&&Math.abs(v.steer)>.65?Math.min(1,Math.abs(v.steer)):0,pos:v.group.position});
@@ -1800,7 +1820,7 @@ story(){const raw=(this.save as any).story;
   const dist=this.currentVehicle?this.camDist+3.5:this.inside?Math.min(this.camDist,6.2):this.camDist;const offset=this.tmpV2.set(Math.sin(this.camYaw)*Math.cos(this.camPitch),Math.sin(this.camPitch),Math.cos(this.camYaw)*Math.cos(this.camPitch)).multiplyScalar(dist);
   const desired=this.tmpV3.copy(focus).add(offset);desired.y=Math.max(desired.y,groundHeight(desired.x,desired.z)+1.1);
   // simple camera collision: pull in if desired point is inside a collider
-  for(const c of this.colliders.query(desired.x,desired.z,20)){if(Math.abs(desired.x-c.x)<c.hw&&Math.abs(desired.z-c.z)<c.hd&&desired.y<c.y1){desired.lerp(focus,.55);break;}}
+  for(const c of this.colliders.queryInto(this.colliderScratch,desired.x,desired.z,20)){if(Math.abs(desired.x-c.x)<c.hw&&Math.abs(desired.z-c.z)<c.hd&&desired.y<c.y1){desired.lerp(focus,.55);break;}}
   if(this.inside){const hd=this.homeDef(this.inside.homeId)!;
    desired.x=THREE.MathUtils.clamp(desired.x,hd.x-hd.w/2+.35,hd.x+hd.w/2-.35);
    desired.z=THREE.MathUtils.clamp(desired.z,hd.z-hd.d/2+.35,hd.z+hd.d/2-.35);
@@ -1833,13 +1853,21 @@ story(){const raw=(this.save as any).story;
    const gap=now-this.last;this.last=now;
    if(gap>0&&gap<1000)this.frameEmaMs=this.frameEmaMs*.85+gap*.15;
    return;}
-  const cap=this.inMenu?Math.min(this.fpsCap||30,30):this.fpsCap;
+  // Menu is a static cinematic backdrop (no crossfade to 3D): skip
+  // sim/render/streaming entirely so weak machines idle at ~0 GPU in
+  // the menu and boot/entry get the whole main thread. Entry flips
+  // playing/mode first, so gameplay rendering resumes immediately;
+  // shader warmup already ran as a boot slice under the backdrop.
+  if(this.inMenu){const gap=now-this.last;this.last=now;
+   if(gap>0&&gap<1000)this.frameEmaMs=this.frameEmaMs*.85+gap*.15;
+   return;}
+  const cap=this.fpsCap;
   if(!this.pacer.shouldRender(now,cap))return;
   let frame=(now-this.last)/1000;this.last=now;
   if(!(frame>0))frame=1/60;
   const rawFrame=frame;frame=Math.min(frame,.1);
   this.frameEmaMs=this.frameEmaMs*.8+Math.min(rawFrame*1000,500)*.2;
-  this.profiler.frame(rawFrame);this.profiler.simMs=0;
+  this.profiler.frame(rawFrame);this.profiler.simMs=0;const cpuT0=performance.now();
   // Auto quality runs on gameplay evidence only: frozen in the menu
   // (30fps-capped backdrop must not downgrade the game) and during a
   // benchmark (measurement of one fixed preset). Cap-aware, p95-aware.
@@ -1877,7 +1905,7 @@ story(){const raw=(this.save as any).story;
   for(const r of this.remote.values())
    if(r.char.assetReady&&!(r as any).shadowTrimmed){
     (r as any).shadowTrimmed=true;r.char.trimShadowCasters(4000);}
-  const cpuMs=performance.now()-now; // sim+camera+env+streaming CPU this frame
+  const cpuMs=performance.now()-cpuT0; // sim+camera+env+streaming CPU (callback start, not vsync ts)
   this.renderer.info.reset();
   const r0=performance.now();if(this.composer&&this.renderSettings().post)this.composer.render();else this.renderer.render(this.env.scene,this.camera);
   const renderMs=performance.now()-r0;this.framesRendered++;
@@ -1943,7 +1971,7 @@ story(){const raw=(this.save as any).story;
     mine:this.currentVehicle===id,owned:this.isOwnedVehicle(id),
     stolen:this.isHotVehicle(id),sold:this.isVehicleSold(id),
     condition:this.life().stolenVehicles[id]?.condition??null})),
-   currentVehicle:this.currentVehicle,paused:this.paused,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-light':'game',framesRendered:this.framesRendered,worldReady:this.worldReady,bootStage:this.bootStage,bootMs:this.bootMs,bootProgress:this.bootProgress,bootStageLabel:this.bootStageLabel,bootError:this.bootError,shaderWarmup:this.shaderWarmup};}
+   currentVehicle:this.currentVehicle,paused:this.paused,crowd:sc.crowd,audio:sc.audio,activity:this.activity,streamedChunks:this.streamer.loaded.size,benchmark:this.benchmarkReport,assets:sc.assets,ecs:this.ecs.size,perfBudget:budgetStatus(this.quality.level,{drawCalls:this.profiler.drawCalls,triangles:this.profiler.triangles,p95FrameMs:prof.p95FrameMs,simMs:this.profiler.simMs,renderMs:this.profiler.renderMs}),renderProfile:this.inMenu?'menu-static':'game',framesRendered:this.framesRendered,worldReady:this.worldReady,bootStage:this.bootStage,bootMs:this.bootMs,bootProgress:this.bootProgress,bootStageLabel:this.bootStageLabel,bootError:this.bootError,shaderWarmup:this.shaderWarmup};}
  private cooldownLeft(bestKey:string,cooldownSec:number){const last=this.records()[bestKey]?.lastAt||0;
   return Math.max(0,Math.ceil((last+cooldownSec*1000-Date.now())/1000));}
  startJob(jobId:string){const job=JOBS.find(j=>j.id===jobId);if(!job)return;
@@ -3049,7 +3077,7 @@ story(){const raw=(this.save as any).story;
   // Demand 0.3m clearance beyond the player radius: a checkpoint centre
   // merely outside a collider but hugging a tree/planter still reads as
   // unreachable and snags steering on the way in.
-  for(let i=0;i<3;i++){const cols=this.colliders.query(q.x,q.z,48);
+  for(let i=0;i<3;i++){const cols=this.colliders.queryInto(this.colliderScratch,q.x,q.z,this.colliderQueryR);
    if(!insideAnyCollider(q.x,q.z,.78,cols,0))break;
    resolveColliderPocket(q,.78,cols,0);}
   return q;}
@@ -3765,7 +3793,7 @@ story(){const raw=(this.save as any).story;
    return {...g,fig,wp:0,pause:0,yaw:g.yaw||0,speed:2.1};});}
  private losBlocked(x1:number,z1:number,x2:number,z2:number){
   for(let i=1;i<8;i++){const t=i/8;const x=x1+(x2-x1)*t,z=z1+(z2-z1)*t;
-   for(const c of this.colliders.query(x,z,6))
+   for(const c of this.colliders.queryInto(this.colliderScratch,x,z,6))
     if(Math.abs(x-c.x)<c.hw&&Math.abs(z-c.z)<c.hd&&(c.y1??3)>1.4)return true;}
   return false;}
  private upd_stealth(dt:number,st:any){const run=this.run;let seen=0;

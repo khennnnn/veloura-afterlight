@@ -38,14 +38,14 @@ function canvasTexture(w:number,h:number,draw:(c:CanvasRenderingContext2D,w:numb
 function facadeTexture(base:string,trim:string,seed:number){ const rnd=seededRandom(seed); const variant=Math.abs(seed)%4;
  return canvasTexture(1024,1024,(c,w,h)=>{
  c.fillStyle=base;c.fillRect(0,0,w,h);
- for(let i=0;i<24;i++){c.fillStyle=`rgba(${90+rnd()*70|0},${80+rnd()*55|0},${60+rnd()*45|0},${.04+rnd()*.07})`;
-   c.beginPath();c.ellipse(rnd()*w,rnd()*h,30+rnd()*90,22+rnd()*60,rnd()*3,0,7);c.fill();}
+ for(let i=0;i<24;i++){c.fillStyle=`rgba(${90+rnd()*70|0},${80+rnd()*55|0},${60+rnd()*45|0},${.015+rnd()*.03})`;
+   c.beginPath();c.ellipse(rnd()*w,rnd()*h,18+rnd()*46,13+rnd()*32,rnd()*3,0,7);c.fill();} // faint mottling only: big ellipses printed as circles on the wall
  for(let i=0;i<1500;i++){c.fillStyle=`rgba(${40+rnd()*60|0},${35+rnd()*45|0},${30+rnd()*35|0},${.02+rnd()*.05})`;c.fillRect(rnd()*w,rnd()*h,2,2);}
  // large tonal patchwork first: repaired render fields, never one flat fill
  for(let i=0;i<11;i++){const x=rnd()*w,y=rnd()*h,pw=70+rnd()*170,ph=50+rnd()*130;
-   c.fillStyle=rnd()>.5?`rgba(255,250,238,${.1+rnd()*.12})`:`rgba(52,46,38,${.1+rnd()*.13})`;
-   c.fillRect(x,y,pw,ph);c.strokeStyle='rgba(66,58,48,.18)';c.lineWidth=1;c.strokeRect(x,y,pw,ph);}
- c.strokeStyle='rgba(70,62,52,.2)';c.lineWidth=1.6; // vertical panel seams, readable at street distance
+   c.fillStyle=rnd()>.5?`rgba(255,250,238,${.04+rnd()*.05})`:`rgba(52,46,38,${.04+rnd()*.06})`;
+   c.fillRect(x,y,pw,ph);c.strokeStyle='rgba(66,58,48,.08)';c.lineWidth=1;c.strokeRect(x,y,pw,ph);}
+ c.strokeStyle='rgba(70,62,52,.11)';c.lineWidth=1.3; // vertical panel seams, readable at street distance
  for(let x=64;x<w;x+=128){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}
  if(variant===2){c.strokeStyle='rgba(70,60,50,.11)';c.lineWidth=1.2; // tiled old-town wall
    for(let y=0;y<h;y+=26){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
@@ -513,11 +513,11 @@ function sprayTexture(kind:'leaf'|'pine'){
      const ex=w/2+Math.sin(a)*236,ey=h-16-Math.cos(a)*392;
      c.strokeStyle='rgba(88,76,58,.92)';c.lineWidth=3.4;c.beginPath();
      c.moveTo(w/2,h-8);c.quadraticCurveTo(w/2+Math.sin(a)*104,h-192,ex,ey);c.stroke();
-     for(let i=0;i<150;i++){const t=Math.pow(rnd(),.72);
+     for(let i=0;i<88;i++){const t=Math.pow(rnd(),.72);
        const x=w/2+(ex-w/2)*t+(rnd()-.5)*13,y=(h-8)+(ey-h+8)*t+(rnd()-.5)*13;
        const na=a+(rnd()>.5?.88:-.88)+(rnd()-.5)*.42,nl=12+rnd()*14;
        c.strokeStyle=(rnd()>.72?darkTones:tones)[(rnd()*3)|0]||tones[0];
-       c.lineWidth=2.2;c.globalAlpha=.96;c.beginPath();c.moveTo(x,y);
+       c.lineWidth=1.7;c.globalAlpha=.96;c.beginPath();c.moveTo(x,y);
        c.quadraticCurveTo(x+Math.sin(na)*nl*.55,y-Math.cos(na)*nl*.55+3,
          x+Math.sin(na)*nl,y-Math.cos(na)*nl+8);c.stroke();}}
    c.globalAlpha=1;return;}
@@ -526,28 +526,31 @@ function sprayTexture(kind:'leaf'|'pine'){
   // leaf detail on top, not a see-through fan of stickers. Zero extra tri.
   // Sparse dark speckle only: the old 1900-ellipse underlayer passed
   // alphaTest as one solid fan = the flat 'plate' canopy read.
-  for(let i=0;i<2400;i++){const a=(rnd()-.5)*2.7,reach=Math.pow(rnd(),.55);
+  // Underlayer alpha stays BELOW alphaTest (.2): only where ellipses stack
+  // does it pass, so the card heart has depth but real holes survive.
+  // (The old .5-.8 alpha x2400 passed everywhere = one solid dark plate.)
+  for(let i=0;i<900;i++){const a=(rnd()-.5)*2.7,reach=Math.pow(rnd(),.55);
     const x=w/2+Math.sin(a)*238*reach,y=h-46-Math.cos(a)*330*reach;
     const rim=Math.hypot((x-w/2)/250,(y-h*.5)/254);
-    if(rim>.84&&rnd()<(rim-.84)*4.2)continue; // ragged rim, dense heart
-    c.fillStyle=darkTones[(rnd()*3)|0];c.globalAlpha=.5+rnd()*.3;
-    c.beginPath();c.ellipse(x,y,4+rnd()*5.5,3+rnd()*4,rnd()*3.14,0,7);c.fill();}
+    if(rim>.8&&rnd()<(rim-.8)*4.6)continue; // ragged rim, denser heart
+    c.fillStyle=darkTones[(rnd()*3)|0];c.globalAlpha=.1+rnd()*.08;
+    c.beginPath();c.ellipse(x,y,3+rnd()*4.5,2.2+rnd()*3.2,rnd()*3.14,0,7);c.fill();}
   c.globalAlpha=1;
-  for(let layer=0;layer<2;layer++)for(let tw=0;tw<74;tw++){
-    if(rnd()>.985)continue; // rare missing twig: gaps live between cards, not inside them
-    const a=-1.45+tw*.04+(rnd()-.5)*.2,reach=(layer?1:.84)*(.62+rnd()*.54);
+  for(let layer=0;layer<2;layer++)for(let tw=0;tw<46;tw++){
+    if(rnd()>.94)continue; // missing twigs = real sky gaps inside the card
+    const a=-1.45+tw*.064+(rnd()-.5)*.24,reach=(layer?1:.84)*(.6+rnd()*.52);
     const ex=w/2+Math.sin(a)*240*reach,ey=h-52-Math.cos(a)*316*reach;
-    c.strokeStyle=layer?'rgba(88,74,56,.92)':'rgba(64,54,42,.85)';
-    c.lineWidth=layer?3:3.8;c.beginPath();
+    c.strokeStyle=layer?'rgba(88,74,56,.55)':'rgba(64,54,42,.5)';
+    c.lineWidth=layer?2:2.6;c.beginPath();
     c.moveTo(w/2,h-36);c.quadraticCurveTo(w/2+Math.sin(a)*108,h-184,ex,ey);c.stroke();
-    for(let i=0;i<210;i++){const t=.05+.95*Math.pow(rnd(),.8);
+    for(let i=0;i<62;i++){const t=.05+.95*Math.pow(rnd(),.8);
       const bx=w/2+(ex-w/2)*t,by=(h-36)+(ey-h+36)*t;
       // ragged card silhouette: leaves thin out toward the card rim so the
       // quad edge never reads as a cut-out plate against the sky
       const rim=Math.hypot((bx-w/2)/248,(by-h*.52)/252);
-      if(rim>.86&&rnd()<(rim-.86)*2.4)continue;
-      for(const sd of[-1,1]){if(rnd()>.76)continue;
-        const la=a+sd*(.5+rnd()*.85),ll=(15+rnd()*10)*(layer?1:.9),lw=ll*.6; // wider, shorter leaves: spray mass, not hanging plates
+      if(rim>.8&&rnd()<(rim-.8)*3.4)continue; // silhouette dissolves, never a cut edge
+      for(const sd of[-1,1]){if(rnd()>.72)continue;
+        const la=a+sd*(.5+rnd()*.85),ll=(10.5+rnd()*6.5)*(layer?1:.9),lw=ll*.34; // narrow lanceolate leaves, gaps between them
         const tx=bx+Math.sin(la)*ll,ty=by-Math.cos(la)*ll;
         const px=Math.cos(la)*lw,py=Math.sin(la)*lw;
         c.fillStyle=rnd()>.965?'#c2b28c':(layer?tones:darkTones)[(rnd()*(layer?7:3))|0];
@@ -921,7 +924,7 @@ export class CityBuilder {
    if(!m){const tex=sprayTexture(kind);
      m=patchVcSRGB(new THREE.MeshStandardMaterial({map:tex,alphaTest:.2,
        vertexColors:true,side:THREE.DoubleSide,roughness:.94,metalness:0,
-       envMapIntensity:.38,emissive:0xffffff,emissiveIntensity:.025}),true);
+       envMapIntensity:.55,emissive:0xffffff,emissiveIntensity:.055}),true); // translucency: shade-side crowns were near-black plates
      (m as THREE.MeshStandardMaterial).color.setRGB(1.06,1.12,1.0);
      this.sprayMats.set(kind,m);this.sprayMatSet.add(m);
      this.depthMats.set(m,new THREE.MeshDepthMaterial({
@@ -937,10 +940,10 @@ export class CityBuilder {
    // Near canopy denser with SMALLER cards (centre shots read sparse/twiggy:
    // see-through crowns, bright plates); far canopy pays with fewer, bigger
    // cards. Streaming LOD then thins earlier, so Low/Medium tri still falls.
-   const near=d2<5625, lod=near?1.55:d2<16900?.035:d2<42025?.01:d2<108900?.004:.003; // wider cards + denser spray texture carry coverage, fewer quads pay for plaza density
+   const near=d2<5625, lod=near?1.42:d2<16900?.035:d2<42025?.01:d2<108900?.004:.003; // more, smaller cards pay for the gappy spray texture // wider cards + denser spray texture carry coverage, fewer quads pay for plaza density
    // Same quad count, more coverage per quad: bigger/wider cards over a
    // denser spray texture. Centre crowns read as bare twigs + sparse plates.
-   const quadScale=near?1.3:d2<16900?2.7:d2<42025?3.8:d2<108900?4.6:5.4; // far cards shrank: giant pale plates on the horizon read as white confetti
+   const quadScale=near?1.1:d2<16900?2.7:d2<42025?3.8:d2<108900?4.6:5.4; // near cards shrank: .5m solid quads read as cactus plates // far cards shrank: giant pale plates on the horizon read as white confetti
    const small=r<.78; // planter/bush/pot clusters: big cards overflowed the rim
    const n=Math.max(flat?(near?15:4):(near?(small?15:26):4),
      Math.min(near?82:16,Math.round(28*Math.pow(r,1.2)*(flat?.42:small?.95:near?.72:1)*(kind==='pine'?.9:1)*lod)
@@ -948,15 +951,15 @@ export class CityBuilder {
    this.stats.leafQuads+=n;
    // Palette as sRGB bytes (the stored vertex-colour encoding): lerp + shade in
    // byte space, no THREE.Color churn, pushGeo takes the uint8 fast path.
-   const dark=kind==='pine'?[52,82,60]:[58,88,62], mid=kind==='pine'?[82,120,88]:[92,128,88],
-     lite=kind==='pine'?[130,162,116]:[146,174,122], dry=[118,100,70], warm=[138,124,80]; // lifted/desaturated: crowns were near-black against sky
+   const dark=kind==='pine'?[58,90,66]:[66,98,70], mid=kind==='pine'?[90,130,96]:[102,140,98],
+     lite=kind==='pine'?[140,174,126]:[158,188,134], dry=[124,106,74], warm=[146,132,86]; // lifted/desaturated: crowns were near-black against sky
    const ns=9+((this.rnd()*5)|0),centers=new Float32Array(ns*3); // fewer, wider lobes = clumpy crown with real gaps between
    for(let i=0;i<ns;i++){const a=this.rnd()*Math.PI*2,rr=(.14+this.rnd()*.66)*r;
      centers[i*3]=Math.cos(a)*rr*sx;centers[i*3+1]=(this.rnd()-.4)*r*sy*1.3;
      centers[i*3+2]=Math.sin(a)*rr*sz;}
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6),uv=new Float32Array(n*8);
-   const spread=near?.36:.46; // tighter lobes: cards overlap into mass instead of floating apart
+   const spread=near?.31:.46; // tighter lobes: cards overlap into mass instead of floating apart
    for(let i=0;i<n;i++){const ci=((this.rnd()*ns)|0)*3;
      const g3=()=>(this.rnd()+this.rnd()+this.rnd()-1.5)/1.5; // cheap gaussian
      let px=centers[ci]+g3()*r*spread*sx,py=centers[ci+1]+g3()*r*spread*sy,
@@ -970,7 +973,7 @@ export class CityBuilder {
      // Fewer hidden core cards, more mid/rim where the eye actually lands.
      const layer=flat?1:layerR<.14?0:layerR<.72?1:2; // mid mass carries the crown; rim is a ragged edge, not the whole tree
      if(flat)py*=.52; // scrub mats keep vertical relief, not a flat plate
-     if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.26:layer===1?.52+this.rnd()*.26:.7+this.rnd()*.15; // rim cards stay attached to the crown
+     if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.26:layer===1?.5+this.rnd()*.24:.66+this.rnd()*.13; // rim stays attached: no detached floating leaves // rim cards stay attached to the crown
        const k=shell/en;px*=k;py*=k;pz*=k;en=Math.min(1,shell);}
      const layerCard=(layer===0?.72:layer===2?.74:.94)*(small?.78:flat?.72:1); // planter/pot cards overflowed rims as plates
      const layerTone=layer===0?-.3:layer===2?.16:0;
@@ -1005,11 +1008,15 @@ export class CityBuilder {
      const W=L*(kind==='pine'?.62:.62+this.rnd()*.12),cx=x+px,cy=y+py,cz=z+pz,o=i*12; // wider cards overlap: coverage per tri up
      const flip=this.rnd()>.5?1:-1,tw=(this.rnd()-.5)*W*.34;
      const bx=cx-lx*L/2,by=cy-ly*L/2,bz=cz-lz*L/2;
-     const ex=cx+lx*L/2+nx*L*.16,ey=cy+ly*L/2+ny*L*.16,ez=cz+lz*L/2+nz*L*.16;
-     pos[o]=bx-tx*W*.2;pos[o+1]=by-ty*W*.2;pos[o+2]=bz-tz*W*.2;
-     pos[o+3]=bx+tx*W*.2;pos[o+4]=by+ty*W*.2;pos[o+5]=bz+tz*W*.2;
-     pos[o+6]=ex+tx*(W*.5+tw);pos[o+7]=ey+ty*(W*.5+tw);pos[o+8]=ez+tz*(W*.5+tw);
-     pos[o+9]=ex-tx*(W*.5-tw);pos[o+10]=ey-ty*(W*.5-tw);pos[o+11]=ez-tz*(W*.5-tw);
+     const ex=cx+lx*L/2+nx*L*.22,ey=cy+ly*L/2+ny*L*.22,ez=cz+lz*L/2+nz*L*.22;
+     // Twist: tip corners offset opposite along the normal so the quad is
+     // non-planar and catches light in two facets — a flat quad is a plate
+     // however good its texture. Zero extra triangles.
+     const tw2=(this.rnd()-.5)*W*.55;
+     pos[o]=bx-tx*W*.2-nx*tw2*.4;pos[o+1]=by-ty*W*.2-ny*tw2*.4;pos[o+2]=bz-tz*W*.2-nz*tw2*.4;
+     pos[o+3]=bx+tx*W*.2+nx*tw2*.4;pos[o+4]=by+ty*W*.2+ny*tw2*.4;pos[o+5]=bz+tz*W*.2+nz*tw2*.4;
+     pos[o+6]=ex+tx*(W*.5+tw)+nx*tw2;pos[o+7]=ey+ty*(W*.5+tw)+ny*tw2;pos[o+8]=ez+tz*(W*.5+tw)+nz*tw2;
+     pos[o+9]=ex-tx*(W*.5-tw)-nx*tw2;pos[o+10]=ey-ty*(W*.5-tw)-ny*tw2;pos[o+11]=ez-tz*(W*.5-tw)-nz*tw2;
      const uo=i*8,ua=flip>0?0:1,ub=1-ua;
      uv[uo]=ua;uv[uo+1]=0;uv[uo+2]=ub;uv[uo+3]=0;
      uv[uo+4]=ub;uv[uo+5]=1;uv[uo+6]=ua;uv[uo+7]=1;
@@ -1023,7 +1030,8 @@ export class CityBuilder {
      else if(sunT<.5){const t=sunT*2;cr=dark[0]+(mid[0]-dark[0])*t;cg=dark[1]+(mid[1]-dark[1])*t;cb=dark[2]+(mid[2]-dark[2])*t;}
      else{const t=(sunT-.5)*2;cr=mid[0]+(lite[0]-mid[0])*t;cg=mid[1]+(lite[1]-mid[1])*t;cb=mid[2]+(lite[2]-mid[2])*t;
        if(en>.82&&py>0){const w2=(en-.82)*1.6;cr+=(warm[0]-cr)*w2;cg+=(warm[1]-cg)*w2;cb+=(warm[2]-cb)*w2;}}
-     const flatDim=(flat?.82:1)*(near?1:.58); // far canopy much darker: distant crowns washed white against the skycr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim); // far canopy darker: sunlit giant cards washed white
+     const flatDim=(flat?.82:1)*(near?1:.58); // far canopy darker: sunlit giant cards washed white
+     cr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim);
      col[o]=cr*.8;col[o+1]=cg*.8;col[o+2]=cb*.8; // shaded twig base -> lit tip gradient
      col[o+3]=cr*.92;col[o+4]=cg*.92;col[o+5]=cb*.92;
      col[o+6]=Math.min(255,cr*1.1);col[o+7]=Math.min(255,cg*1.1);col[o+8]=Math.min(255,cb*1.1);
@@ -1493,7 +1501,8 @@ export class CityBuilder {
          const u=-f.len/2+spacing*(col+.5);
          const wh2=Math.abs(Math.sin(hash*91.7+row*17.3+col*29.1+(f.axis==='x'?7.7:0)+f.side*3.3)*43758.5)%1;
          if(wh2>.965)continue; // the odd blank bay / bricked-up window
-         const ww2=Math.min(1.45,spacing*(wh2>.86?.52:wh2>.6?.42:.47)),wh=wh2>.9?1.85:wh2>.45?1.65:1.45;
+         const rhythm=.86+((hash*13.7)%1)*.34; // per-building window proportion: one grid size citywide read as stamped toy blocks
+         const ww2=Math.min(1.6,spacing*(wh2>.86?.52:wh2>.6?.42:.47)*rhythm),wh=(wh2>.9?1.85:wh2>.45?1.65:1.45)*(.92+((hash*7.3)%1)*.2);
          const lx=f.axis==='z'?u:f.side*f.off,lz=f.axis==='z'?f.side*f.off:u;
          const nx=f.axis==='z'?0:f.side,nz=f.axis==='z'?f.side:0;
          const put=(off:number,dy:number,bw:number,bh:number,bd:number,mat:THREE.Material,du=0)=>{
@@ -1519,7 +1528,7 @@ export class CityBuilder {
          // (the old glass plane sat in front of the frame = black sticker).
          if(hero)put(.025,0,ww2+.18,wh+.18,.09,wh2>.72?frameMat:frameMat2); // frame slab front at .07: glass (.09) sits in it, lintel/sill carry the depth
          else putPlane(.04,0,ww2+.16,wh+.16,wh2>.72?frameMat:frameMat2);
-         const gv=wh2<.52?0:wh2<.72?1:wh2<.8?2:wh2<.88?3:wh2<.965?5:4;   // lit is rare, never a yellow grid
+         const gv=wh2>.94?4:wh2<.36?0:wh2<.56?1:wh2<.71?2:wh2<.87?3:5; // dark/curtain/sky mix breaks the uniform teal grid; lit stays rare
          putPlane(hero?.09:.055,0,ww2,wh,this.glassMat(gv));
          if(hero&&gv!==3&&gv!==4){ // darker interior foot over the glass gradient
            putPlane(.097,-wh*.4,ww2,wh*.18,this.mat('#24333c',.92));}
@@ -1693,10 +1702,10 @@ export class CityBuilder {
        this.box(px2+2.9,gy+h+.85,pz2-1.2,1.6,.55,.8,this.mat('#7a5a44',.9),ry,false);
        this.leafCluster(px2+2.9,gy+h+1.35,pz2-1.2,.55,undefined,1.4,.65,1);}}
    // striped fabric awning over the shopfront
-   if(sign&&!simple&&!far){const awnD=h<26?2.75:2.15;const awn=['#7d4c3c','#3c5648','#6e5f4a','#44586a'][((style%4)+4)%4];
+   if(sign&&!simple&&!far){const awnD=h<26?2.25:1.85;const awn=['#6e4a3e','#3a5044','#655845','#40525e'][((style%4)+4)%4];
      const awnGeo=(bw:number,bd:number)=>this.uvScale(this.unitBox.clone(),bw/2.3,bd/2.3);
      this.addGeo(awnGeo(w*.94,awnD),this.umbrellaMat(awn),x,gy+3.44,z+d/2+awnD/2-.1,.3,ry,0,w*.94,.09,awnD,false); // sloped fabric
-     this.addGeo(awnGeo(w*.95,.42),this.umbrellaMat(awn),x,gy+3.0,z+d/2+awnD-.19,0,ry,0,w*.95,.42,.06,false); // valance
+     this.addGeo(awnGeo(w*.95,.3),this.umbrellaMat(awn),x,gy+3.06,z+d/2+awnD-.19,0,ry,0,w*.95,.3,.06,false); // valance
      for(const sd of[-1,1])this.addGeo(awnGeo(awnD-.2,.6),this.umbrellaMat(awn),x+sd*w*.465,gy+3.22,z+d/2+awnD/2-.08,0,ry,0,.06,.6,awnD-.2,false); // side cheeks
      this.box(x,gy+3.78,z+d/2+.14,w*.94,.14,.3,this.mat('#3a352c',.9),ry,false); // wall flashing / shadow gap
      for(const sd of[-1,1]){this.cyl(x+sd*w*.45,gy+1.5,z+d/2+awnD-.33,.055,.055,3.0,this.mat('#4a4a48',.5,.6),6);
@@ -2367,15 +2376,15 @@ export class CityBuilder {
    const scale=Math.min(2.1,Math.max(.45,viewDist/220)); // medium = 1
    // Detail props (mullions, rails, small clutter) are unreadable past ~54m
    // at medium; leaf canopy thins earlier too — both were pure draw/tri cost.
-   const coreDist=viewDist+(viewDist<140?-16:25),detailDist=Math.max(12,24*scale);
-   const propDist=viewDist<140?26:66*scale; // Low 26m (was ~35: prop tier was a large Low draw slice), Medium ~54m, High ~90m
+   const coreDist=viewDist+(viewDist<140?-16:25),detailDist=Math.max(11,(viewDist<140?19:24)*scale); // Low: detail tier is unreadable past ~10m, was a draw slice
+   const propDist=viewDist<140?22:66*scale; // Low 26m (was ~35: prop tier was a large Low draw slice), Medium ~54m, High ~90m
    // Near cards are denser now, so canopy can thin earlier without going
    // twiggy: full to ~14m at Medium, half to ~29m, quarter beyond.
-   const leafHalf=17*scale,leafQuarter=40*scale;
+   const leafHalf=(viewDist<140?13:17)*scale,leafQuarter=(viewDist<140?30:40)*scale; // Low canopy thins sooner; near trees keep half density
    // Casters only inside the shadow frustum (half-span ~30m Low / 40m Medium
    // / 80m High after setShadow): cells beyond it paid shadow draws for
    // shadows that could never land in the map. Contact shadows carry far.
-   const castDist=viewDist<140?15:viewDist<220?24:48; // shadow half-span is ~30m Low/40m Medium: casters beyond ~half of it rarely land a visible shadow
+   const castDist=viewDist<140?13:viewDist<220?22:48; // shadow half-span is ~30m Low/40m Medium: casters beyond ~half of it rarely land a visible shadow
    const leafMin=viewDist<140?1:0; // Low canopy at half quad density, bigger cards
    for(const e of this.lodMeshes){
      const dx=Math.max(e.x0-x,0,x-e.x1),dz=Math.max(e.z0-z,0,z-e.z1);
@@ -2493,31 +2502,32 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // --- Trung Tâm Ánh Dương ---
  // landmark tower with tapered shaft, ring and spire
  yield*ck();
- {const shaft=new THREE.CylinderGeometry(7,10,62,24,6,true);
+ {const shaft=new THREE.CylinderGeometry(7,10,62,28,6,true);
    const sp=shaft.attributes.position as THREE.BufferAttribute,sc=new Float32Array(sp.count*3);
-   for(let i=0;i<sp.count;i++){const t=sp.getY(i)/62+.5,v=.62+.5*t; // grime-dark foot -> pale crown, no flat grey tube
-     sc[i*3]=v*.94;sc[i*3+1]=v;sc[i*3+2]=v*1.06;}
+   for(let i=0;i<sp.count;i++){const t=sp.getY(i)/62+.5,v=.52+.44*t; // grime-dark foot -> crown, darker than the glass so bands read
+     sc[i*3]=v*.92;sc[i*3+1]=v;sc[i*3+2]=v*1.08;}
    shaft.setAttribute('color',new THREE.BufferAttribute(sc,3));
-   b.addGeo(shaft,b.mat('#7d8f99',.62,.18),34,31,-34);}
+   b.addGeo(shaft,b.mat('#5d6f7a',.58,.22),34,31,-34);}
  b.cyl(34,61.8,-34,7.05,7.05,.5,b.mat('#5d6e78',.55,.3),18); // crown cap ring
  yield*ck();
- for(let i=0;i<14;i++){yield*ck();const a=i/14*Math.PI*2;b.tube(34+Math.cos(a)*9.7,2,-34+Math.sin(a)*9.7,34+Math.cos(a)*7.25,58,-34+Math.sin(a)*7.25,.17,b.mat('#36454f',.45,.4),5);}
+ for(let i=0;i<14;i++){yield*ck();const a=i/14*Math.PI*2;b.tube(34+Math.cos(a)*10.02,2,-34+Math.sin(a)*10.02,34+Math.cos(a)*7.38,58,-34+Math.sin(a)*7.38,.15,b.mat('#2e3d47',.42,.45),5);} // fins ON the shaft surface (old radius buried them)
  // Shaft radius at height wy is 10-wy*.048; window centres must sit on it
  // (the old 9.55-wy*.042 buried every pane inside the shaft = blank slab).
  yield*ck();
- for(let lvl=0;lvl<10;lvl++)for(let i=0;i<14;i++){const a=i/14*Math.PI*2,wy=6.5+lvl*5.4,wr=10.02-wy*.048;
-   if((i+lvl*3)%7===3)continue; // dark / unlit bays break the grid
-   // Curved pane segment hugging the tapered shaft. Flat boxes floated
-   // their corners off the curve and caught the sun as beige plates.
-   const tl=1.5/wr,ry=Math.PI/2-a;
-   const pane=new THREE.CylinderGeometry(wr-.065+.05,wr+.065+.05,2.7,3,1,true,-tl/2,tl);
-   b.addGeo(pane,b.mat((i*7+lvl)%5?'#31434f':'#3d525f',.48,.12),34,wy,-34,0,ry,0,1,1,1,false); // matte dark glass: reflective panes blew out as beige plates in the sun
-   const spand=new THREE.CylinderGeometry(wr-.075+.06,wr+.075+.06,.2,3,1,true,-tl*.58,tl*1.16);
-   b.addGeo(spand,b.mat('#3d4c56',.5,.35),34,wy+1.52,-34,0,ry,0,1,1,1,false);} // spandrel shadow line per floor
+ // Continuous curtain-wall glass bands hugging the taper, spandrel shaft
+ // showing between floors. The old isolated 1.5m pane plates floated on a
+ // blank grey tube and caught the sun as beige cards — the single most
+ // 'plate/kid' read in every centre shot. Bands cost fewer triangles.
+ for(let lvl=0;lvl<10;lvl++){const wy=6.5+lvl*5.4,wr=10.04-wy*.048;
+   const band=new THREE.CylinderGeometry(wr-.087,wr+.087,3.6,28,1,true);
+   const tone=lvl%3===2?'#3a5563':lvl%2?'#2f4654':'#354e5c';
+   b.addGeo(band,b.mat(tone,.3,.28),34,wy,-34,0,0,0,1,1,1,false);
+   const sill=new THREE.CylinderGeometry(wr+.1,wr+.16,.22,28,1,true); // shadow line under each glass band
+   b.addGeo(sill,b.mat('#26333d',.5,.35),34,wy-1.9,-34,0,0,0,1,1,1,false);}
  yield*ck();
- for(const ty of[16,30,44]){yield*ck();b.cyl(34,ty,-34,9.3-ty*.045,9.3-ty*.045,.55,b.mat('#7d94a2',.3,.35),18);}
+ for(const ty of[16,30,44]){yield*ck();const rr=10.16-ty*.048;b.cyl(34,ty,-34,rr,rr,.5,b.mat('#7d94a2',.32,.4),20);} // rings proud of shaft (old radius buried them)
  yield*ck();
- for(const ty of[23,37,51]){yield*ck();b.cyl(34,ty,-34,8.9-ty*.045,8.9-ty*.045,2.6,b.mat('#33505e',.16,.3),18);b.cyl(34,64,-34,10.5,8,6,b.mat('#8f764e',.48,.45),16);b.cone(34,76,-34,3.2,18,b.mat('#31485c',.42,.45));}
+ b.cyl(34,64,-34,10.5,8,6,b.mat('#8f764e',.48,.45),16);b.cone(34,76,-34,3.2,18,b.mat('#31485c',.42,.45));
  yield*ck();
  for(const dx of[-3.6,3.6])b.tube(34+dx,12.5,-24.7,34+dx,12.5,-23.35,.07,b.mat('#36454f',.45,.5),5);
  b.sign('THÁP ÁNH DƯƠNG',34,12,-23.4,10.5,0,'#173f4f');b.colliderCircle(34,-34,10.1,80);

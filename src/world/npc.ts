@@ -384,7 +384,7 @@ class LightNPC {
     const look = LOOKS[def.id] ?? ambientLook();
     this.look = look;
     if (look.elder) { this.faceVariant = 2; this.jawK = 0.37; this.slouch += 0.075; }
-    const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = mix(def.color, '#6b6259', 0.34), shirtDark = shade(shirt, 0.72);
+    const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = mix(def.color, '#6b6259', 0.2), shirtDark = shade(shirt, 0.72);
     this.skinTone = skin; this.shirtTone = def.color;
     const pants = look.pants, hairC = look.hairColor, shoeC = look.shoes ?? (idx % 2 ? '#4a3626' : '#33302c');
     const f = !!look.female;
@@ -423,7 +423,7 @@ class LightNPC {
       // the top of the upper arm: the old small cap left a bare skin ball
       // (cold-shoulder) in every lineup shot.
       for (const sd of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt,
-        M(sd * 0.178 * broad, 0.462, 0, 0, 0, sd * -0.52, 0.033, 0.058, 0.044)));
+        M(sd * 0.168 * broad, 0.470, 0, 0, 0, sd * -0.38, 0.062, 0.074, 0.056))); // deltoid mass over the arm pivot, not a pointed wing
       if (look.dress) {
         const hem = look.longSkirt ? -0.52 : -0.32;
         const skirt: [number, number][] = [[look.longSkirt ? 0.205 : 0.222, hem],
@@ -443,43 +443,47 @@ class LightNPC {
           // Straps hug the chest and roll over the shoulder (the old flat
           // slabs floated 3cm in front of the shirt like ribbons).
           for (const sd of [-1, 1]) {
-            parts.push(P(box(), shade(look.backpack, 0.85), M(sd * 0.104 * broad, 0.33, 0.108, 0.06, -sd * 0.10, sd * 0.05, 0.038, 0.30, 0.014)));
-            parts.push(P(box(), shade(look.backpack, 0.85), M(sd * 0.122 * broad, 0.508, 0.008, 1.32, 0, sd * 0.08, 0.038, 0.15, 0.013)));
-          }
+            parts.push(P(cap(0.020, 0.21, 6), shade(look.backpack, 0.82), M(sd * 0.102 * broad, 0.33, 0.104, 0.07, -sd * 0.08, sd * 0.04, 1, 1, 0.5)));
+            parts.push(P(cap(0.019, 0.09, 6), shade(look.backpack, 0.82), M(sd * 0.120 * broad, 0.505, 0.006, 1.30, 0, sd * 0.06, 1, 1, 0.55)));
+          } // padded straps: rounded, narrower, ends tucked — never flat plates
         }
       }
       if (look.tote && level < 2) { // shoulder tote at the hip, strap to shoulder
-        parts.push(P(box(), look.tote, M(0.228, -0.05, 0.01, 0, 0, -0.05, 0.08, 0.24, 0.27)));
-        parts.push(P(box(), shade(look.tote, 0.85), M(0.16, 0.30, 0.07, 0, 0, 0.42, 0.028, 0.55, 0.012)));
+        parts.push(P(sph(rad + 1, rad - 1), look.tote, M(0.222, -0.06, 0.01, 0, 0, -0.05, 0.048, 0.125, 0.135))); // soft bag body, not a box
+        parts.push(P(cap(0.013, 0.46, 5), shade(look.tote, 0.82), M(0.158, 0.29, 0.068, 0.04, 0, 0.40, 1, 1, 0.5)));
       }
       if (look.scarf && level < 2)
         parts.push(P(cyl(0.080, 0.090, 0.075, 10, true), look.scarf, M(0, 0.545, 0, 0.06, 0, 0, 1, 1, 0.86)));
       if (look.stripe && level < 2 && !look.apron && !look.vest)
         parts.push(P(cyl(0.166, 0.170, 0.05, seg, true), look.stripe, M(0, 0.37, 0, 0, 0, 0, (f ? 1.0 : 1.06) * broad, 1, 0.74)));
       if (look.apron && level < 2) {
-        parts.push(P(box(), '#e6dcc8', M(0, 0.12, 0.118, 0.04, 0, 0, 0.26, 0.50, 0.016)));
-        parts.push(P(box(), '#efe6d4', M(0, 0.41, 0.122, -0.04, 0, 0, 0.19, 0.19, 0.016)));
-        parts.push(P(cyl(0.158, 0.160, 0.035, seg, true), '#d8cbb0', M(0, 0.16, 0, 0, 0, 0, broad, 1, 0.76))); // waist tie
-        if (level === 0) parts.push(P(box(), '#d8cbb0', M(0, 0.0, 0.132, 0.04, 0, 0, 0.17, 0.11, 0.010)));
+        // Curved front shell (cylinder arc, theta 0 = +z front) hugging the
+        // torso ellipse — flat boxes read as a board strapped to the chest.
+        parts.push(P(cyl(0.152, 0.176, 0.48, 10, true, -0.82, 1.64), '#e2d6be', M(0, 0.10, 0, 0, 0, 0, broad, 1, 0.76)));
+        parts.push(P(cyl(0.148, 0.156, 0.22, 10, true, -0.60, 1.20), '#ece1ca', M(0, 0.42, 0, 0, 0, 0, broad, 1, 0.76)));
+        parts.push(P(cyl(0.158, 0.160, 0.035, seg, true), '#d0bf9e', M(0, 0.16, 0, 0, 0, 0, broad, 1, 0.76))); // waist tie
+        if (level === 0) parts.push(P(cyl(0.178, 0.182, 0.10, 8, true, -0.48, 0.96), '#d0bf9e', M(0, -0.02, 0, 0, 0, 0, broad, 1, 0.76))); // pocket arc
       }
       if (look.vest) {
         const vestC = '#b85f28';
         if (level === 2) { parts.push(P(lathe(prof.map(pt => [pt[0] * 1.04, pt[1]] as [number, number]), seg), vestC, M(0, 0.01, 0, 0, 0, 0, broad, 1, 0.76))); }
         else {
-          for (const sd of [-1, 1]) parts.push(P(box(), vestC, M(sd * 0.088 * broad, 0.30, 0.110, 0, -sd * 0.28, 0, 0.108, 0.44, 0.018)));
-          parts.push(P(box(), vestC, M(0, 0.30, -0.118, 0, 0, 0, 0.28 * broad, 0.44, 0.018)));
+          // Curved shells front+back with side gaps (armholes); flat panels
+          // read as cardboard sandwich boards.
+          parts.push(P(cyl(0.164, 0.172, 0.44, 10, true, -0.98, 1.96), vestC, M(0, 0.30, 0, 0, 0, 0, broad, 1, 0.76)));
+          parts.push(P(cyl(0.164, 0.172, 0.44, 10, true, Math.PI - 0.98, 1.96), vestC, M(0, 0.30, 0, 0, 0, 0, broad, 1, 0.76)));
           if (level === 0) for (const y of [0.20, 0.38]) {
-            for (const sd of [-1, 1]) parts.push(P(box(), '#c8ccd0', M(sd * 0.088 * broad, y, 0.122, 0, -sd * 0.28, 0, 0.108, 0.028, 0.006)));
-            parts.push(P(box(), '#c8ccd0', M(0, y, -0.130, 0, 0, 0, 0.28 * broad, 0.028, 0.006)));
+            parts.push(P(cyl(0.170, 0.172, 0.028, 10, true, -0.98, 1.96), '#c8ccd0', M(0, y, 0, 0, 0, 0, broad, 1, 0.76)));
+            parts.push(P(cyl(0.170, 0.172, 0.028, 10, true, Math.PI - 0.98, 1.96), '#c8ccd0', M(0, y, 0, 0, 0, 0, broad, 1, 0.76)));
           }
         }
       }
       if (level === 0 && !look.apron && !look.vest) {
         parts.push(P(cyl(0.072, 0.088, 0.045, 14, true), shirtDark, M(0, 0.565, 0, 0, 0, 0, 1, 1, 0.85))); // collar
         if (!look.dress) {
-          parts.push(P(box(), shirtDark, M(0, 0.38, 0.122, -0.05, 0, 0, 0.020, 0.34, 0.008))); // placket
-          for (const y of [0.27, 0.38, 0.49]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.130 - Math.abs(y - 0.38) * 0.05, 0, 0, 0, 0.009, 0.009, 0.005)));
-          if (idx % 2 === 0) parts.push(P(box(), shirtDark, M(-0.090 * broad, 0.42, 0.112, -0.06, 0.28, 0, 0.072, 0.082, 0.010))); // chest pocket
+          parts.push(P(box(), shade(shirt, 0.86), M(0, 0.40, 0.120, -0.05, 0, 0, 0.013, 0.27, 0.006))); // placket, tone-on-tone
+          for (const y of [0.31, 0.40, 0.49]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.128 - Math.abs(y - 0.40) * 0.05, 0, 0, 0, 0.0075, 0.0075, 0.004)));
+          if (idx % 2 === 0) parts.push(P(box(), shade(shirt, 0.88), M(-0.088 * broad, 0.415, 0.110, -0.06, 0.30, 0, 0.060, 0.068, 0.008))); // chest pocket
           if (!look.untucked) parts.push(P(box(), '#8a8f94', M(0, -0.005, 0.122, 0, 0, 0, 0.046, 0.032, 0.010))); // buckle
         }
       }
@@ -526,7 +530,7 @@ class LightNPC {
       }
       if (look.hat === 'cap') {
         parts.push(P(sph(w, 6, 0, Math.PI * 2, 0, 1.30), look.hatColor ?? '#444', M(0, dy + 0.147, -0.004, -0.07, 0, 0, 0.100, 0.100, 0.108)));
-        parts.push(P(cyl(0.104, 0.104, 0.011, 12, false, -Math.PI / 2, Math.PI), shade(look.hatColor ?? '#444', 0.85), M(0, dy + 0.184, 0.042, 0.17, 0, 0, 1, 1, 1.18)));
+        parts.push(P(sph(10, 5), shade(look.hatColor ?? '#444', 0.85), M(0, dy + 0.190, 0.082, 0.22, 0, 0, 0.082, 0.013, 0.068))); // curved brim
       }
       if (look.hat === 'bucket') {
         parts.push(P(cyl(0.094, 0.104, 0.095, level === 0 ? 14 : 10), look.hatColor ?? '#5d5546', M(0, dy + 0.205, -0.002, 0.04, 0, 0.03)));
@@ -541,11 +545,11 @@ class LightNPC {
     };
     // Tapered limb profiles (lathe): uniform capsules read as wooden
     // mannequin sticks with a pinch at every joint.
-    const armUpperProf: [number, number][] = [[0.034, -0.30], [0.044, -0.20], [0.052, -0.08], [0.054, 0.0], [0.042, 0.045], [0.001, 0.065]];
+    const armUpperProf: [number, number][] = [[0.036, -0.30], [0.045, -0.20], [0.053, -0.08], [0.055, -0.01], [0.050, 0.035], [0.034, 0.062], [0.001, 0.075]];
     const armForeProf: [number, number][] = [[0.025, -0.26], [0.034, -0.16], [0.042, -0.05], [0.040, 0.01], [0.001, 0.03]];
     // Sleeve strictly outside the skin profile at every height (the old
     // sleeve was thinner than the arm at the top -> skin ball poked out).
-    const sleeveProf: [number, number][] = [[0.052, -0.175], [0.058, -0.08], [0.057, 0.0], [0.046, 0.05], [0.001, 0.075]];
+    const sleeveProf: [number, number][] = [[0.050, -0.175], [0.057, -0.09], [0.058, -0.02], [0.053, 0.03], [0.038, 0.062], [0.001, 0.082]]; // domed sleeve head, no flat tube top
     const armParts = (level: number, whole: boolean): { upper: Part[]; fore: Part[] } => {
       const rad = [9, 7, 6][level];
       const sleeve = look.sleeve ?? (look.longSleeve ? 1 : 0);
@@ -799,7 +803,7 @@ class LightNPC {
         sit * side * 0.10 + idleAmt * side * (0.03 + this.idleStance * 0.5)
           + free * side * 0.13,
         side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * 0.10 + ex * exRaise * 0.16));
-      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.40 + stride * 0.38) * w * (1 - sit)
+      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.54 + stride * 0.44) * w * (1 - sit) // real knee lift: straight scissor legs were the stiff read
         + Math.max(0, Math.sin(this.phase + (i ? Math.PI : 0) + 2.0)) * 0.16 * w // toe-off
         + sit * sitKnee + ex * (1 - exRaise) * 0.42
         + idleAmt * this.idleBend[i] * 0.10 + free * 0.17;
@@ -833,14 +837,14 @@ class LightNPC {
       const poseY = pa[3] + (pb[3] - pa[3]) * pEase;
       const gestArm = i === gestSide ? gesture * 0.5 : gesture * 0.12;
       this.shoulder[i].rotation.set(
-        s * (0.36 + stride * 0.32) * (i === 0 ? this.armAsym : 2 - this.armAsym)
+        Math.sin(this.phase + (i ? Math.PI : 0) - 0.38) * (0.34 + stride * 0.30) * (i === 0 ? this.armAsym : 2 - this.armAsym) // arm swing lags the leg: no metronome
           * elderK * w * (1 - sit) - sit * 0.52 - workGesture - ex * 0.12
           + idleAmt * poseX - gestArm + Math.sin(this.t * 0.7 + i * 2.4) * 0.025 * idleAmt,
         idleAmt * (side * 0.05 + poseY),
         side * (0.055 + sit * 0.03 + ex * (0.22 + exRaise * 1.85)) + idleAmt * side * (poseZ - 0.07)
           + Math.sin(this.t * 1.3 + i * 2) * 0.014 * (1 - w));
       this.elbow[i].rotation.x = -(0.16 + idleAmt * poseElbow + gesture * (i === gestSide ? 0.7 : 0.15)
-        + (0.34 + Math.max(0, s) * 0.45) * (i === 0 ? this.armAsym : 2 - this.armAsym) * w + sit * 0.55
+        + (0.44 + Math.max(0, s) * 0.42) * (i === 0 ? this.armAsym : 2 - this.armAsym) * w + sit * 0.55 // elbows carry bent while walking
         + wk * (i === 1 ? 0.55 + 0.28 * Math.sin(workPhase + 0.8) : 0.48 + 0.24 * Math.sin(workPhase + 2.9))
         + ex * (0.22 + (1 - exRaise) * 0.35) + sl * 0.1);
     }
