@@ -6,13 +6,13 @@ import { Environment } from '../world/environment';
 import { NPCSystem } from '../world/npc';
 import { Character } from '../entities/character';
 import { Vehicle, VEHICLES, type VehicleKind } from '../entities/vehicle';
-import { InputManager, SaveSystem, QualityManager, Profiler, SpatialHash, ECS, EventBus, ObjectPool, AssetManager, effectivePixelRatio, budgetStatus, type SaveData } from '../core/systems';
+import { InputManager, SaveSystem, QualityManager, Profiler, SpatialHash, ECS, EventBus, ObjectPool, AssetManager, effectivePixelRatio, budgetStatus, sanitizeVehicleConfig, type SaveData } from '../core/systems';
 import { AudioManager } from '../core/audio';
 import { NetClient, VoiceChat, voiceRecallDue } from '../net/client';
 import { FixedTimestep, LODManager, PhysicsWorld, ChunkStreamer, Benchmark, FramePacer, disposeObject } from '../core/foundation';
 import { CAMPAIGN, JOBS, SIDE_MISSIONS, pickWorldEvent, MINIGAMES, HOMES, FURNITURE, RENT_DAYS } from './content';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { defaultAppearance, roomWorldSnapshotKey, type Appearance, type RoomSnapshot, type RoomWorldSnapshotV1 } from '../../shared/protocol';
+import { defaultAppearance, sanitizeAppearance, roomWorldSnapshotKey, type Appearance, type RoomSnapshot, type RoomWorldSnapshotV1 } from '../../shared/protocol';
 import { BEATS, STORY_CHOICES, CHAPTER_INTROS, EPILOGUE, REL_NAMES, normalizeStory, computeEnding,
   endingByTitle, applyStoryBeat, applyStoryChoice, payMarketDebt as payMarketDebtRule,
   normalizeRoomSnapshot, mergeRoomSnapshot, type RoomSnapshotV1 } from './story';
@@ -99,7 +99,7 @@ export class Game {
  private guardMeshes:THREE.Group[]=[]; private escortChar:Character|null=null; private runnerMesh:THREE.Group|null=null;
  private lastRunDef:any=null; private syncSeq=0; fixed=new FixedTimestep(1/60,4); lod=new LODManager(); physics=new PhysicsWorld(); streamer=new ChunkStreamer(90,3); bench=new Benchmark(); benchmarkReport:any=null;
  constructor(private container:HTMLElement){this.save=this.saveSys.load();this.normalizeHousing();
-  if(this.save.position.y>30){const hd=[...HOMES].sort((a,b)=>Math.hypot(a.x-this.save.position.x,a.z-this.save.position.z)-Math.hypot(b.x-this.save.position.x,b.z-this.save.position.z))[0];this.save.position={x:hd.x,y:0,z:hd.z+2.4};}this.appearance=this.save.appearance||{...defaultAppearance};
+  if(this.save.position.y>30){const hd=[...HOMES].sort((a,b)=>Math.hypot(a.x-this.save.position.x,a.z-this.save.position.z)-Math.hypot(b.x-this.save.position.x,b.z-this.save.position.z))[0];this.save.position={x:hd.x,y:0,z:hd.z+2.4};}this.appearance=sanitizeAppearance(this.save.appearance);this.save.appearance=this.appearance;
   this.money=this.save.money;this.xp=this.save.xp;this.level=this.save.level;this.pos.set(this.save.position.x,this.save.position.y,this.save.position.z);
   this.quality=new QualityManager(this.save.settings.quality||'auto',this.save.settings.customQuality,this.save.settings.autoLevel);this.fpsCap=Math.min(240,Math.max(0,Math.round(this.save.settings.fpsCap||0)));this.audio.configure({music:this.save.settings.music,sfx:this.save.settings.sfx,ambient:this.save.settings.ambientVolume,master:this.save.settings.masterVolume,muted:this.save.settings.audioMuted},false);this.audio.onSettingsChanged=a=>{this.save.settings.music=a.music;this.save.settings.sfx=a.sfx;this.save.settings.ambientVolume=a.ambient;this.save.settings.masterVolume=a.master;this.save.settings.audioMuted=a.muted;this.persist();};
   this.renderer=new THREE.WebGLRenderer({antialias:true,stencil:false,powerPreference:'high-performance'});this.renderer.domElement.className='game';
@@ -766,16 +766,26 @@ export class Game {
  // Persistent per-activity records (best score / completions / claimed keys)
  // ride inside the save object; SaveSystem spreads unknown fields through
  // store+migrate, so no schema change is needed and old saves keep working.
- records():Record<string,any>{const s=this.save as any;if(!s.records||typeof s.records!=='object')s.records={};return s.records;}
+ records():Record<string,any>{const s=this.save as any;if(!s.records||typeof s.records!=='object'||Array.isArray(s.records))s.records={};return s.records;}
  awardOnce(key:string,money:number,xp:number,msg:string){const r=this.records();if(r['claim:'+key])return false;
   r['claim:'+key]=Date.now();this.award(money,xp,msg);return true;}
  // ---- Life systems: wardrobe / health / hospital / wanted / heist ----
+ // __norm is an in-memory-only marker (non-enumerable, so JSON persist
+ // never writes it): a marker read back from disk is never trusted, since
+ // an older build's life/story may lack fields added since (live P0:
+ // persisted __norm + null stolenVehicles crashed boot Object.values).
+ private markNorm<T extends object>(o:T):T{
+  Object.defineProperty(o,'__norm',{value:1,enumerable:false,configurable:true});
+  return o;}
  life():LifeState{const sv=this.save as any;
-  if(!sv.life||typeof sv.life!=='object'||sv.life.__norm!==1){
-   const norm=normalizeLife(sv.life);(norm as any).__norm=1;sv.life=norm;}
+  if(!sv.life||typeof sv.life!=='object'||Array.isArray(sv.life)
+    ||Object.getOwnPropertyDescriptor(sv.life,'__norm')?.enumerable!==false){
+   sv.life=this.markNorm(normalizeLife(sv.life));}
   return sv.life as LifeState;}
 story(){const raw=(this.save as any).story;
-  if(!raw||!raw.__norm){const st=normalizeStory(raw);(st as any).__norm=true;(this.save as any).story=st;}
+  if(!raw||typeof raw!=='object'||Array.isArray(raw)
+    ||Object.getOwnPropertyDescriptor(raw,'__norm')?.enumerable!==false){
+   (this.save as any).story=this.markNorm(normalizeStory(raw));}
   return (this.save as any).story;}
  storyState(){const st=this.story();const l=this.life();
   // After the finale the ending stays live through the epilogue: paying
@@ -840,10 +850,11 @@ story(){const raw=(this.save as any).story;
   this.save.completed=s.completed;
   this.save.collections=s.collections;
   this.save.jobs=s.jobs;
-  (this.save as any).story={...s.story,__norm:true};
+  (this.save as any).story=this.markNorm(normalizeStory(s.story));
   if(s.housing){(this.save as any).home=s.housing;this.normalizeHousing();}
   this.save.ownedVehicles=s.vehicles.owned.length?s.vehicles.owned:this.save.ownedVehicles;
-  this.save.vehicleConfig=s.vehicles.config;
+  // Room config is free-form JSON on the wire: same sanitize as migration.
+  this.save.vehicleConfig=sanitizeVehicleConfig(s.vehicles.config);
   for(const vs of s.vehicles.states){const v=this.vehicles.get(vs.id);if(!v)continue;
    if(this.currentVehicle===vs.id||this.isHotVehicle(vs.id)||this.isVehicleSold(vs.id))continue;
    v.group.position.set(vs.x,groundHeight(vs.x,vs.z),vs.z);v.group.rotation.y=vs.yaw;v.speed=0;
@@ -1534,12 +1545,13 @@ story(){const raw=(this.save as any).story;
    ?['owned-'+kind,this.vehicles.get('owned-'+kind)!] as [string,Vehicle]:undefined;
   if(!entry){const id='owned-'+kind;const v=new Vehicle(kind);this.env.scene.add(v.group);this.vehicles.set(id,v);entry=[id,v];}
   const [id,v]=entry;const ahead=V3(Math.sin(this.yaw)*7,0,Math.cos(this.yaw)*7);v.group.position.copy(this.pos).add(ahead);v.group.position.y=groundHeight(v.group.position.x,v.group.position.z);
-  v.group.rotation.y=this.yaw;v.speed=0;const cfg=this.save.vehicleConfig[kind];if(cfg){v.setColor(cfg.color||v.color);v.plate=cfg.plate||v.plate;v.upgrades=cfg.upgrades||v.upgrades;}
+  v.group.rotation.y=this.yaw;v.speed=0;const cfg=sanitizeVehicleConfig(this.save.vehicleConfig)[kind];if(cfg){if(cfg.color)v.setColor(cfg.color);if(cfg.plate)v.plate=cfg.plate;v.upgrades=cfg.upgrades;}
   this.toast(this.mode==='online'&&id.startsWith('owned-')?`${v.spec.name} chưa đồng bộ online (máy chủ chưa có xe này), đồng đội sẽ không thấy xe.`:`${v.spec.name} đã sẵn sàng gần bạn.`);return id;}
  customizeVehicle(kind:VehicleKind,color:string,plate:string,upgrade?:string){
   if(!canUseLegalGarage(this.life(),'owned-'+kind,kind,this.save.ownedVehicles)){
    this.toast('Gara hợp pháp chỉ nhận xe bạn sở hữu. Xe bẩn không lưu, không độ, không đổi biển tại gara.');
    return;}
+  this.save.vehicleConfig=sanitizeVehicleConfig(this.save.vehicleConfig);
   const cfg=this.save.vehicleConfig[kind]||{color,plate,upgrades:{engine:0,brake:0,tire:0,suspension:0}};
   cfg.color=color;cfg.plate=plate;if(upgrade){const cost=900+((cfg.upgrades[upgrade]||0)*700);if(this.money<cost){this.toast('Chưa đủ tiền nâng cấp.');return;}
    this.money-=cost;cfg.upgrades[upgrade]=(cfg.upgrades[upgrade]||0)+1;this.toast(`Đã nâng cấp ${upgrade} lên cấp ${cfg.upgrades[upgrade]}.`);}
@@ -2023,11 +2035,11 @@ story(){const raw=(this.save as any).story;
  // tọa độ cục bộ trong phòng; trường mới (uid/kind/home/color/rented) bổ sung
  // dần, không xóa món nào hợp lệ.
  normalizeHousing(){const s=this.save as any;
-  if(!s.home||typeof s.home!=='object')s.home={owned:['phong-tro'],furniture:[]};
+  if(!s.home||typeof s.home!=='object'||Array.isArray(s.home))s.home={owned:['phong-tro'],furniture:[]};
   const home=s.home;
   home.owned=Array.isArray(home.owned)?home.owned.filter((id:any)=>this.homeDef(String(id))):[];
   if(!home.owned.includes('phong-tro'))home.owned.push('phong-tro');
-  if(!home.rented||typeof home.rented!=='object')home.rented={};
+  if(!home.rented||typeof home.rented!=='object'||Array.isArray(home.rented))home.rented={};
   for(const k of Object.keys(home.rented))if(!this.homeDef(k)||!Number.isFinite(home.rented[k]))delete home.rented[k];
   if(typeof home.uid!=='string'||home.uid.length<6)home.uid=this.newUid('u');
   const raw=Array.isArray(home.furniture)?home.furniture:[];

@@ -266,7 +266,7 @@ export function heistWanted(approach: HeistApproach, detection01: number, succes
 }
 
 export function heistCooldownLeft(life: LifeState, bank: BankDef, nowMs: number): number {
-  const last = life.heistLastAt[bank.id] || 0;
+  const last = life.heistLastAt?.[bank.id] || 0;
   return Math.max(0, Math.ceil((last + bank.cooldownSec * 1000 - nowMs) / 1000));
 }
 

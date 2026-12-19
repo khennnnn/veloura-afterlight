@@ -1,5 +1,13 @@
 // Core engine systems: ECS, events, input, pooling, spatial partitioning,
 // asset/resource lifecycle, save migration, quality and profiling.
+// Save migration uses the real life/story/appearance normalizers (all pure,
+// import-free modules) so an old/corrupt save can never reach gameplay with
+// a null/missing sub-object: the live P0 was a persisted life.__norm marker
+// making Game.life() trust a pre-theft save whose stolenVehicles was
+// null/absent, crashing boot in Object.values(life.stolenVehicles).
+import { normalizeLife, defaultLife } from '../game/life';
+import { normalizeStory, defaultStory } from '../game/story';
+import { sanitizeAppearance } from '../../shared/protocol';
 export class EventBus<T extends Record<string, unknown> = Record<string, unknown>> {
   private map = new Map<string, Set<(v:any)=>void>>();
   on<K extends keyof T>(k:K, fn:(v:T[K])=>void){ if(!this.map.has(k as string)) this.map.set(k as string,new Set()); this.map.get(k as string)!.add(fn as any); return ()=>this.off(k,fn); }
@@ -116,8 +124,8 @@ export class InputManager {
   endFrame(){this.pressed.clear();}
   dispose(){this.disposers.forEach(d=>d());this.disposers=[];this.keys.clear();this.pressed.clear();}
 }
-export type SaveData={version:number;name:string;avatar:string;appearance:any;money:number;xp:number;level:number;completed:string[];ownedVehicles:string[];vehicleConfig:Record<string,any>;home:any;settings:any;lastRoom:string;position:{x:number;y:number;z:number};campaign:any;jobs:any;collections:string[];checksum?:string};
-export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:null,money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike-old'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',autoLevel:'medium',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[]});
+export type SaveData={version:number;name:string;avatar:string;appearance:any;money:number;xp:number;level:number;completed:string[];ownedVehicles:string[];vehicleConfig:Record<string,any>;home:any;settings:any;lastRoom:string;position:{x:number;y:number;z:number};campaign:any;jobs:any;collections:string[];life:any;story:any;records:Record<string,any>;checksum?:string};
+export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:sanitizeAppearance(null),money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike-old'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',autoLevel:'medium',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[],life:defaultLife(),story:defaultStory(),records:{}});
 function checksum(s:string){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);}
 // Catalog ids mirrored from game/content.ts (HOMES/FURNITURE) so core save
 // migration can reject unknown homes/furniture without importing the whole
@@ -165,14 +173,56 @@ function sanitizeHome(rawHome:any):any{
   if(typeof rawHome.uid==='string'&&rawHome.uid)home.uid=rawHome.uid;
   return home;
 }
+const HEX_COLOR=/^#[0-9a-fA-F]{6}$/;
+/** Garage config per vehicle kind: {color,plate,upgrades{...}}. A null
+ *  entry / null upgrades (old save, forged room snapshot) must not reach
+ *  customizeVehicle/summonVehicle, which dereference cfg.upgrades[...].
+ *  Exported so Game can re-sanitize config arriving via a room snapshot,
+ *  which bypasses save migration. */
+export function sanitizeVehicleConfig(raw:any):Record<string,any>{
+  if(!isPlainObj(raw))return {};
+  const out:Record<string,any>={};
+  for(const [kind,cfg] of Object.entries(raw).slice(0,32) as [string,any][]){
+    if(!isPlainObj(cfg)||!kind||kind.length>40)continue;
+    const up=isPlainObj(cfg.upgrades)?cfg.upgrades:{};
+    const upgrades:any={};
+    for(const f of['engine','brake','tire','suspension'])
+      upgrades[f]=finiteNum(up[f])?Math.min(20,Math.max(0,Math.floor(up[f]))):0;
+    const entry:any={upgrades};
+    if(typeof cfg.color==='string'&&HEX_COLOR.test(cfg.color))entry.color=cfg.color.toLowerCase();
+    if(typeof cfg.plate==='string'&&cfg.plate)entry.plate=cfg.plate.slice(0,16);
+    out[kind]=entry;
+  }
+  return out;
+}
+/** Per-activity records: plain objects ({best,completions,count,lastAt,
+ *  rank,at}) plus finite-number claim timestamps (awardOnce). Null/array/
+ *  string entries are dropped; numeric fields never resurrect NaN/null. */
+function sanitizeRecords(raw:any):Record<string,any>{
+  if(!isPlainObj(raw))return {};
+  const out:Record<string,any>={};
+  for(const [k,r] of Object.entries(raw).slice(0,512) as [string,any][]){
+    if(!k||k.length>120)continue;
+    if(finiteNum(r)){out[k]=r;continue;}
+    if(!isPlainObj(r))continue;
+    const entry:any={};
+    for(const f of['best','completions','count','lastAt','at'])
+      if(r[f]!==undefined)entry[f]=finiteNum(r[f])?Math.max(0,r[f]):0;
+    if(typeof r.rank==='string')entry.rank=r.rank.slice(0,8);
+    out[k]=entry;
+  }
+  return out;
+}
 export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||typeof raw!=='object'||Array.isArray(raw))return d;
   const v:any={...d,...deepClone(raw)};
-  delete v.checksum;
+  delete v.checksum; delete v.__norm;
   if((raw.version??1)<2){v.campaign=deepClone(d.campaign);v.jobs={};}
   v.version=3;
-  v.name=typeof v.name==='string'&&v.name?v.name:d.name;
-  v.avatar=typeof v.avatar==='string'&&v.avatar?v.avatar:d.avatar;
-  v.appearance=isPlainObj(v.appearance)?v.appearance:null;
+  v.name=typeof v.name==='string'&&v.name?v.name.slice(0,40):d.name;
+  v.avatar=typeof v.avatar==='string'&&v.avatar?v.avatar.slice(0,16):d.avatar;
+  // Full appearance, field by field: a partial/null-field appearance from
+  // an old save must not reach Character/customize with undefined colors.
+  v.appearance=sanitizeAppearance(raw.appearance);
   // Money/xp/level: finite, non-negative, integer money; level is derived
   // from xp (1 + floor(xp/300), same formula as Game/server). A save with a
   // level but no xp field keeps its level by back-filling xp.
@@ -187,7 +237,7 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   v.ownedVehicles=stringList(v.ownedVehicles);
   if(!v.ownedVehicles.length)v.ownedVehicles=[...d.ownedVehicles];
   v.collections=stringList(v.collections);
-  v.vehicleConfig=isPlainObj(v.vehicleConfig)?v.vehicleConfig:{};
+  v.vehicleConfig=sanitizeVehicleConfig(raw.vehicleConfig);
   v.settings=isPlainObj(v.settings)?{...d.settings,...v.settings}:deepClone(d.settings);
   v.settings.quality=isQualityName(v.settings.quality)?v.settings.quality:'auto';
   // Learned Auto level from the last session (where Auto settled). Only a
@@ -198,8 +248,13 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
     &&QUALITY_ORDER.indexOf(v.settings.autoLevel as PresetName)<=QUALITY_ORDER.indexOf('high'))
     ?v.settings.autoLevel:'medium';
   v.settings.fpsCap=finiteNum(v.settings.fpsCap)?Math.min(240,Math.max(0,Math.round(v.settings.fpsCap))):0;
-  if(v.settings.customQuality!==undefined)
-    v.settings.customQuality=sanitizeQualitySettings(v.settings.customQuality);
+  // Unconditional: missing/null/garbage customQuality becomes a safe preset,
+  // never a null object for Object.* / quality application downstream.
+  v.settings.customQuality=sanitizeQualitySettings(
+    isPlainObj(v.settings.customQuality)?v.settings.customQuality:undefined);
+  v.settings.voiceMode=v.settings.voiceMode==='proximity'?'proximity':'party';
+  v.settings.voicePtt=v.settings.voicePtt===true;
+  v.settings.audioMuted=v.settings.audioMuted===true;
   v.lastRoom=typeof v.lastRoom==='string'?v.lastRoom:'';
   v.position=isPlainObj(v.position)&&finiteNum(v.position.x)&&finiteNum(v.position.z)
     ?{x:v.position.x,y:finiteNum(v.position.y)?v.position.y:0,z:v.position.z}
@@ -217,37 +272,77 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   v.settings.sensitivity=finiteNum(v.settings.sensitivity)
     ?Math.min(1.8,Math.max(.4,v.settings.sensitivity)):1;
   v.settings.cameraShake=typeof v.settings.cameraShake==='boolean'?v.settings.cameraShake:true;
-  v.campaign.chapter=finiteNum(v.campaign.chapter)
-    ?Math.min(6,Math.max(1,Math.floor(v.campaign.chapter))):1;
-  v.campaign.mission=finiteNum(v.campaign.mission)
-    ?Math.min(35,Math.max(0,Math.floor(v.campaign.mission))):0;
-  if(!isPlainObj(v.campaign.choices))v.campaign.choices={};
-  v.jobs=isPlainObj(v.jobs)?v.jobs:{};
-  for(const k of Object.keys(v.jobs)){const j=v.jobs[k];
-   if(!isPlainObj(j)){delete v.jobs[k];continue;}
-   j.level=finiteNum(j.level)?Math.max(1,Math.floor(j.level)):1;
-   j.xp=finiteNum(j.xp)?Math.max(0,Math.floor(j.xp)):0;
-   j.done=finiteNum(j.done)?Math.max(0,Math.floor(j.done)):0;}
-  if(isPlainObj(v.records)){
-   for(const k of Object.keys(v.records)){const r=v.records[k];
-    if(!isPlainObj(r)){delete v.records[k];continue;}
-    for(const f of['best','completions','count','lastAt'])
-     if(r[f]!==undefined)r[f]=finiteNum(r[f])?Math.max(0,r[f]):0;}}
-  else if(v.records!==undefined)v.records={};
+  // Settings rebuilt closed-shape: unknown/null nested blobs from an old
+  // save are dropped instead of riding through to Object.* consumers.
+  v.settings={quality:v.settings.quality,autoLevel:v.settings.autoLevel,
+    music:v.settings.music,sfx:v.settings.sfx,
+    voice:clamp01(v.settings.voice,.8),
+    ambientVolume:clamp01(v.settings.ambientVolume,.7),
+    masterVolume:clamp01(v.settings.masterVolume,1),
+    audioMuted:v.settings.audioMuted,sensitivity:v.settings.sensitivity,
+    cameraShake:v.settings.cameraShake,fpsCap:v.settings.fpsCap,
+    customQuality:v.settings.customQuality,
+    voiceMode:v.settings.voiceMode,voicePtt:v.settings.voicePtt};
+  // Campaign rebuilt closed-shape: choices is a string->string map only,
+  // so Object.entries(choices) can never meet null/non-string values.
+  const choices:Record<string,string>={};
+  if(isPlainObj(v.campaign.choices))
+    for(const [k,val] of Object.entries(v.campaign.choices).slice(0,64))
+      if(typeof val==='string'&&k&&k.length<=40)choices[k]=val.slice(0,60);
+  v.campaign={
+    chapter:finiteNum(v.campaign.chapter)
+      ?Math.min(6,Math.max(1,Math.floor(v.campaign.chapter))):1,
+    mission:finiteNum(v.campaign.mission)
+      ?Math.min(35,Math.max(0,Math.floor(v.campaign.mission))):0,
+    choices};
+  const jobs:Record<string,any>={};
+  if(isPlainObj(v.jobs))
+    for(const [k,j] of Object.entries(v.jobs).slice(0,64) as [string,any][]){
+      if(!isPlainObj(j)||!k||k.length>40)continue;
+      jobs[k]={
+        level:finiteNum(j.level)?Math.min(99,Math.max(1,Math.floor(j.level))):1,
+        xp:finiteNum(j.xp)?Math.min(1_000_000,Math.max(0,Math.floor(j.xp))):0,
+        done:finiteNum(j.done)?Math.min(100000,Math.max(0,Math.floor(j.done))):0};}
+  v.jobs=jobs;
+  v.records=sanitizeRecords(raw.records);
+  // Life/story always through their real normalizers, whatever the save
+  // claims: a persisted __norm marker from an older build must never make
+  // a missing/null sub-object (stolenVehicles, soldVehicles,
+  // vehicleLockouts, heistLastAt, presets, story.rel/clues/...) reach
+  // Object.keys/entries/values in boot or HUD. Valid progress is kept;
+  // only corrupt/missing fields fall back to defaults. The normalizers
+  // return fresh objects without __norm, so the marker cannot persist.
+  v.life=normalizeLife(raw.life);
+  v.story=normalizeStory(raw.story);
   v.home=sanitizeHome(raw.home);
+  // Housing-guest restore blob: plain object or nothing.
+  if(v.housingGuest!==undefined){
+    if(!isPlainObj(v.housingGuest))delete v.housingGuest;
+    else{
+      v.housingGuest.roomCode=typeof v.housingGuest.roomCode==='string'
+        ?v.housingGuest.roomCode.slice(0,16):'';
+      if(!isPlainObj(v.housingGuest.guestPass))v.housingGuest.guestPass=null;
+      if(!isPlainObj(v.housingGuest.invitedGuest))v.housingGuest.invitedGuest=null;
+    }
+  }
   return v as SaveData; }
 export class SaveSystem {
   private lastPayload='';
   constructor(private key='veloura-save'){}
   load():SaveData{ try{ const raw=localStorage.getItem(this.key); if(!raw)return defaultSave(); const parsed=JSON.parse(raw);
-      if(parsed.checksum){ const {checksum:c,...rest}=parsed; if(c!==checksum(JSON.stringify(rest))) throw new Error('checksum'); }
+      if(parsed&&typeof parsed==='object'&&parsed.checksum){ const {checksum:c,...rest}=parsed; if(c!==checksum(JSON.stringify(rest))) throw new Error('checksum'); }
       return migrateSave(parsed); }catch{ try{const b=localStorage.getItem(this.key+'-backup'); if(b)return migrateSave(JSON.parse(b));}catch{} return defaultSave(); } }
   store(data:SaveData){
     // One stringify (the old store stringified 3x per persist) and identical
     // payloads write nothing. Game.persist() coalesces/defers calls to idle
     // time, so the backup rotation write stays off the gameplay frame while
     // checksum-corruption recovery always has the previous save.
-    const clean={...data,version:3};
+    // __norm is an in-memory "already normalized" marker only: persisting
+    // it made the next load trust a stale life/story shape (live P0).
+    const clean:any={...data,version:3};
+    for(const k of['life','story'])
+      if(isPlainObj(clean[k])&&'__norm' in clean[k]){
+        clean[k]={...clean[k]};delete clean[k].__norm;}
     const body=JSON.stringify(clean);
     const payload=body.slice(0,-1)+',"checksum":"'+checksum(body)+'"}';
     if(payload===this.lastPayload)return;
@@ -307,8 +402,8 @@ export const QUALITY:Record<PresetName,QualitySettings>={
  // Medium: composer + tight-threshold bloom + 2x MSAA target, no SSAO.
  // 2x (not 4x) halves the HalfFloat resolve fill on weak iGPUs — edges stay
  // clean at native resolution, nothing is downscaled or smeared.
- low:      {scale:1.0,maxPixelRatio:1.0,shadow:640, shadowDist:58, lod:118,particles:.35,post:false,bloom:0,   bloomRadius:.3,bloomThreshold:.95,msaa:0,ao:false,reflection:false,vegetation:.50,aa:false},
- medium:   {scale:1.0,maxPixelRatio:1.1,shadow:1024,shadowDist:90, lod:180,particles:.65,post:true, bloom:.10,bloomRadius:.32,bloomThreshold:.92,msaa:2,ao:false,reflection:true, vegetation:.80,aa:false},
+ low:      {scale:1.0,maxPixelRatio:1.0,shadow:640, shadowDist:52, lod:112,particles:.35,post:false,bloom:0,   bloomRadius:.3,bloomThreshold:.95,msaa:0,ao:false,reflection:false,vegetation:.50,aa:false},
+ medium:   {scale:1.0,maxPixelRatio:1.0,shadow:1024,shadowDist:82, lod:168,particles:.65,post:true, bloom:.10,bloomRadius:.32,bloomThreshold:.92,msaa:2,ao:false,reflection:true, vegetation:.80,aa:false},
  high:     {scale:1.0,maxPixelRatio:1.50,shadow:2048,shadowDist:150,lod:300,particles:1.0,post:true, bloom:.20,bloomRadius:.34,bloomThreshold:.90,msaa:4,ao:true, reflection:true, vegetation:1.0,aa:false},
  ultra:    {scale:1.15,maxPixelRatio:2.00,shadow:3072,shadowDist:190,lod:380,particles:1.25,post:true,bloom:.24,bloomRadius:.36,bloomThreshold:.88,msaa:4,ao:true, reflection:true, vegetation:1.15,aa:false},
  cinematic:{scale:1.35,maxPixelRatio:2.50,shadow:4096,shadowDist:230,lod:460,particles:1.50,post:true,bloom:.28,bloomRadius:.38,bloomThreshold:.86,msaa:8,ao:true, reflection:true, vegetation:1.30,aa:false}};

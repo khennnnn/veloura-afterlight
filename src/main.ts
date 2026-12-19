@@ -1180,7 +1180,7 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',()=>{
    <div class="app-meta"><span>Nợ chợ Vĩnh An</span><b>${s.story.debtPaid?'Đã trả':s.story.debt.toLocaleString('vi-VN')+' xu'}</b></div>
    <div class="app-meta"><span>Manh mối</span><b>${s.story.clues.length}</b></div>
    <div class="app-meta"><span>Kỷ vật</span><b>${s.story.keepsakes.length?esc(s.story.keepsakes.join(' • ')):'Chưa có'}</b></div>
-   ${Object.keys(s.story.rel).map(k=>`<div class="app-meta"><span>${esc(s.story.relNames[k as keyof typeof s.story.relNames])}</span><b>${s.story.rel[k as keyof typeof s.story.rel]>0?'+':''}${s.story.rel[k as keyof typeof s.story.rel]}</b></div>`).join('')}
+   ${Object.keys(s.story.rel||{}).map(k=>`<div class="app-meta"><span>${esc(s.story.relNames[k as keyof typeof s.story.relNames])}</span><b>${s.story.rel[k as keyof typeof s.story.rel]>0?'+':''}${s.story.rel[k as keyof typeof s.story.rel]}</b></div>`).join('')}
    ${s.story.clues.length?`<p class="app-note">Manh mối đã gom: ${esc(s.story.clues.join(' • '))}</p>`:''}
    <p class="app-note">${esc(s.story.ending)} — ${esc(s.story.endingText)}</p></div>`
   +s.story.epilogue.map((e:any)=>`<div class="app-row"><span class="app-row-main">${esc(e.title)}${e.done?' • xong':''}<small>${esc(e.desc)}</small></span></div>`).join('');

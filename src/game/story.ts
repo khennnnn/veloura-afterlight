@@ -135,11 +135,13 @@ export const ENDINGS: Record<string, { id: string; title: string; text: string }
     text: 'Không bên nào thắng hẳn. Phố Cũ đổi thay từng phần, và bạn là người duy nhất cả hai phía còn nghe.' },
 };
 export function computeEnding(e: EndingInput): { id: string; title: string; text: string } {
-  const preserve = e.choices.oldTown === 'preserve-market';
-  const rebuild = e.choices.oldTown === 'rebuild';
+  const choices = e.choices && typeof e.choices === 'object' ? e.choices : {};
+  const rel = e.rel && typeof e.rel === 'object' ? e.rel : defaultStory().rel;
+  const preserve = choices.oldTown === 'preserve-market';
+  const rebuild = choices.oldTown === 'rebuild';
   if (e.heistDone >= 2 && e.wanted >= 3) return ENDINGS.shadow;
-  if (preserve && e.debtPaid && e.rel.chiLan >= 4) return ENDINGS.soul;
-  if (rebuild && e.rel.trieuDuong >= 2) return ENDINGS.newcity;
+  if (preserve && e.debtPaid && rel.chiLan >= 4) return ENDINGS.soul;
+  if (rebuild && rel.trieuDuong >= 2) return ENDINGS.newcity;
   if (preserve) return ENDINGS.keeper;
   return ENDINGS.mediator;
 }
@@ -162,7 +164,8 @@ export const EPILOGUE = [
 // clues or Triều Dương's money a second time.
 
 export function applyRelDelta(st: StoryState, rel?: Partial<Record<RelKey, number>>) {
-  if (!rel) return;
+  if (!rel || typeof rel !== 'object' || Array.isArray(rel)) return;
+  if (!st.rel || typeof st.rel !== 'object') st.rel = defaultStory().rel;
   for (const k of Object.keys(rel) as RelKey[])
     st.rel[k] = Math.max(-10, Math.min(10, (st.rel[k] || 0) + (rel[k] || 0)));
 }
