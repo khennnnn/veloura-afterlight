@@ -20,7 +20,7 @@ import { BANKS, HOSPITALS, CLOTHING, CLOTHING_SHOP, normalizeLife,
   heistCooldownLeft, launderCooldownLeft, wantedAfterDecay,
   disguiseScore, lifeTitles, applyHeistResult, applyLaunder, purchaseClothing,
   wearClothing as wearClothingRule, applyTreatment, applyRespawn, policeCaptureDelta,
-  resolveColliderPocket, insideAnyCollider, type LifeState, type BankDef } from './life';
+  resolveColliderPocket, insideAnyCollider, resolveVehicleColliders, type LifeState, type BankDef } from './life';
 
 export type GameEvents={toast:string;dialogue:{name:string;text:string};state:any;result:any;choice:any};
 const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
@@ -157,7 +157,7 @@ export class Game {
   function* work():Generator<string,void,void>{
    const city=yield* buildCitySteps();
    self.city=city;self.env.scene.add(city.group);
-   city.colliders.forEach(c=>self.colliders.insert(c));self.streamLod=-1;
+   city.colliders.forEach(c=>self.colliders.insert(c));self.npcs.setColliders(city.colliders);self.streamLod=-1;
    yield 'npcs';
    yield* self.npcs.buildSteps();
    self.polishNpcPlates();
@@ -339,7 +339,7 @@ export class Game {
    import('three/addons/postprocessing/OutputPass.js').catch(()=>{});
    import('three/addons/postprocessing/SSAOPass.js').catch(()=>{});};
   if(typeof idle==='function')idle(preload,{timeout:4000});else setTimeout(preload,1500);}
- private *createLocalVehiclesSteps():Generator<string,void,void>{yield 'vehicles';const defs:[string,VehicleKind,number,number,string][]=[['veh-0','motorbike',14,61.8,'#b64f3d'],['veh-1','sedan',-14,61.8,'#315d7d'],['veh-2','scooter',-176,44,'#e8e3d8'],['veh-3','suv',196,76,'#3f5a4a'],['veh-4','boat',238,132,'#e8e3d8'],['veh-5','pickup',205,-58,'#8a8f94'],['veh-6','hatchback',30,61.8,'#d29a3a'],['veh-7','sportscar',-1,-192,'#b64f3d']] /* parked on streets/bays, never in pedestrian plaza/cafe */;
+ private *createLocalVehiclesSteps():Generator<string,void,void>{yield 'vehicles';const defs:[string,VehicleKind,number,number,string][]=[['veh-0','motorbike',14,58,'#b64f3d'],['veh-1','sedan',-14,58,'#315d7d'],['veh-2','scooter',-176,44,'#e8e3d8'],['veh-3','suv',196,76,'#3f5a4a'],['veh-4','boat',238,197,'#e8e3d8'],['veh-5','pickup',225,-78,'#8a8f94'],['veh-6','hatchback',30,58,'#d29a3a'],['veh-7','sportscar',-1,-192,'#b64f3d'],['veh-8','boat',-188,213,'#d8e2e8']] /* parked on streets/bays, never in pedestrian plaza/cafe */;
   for(const [id,kind,x,z,color] of defs){const v=new Vehicle(kind,color);v.group.position.set(x,groundHeight(x,z),z);v.group.rotation.y=.6;v.group.visible=!this.inMenu;this.env.scene.add(v.group);this.vehicles.set(id,v);
    this.vehicleState.set(id,{id,kind,pos:{x,y:0,z},yaw:.6,speed:0,steer:0,driver:null,passenger:null,color,plate:v.plate});
    yield 'vehicles';}}
@@ -680,7 +680,7 @@ export class Game {
   let best:any=null,bd=5.2;for(const it of this.city.interactables){const d=Math.hypot(it.x-this.pos.x,it.z-this.pos.z);if(d<bd){bd=d;best={kind:'place',label:it.label,it};}}
   if(!this.currentVehicle)for(const [id,v] of this.vehicles){const d=v.group.position.distanceTo(this.pos);if(d<4.6&&d<bd+1)best={kind:'vehicle',label:`Lên ${v.spec.name}`,id};}
   if(this.currentVehicle)best={kind:'exit',label:'Xuống phương tiện'};
-  if(this.pos.distanceTo(this.mission.target)<6||this.pos.distanceTo(this.campaignMission.target)<6)best={kind:'mission',label:'Thực hiện mục tiêu nhiệm vụ'};
+  if(best?.kind!=='vehicle'&&(this.pos.distanceTo(this.mission.target)<6||this.pos.distanceTo(this.campaignMission.target)<8))best={kind:'mission',label:'Thực hiện mục tiêu nhiệm vụ'};
   return best;}
  interact(){if(this.downed)return;const n=this.nearestInteract();if(!n)return;this.audio.resume();this.audio.pickup();
   if(n.kind==='run'){this.runInteract(n.action);return;}
@@ -734,7 +734,7 @@ story(){const raw=(this.save as any).story;
   return {rel:st.rel,relNames:REL_NAMES,clues:st.clues,keepsakes:st.keepsakes,
    debt:st.debt,debtPaid:st.debtPaid,ending:shown.title,endingText:shown.text,finaleDone:this.save.completed.includes('c6m6'),
    epilogue:EPILOGUE.map(e=>({...e,done:st.epilogueDone.includes(e.id)})),
-   chapterIntro:CHAPTER_INTROS[CAMPAIGN[Math.min(this.save.campaign?.mission||0,CAMPAIGN.length-1)].chapter]};}
+   chapterIntro:CHAPTER_INTROS[CAMPAIGN[Math.max(0,Math.min(Math.floor(this.save.campaign?.mission||0),CAMPAIGN.length-1))].chapter]};}
  private applyRel(rel:any){if(!rel)return;const st=this.story();
   for(const k of Object.keys(rel))st.rel[k]=Math.max(-10,Math.min(10,(st.rel[k]||0)+rel[k]));}
  payMarketDebt(useDirty:boolean){const st=this.story();const l=this.life();
@@ -1058,13 +1058,13 @@ story(){const raw=(this.save as any).story;
   cfg.color=color;cfg.plate=plate;if(upgrade){const cost=900+((cfg.upgrades[upgrade]||0)*700);if(this.money<cost){this.toast('Chưa đủ tiền nâng cấp.');return;}
    this.money-=cost;cfg.upgrades[upgrade]=(cfg.upgrades[upgrade]||0)+1;this.toast(`Đã nâng cấp ${upgrade} lên cấp ${cfg.upgrades[upgrade]}.`);}
   this.save.vehicleConfig[kind]=cfg;this.persist();const entry=[...this.vehicles.values()].find(v=>v.spec.kind===kind);if(entry){entry.setColor(color);entry.setPlate(plate);entry.upgrades=cfg.upgrades;}}
- loadCampaignMission(){const idx=Math.min(this.save.campaign?.mission||0,CAMPAIGN.length-1);const m=CAMPAIGN[idx];
+ loadCampaignMission(){const idx=Math.max(0,Math.min(Math.floor(this.save.campaign?.mission||0),CAMPAIGN.length-1));const m=CAMPAIGN[idx];
   this.campaignMission={title:`Chương ${m.chapter}: ${m.title}`,objective:m.objective,target:V3(m.x,0,m.z),stage:idx,progress:Math.round(idx/CAMPAIGN.length*100)};
   if(this.mode!=='online'||!this.coopMission)this.mission=this.campaignMission;}
  // Reaching the campaign target now *starts* the mission's real mechanic;
  // the chapter only advances when the run is completed (completeCampaign).
  private advanceLocalMission(manual=false){if(this.mode==='online'){this.net.send({type:'interact',target:'mission',action:'mission'});}
-  const idx=this.save.campaign?.mission||0;const m=CAMPAIGN[idx];if(!m)return;
+  const idx=Math.max(0,Math.min(Math.floor(this.save.campaign?.mission||0),CAMPAIGN.length-1));const m=CAMPAIGN[idx];if(!m)return;
   if(this.run){if(manual)this.toast('Đang làm: '+this.run.title+' — xong hoặc bỏ (phím G) rồi quay lại.');return;}
   // Auto-start must not re-fire a completed mission the player is still
   // standing on (the finale target stays put after c6m6, so finishing it
@@ -1072,7 +1072,7 @@ story(){const raw=(this.save as any).story;
   if(!manual&&this.save.completed.includes(m.id))return;
   // Online, standing on the coop objective must not start the campaign:
   // only the campaign target counts for campaign progress.
-  if(this.pos.distanceTo(this.campaignMission.target)>10)return;
+  if(Math.hypot(this.pos.x-this.campaignMission.target.x,this.pos.z-this.campaignMission.target.z)>10)return; // XZ: mountain targets sit at y=0, player altitude must not block start
   const beat=BEATS[m.id];
   this.events.emit('dialogue',{name:m.npc,text:(beat?beat.before+'\n\n':'')+m.dialogue});
   this.startRun(this.campaignRunDef(m,idx));}
@@ -1080,17 +1080,20 @@ story(){const raw=(this.save as any).story;
   if(first){this.save.completed.push(m.id);
    const st=this.story();
    const beat=applyStoryBeat(st,m.id);
+   const isFinale=idx>=CAMPAIGN.length-1;
    if(beat.applied){
     if(beat.clue)this.toast('Manh mối mới: '+beat.clue);
     if(beat.keepsake)this.toast('Kỷ vật: '+beat.keepsake);
-    this.events.emit('dialogue',{name:'Vịnh Dương',text:beat.after||''});}
+    // Finale: beat.after is merged into the ending dialogue below
+    // instead of being overwritten by it in the same modal.
+    if(!isFinale)this.events.emit('dialogue',{name:'Vịnh Dương',text:beat.after||''});}
    const next=CAMPAIGN[idx+1];
    if(next&&next.chapter!==m.chapter)this.toast(CHAPTER_INTROS[next.chapter]);
    if(idx>=CAMPAIGN.length-1){const l=this.life();
     const ending=computeEnding({choices:this.save.campaign?.choices||{},rel:st.rel,
      debtPaid:st.debtPaid,heistDone:l.heistDone,heistGhost:l.heistGhost,wanted:l.wanted});
     st.ending=ending.title;
-    this.events.emit('dialogue',{name:ending.title,text:ending.text+
+    this.events.emit('dialogue',{name:ending.title,text:(beat.applied&&beat.after?beat.after+'\n\n':'')+ending.text+
      '\n\nHậu truyện mở trong app Nhiệm vụ: trả nợ chợ, hồ sơ trong két, chợ sáng đèn.'});
     this.syncMech('story-ending',ending.id);}}
   this.save.campaign={chapter:m.chapter,mission:Math.min(idx+1,CAMPAIGN.length-1),choices:this.save.campaign?.choices||{}};
@@ -1197,7 +1200,7 @@ story(){const raw=(this.save as any).story;
    const first=[...this.remote.values()][0];
    this.voice.setProximity(first&&!first.hidden?this.pos.distanceTo(first.char.group.position):null);const nearTraffic=this.npcs.traffic.filter((t:any)=>t.active!==false).map((t:any)=>({t,d:t.veh.group.position.distanceTo(this.pos)})).filter((o:any)=>o.d<95).sort((a:any,b:any)=>a.d-b.d).slice(0,4).map((o:any,i:number)=>({id:'traffic-'+(o.t.priority??o.t.routeId??i),pos:o.t.veh.group.position,speed:o.t.veh.speed??o.t.speed??6,kind:o.t.veh.spec?.kind}));this.audio.setTrafficEmitters(nearTraffic);if(first&&!first.hidden&&Math.abs(first.speed)>.6&&!first.vehicleId)this.audio.step(Math.abs(first.speed)>5.5,'concrete',.55,first.char.group.position);}
   this.marker.position.copy(this.waypoint||this.mission.target);this.marker.position.y=groundHeight(this.marker.position.x,this.marker.position.z)+Math.sin(performance.now()*.004)*.18;this.marker.rotation.y+=dt*1.4;
-  if(!this.run&&!this.inside&&this.pos.distanceTo(this.campaignMission.target)<5)this.advanceLocalMission();
+  if(!this.run&&!this.inside&&Math.hypot(this.pos.x-this.campaignMission.target.x,this.pos.z-this.campaignMission.target.z)<8)this.advanceLocalMission(); // 8m: fountain/tower landmark targets sit inside their own collider
   this.sendTimer-=dt;if(this.mode==='online'&&this.sendTimer<=0){this.sendTimer=.066;this.sendInput();}
   this.saveTimer-=dt;if(this.saveTimer<=0){this.saveTimer=8;this.persist();}
   this.roomSnapTimer-=dt;
@@ -1248,15 +1251,15 @@ story(){const raw=(this.save as any).story;
    const gearCount=spec.wheels===2?5:6;v.gear=1+Math.min(gearCount-1,Math.floor(Math.abs(v.speed)/Math.max(1,max)*gearCount));
    v.rpm=.18+((Math.abs(v.speed)/Math.max(1,max)*gearCount)%1)*.72;
    if(throttle>0)v.speed+=spec.accel*(1-Math.max(0,v.speed)/max)*(1+(v.upgrades.engine||0)*.08)*dt;
-   else if(throttle<0){if(v.speed>1)v.speed-=spec.brake*(1+(v.upgrades.brake||0)*.08)*dt;else v.speed=Math.max(-9,v.speed-spec.accel*.55*dt);}
+   else if(throttle<0){if(v.speed>1)v.speed-=spec.brake*(1+(v.upgrades.brake||0)*.08)*dt;else v.speed=Math.max(spec.kind==='boat'?-4:(spec.wheels===2?-3.5:-6),v.speed-spec.accel*.55*dt);}
    else v.speed*=Math.exp(-dt*(spec.kind==='boat'?.35:.55));
    if(this.input.down('Space')){v.speed*=Math.exp(-dt*1.7);if(Math.abs(v.speed)>7)this.spawnParticles(v.group.position,0xdddddd,3);}
    const turn=v.steer*spec.steer*grip*THREE.MathUtils.clamp(v.speed/7,-1,1)*(spec.wheels===2?1:.72);
    v.group.rotation.y+=turn*dt*(Math.abs(v.speed)>22?.62:1);
    const dir=this.tmpDir.set(Math.sin(v.group.rotation.y),0,Math.cos(v.group.rotation.y));
    const before=this.tmpBefore.copy(v.group.position);v.group.position.addScaledVector(dir,v.speed*dt);
-   if(spec.kind==='boat'){if(!this.isWater(v.group.position.x,v.group.position.z)){v.group.position.copy(before);v.speed*=.35;this.toast('Thuyền cần ở dưới nước.');}}
-   else if(this.collide(v.group.position,Math.max(spec.width,spec.length*.32))){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
+   if(spec.kind==='boat'){if(!this.isWater(v.group.position.x,v.group.position.z)){v.group.position.copy(before);v.speed*=.35;if(Math.abs(v.speed)>2)this.toast('Thuyền cần ở dưới nước.');}}
+   else if(resolveVehicleColliders(v.group.position,v.group.rotation.y,spec.length,spec.width,this.colliders.query(v.group.position.x,v.group.position.z,48),v.group.position.y)){if(Math.abs(v.speed)>3)this.audio.crash(Math.min(1,Math.abs(v.speed)/22),v.group.position,'vehicle');this.onVehicleCrash(Math.abs(v.speed));v.speed*=.38;this.spawnParticles(v.group.position,0xffcc88,10);}
    v.group.position.x=THREE.MathUtils.clamp(v.group.position.x,-1150,1150);v.group.position.z=THREE.MathUtils.clamp(v.group.position.z,-1150,1150);
    v.group.position.y=spec.kind==='boat'?.12+Math.sin(performance.now()*.0016)*.08:groundHeight(v.group.position.x,v.group.position.z)+Math.abs(Math.sin(performance.now()*.02))*Math.min(.05,Math.abs(v.speed)*.0012);
    this.audio.setVehicle({on:true,kind:spec.kind,rpm:v.rpm,speed:v.speed,throttle,gear:v.gear,skid:Math.abs(v.speed)>10&&Math.abs(v.steer)>.65?Math.min(1,Math.abs(v.steer)):0,pos:v.group.position});
@@ -2753,7 +2756,7 @@ story(){const raw=(this.save as any).story;
    countdown:extra.countdown??(mode==='vehicle'?3:0),radius:mode==='vehicle'?7:4.5,...extra};}
  private carryStage(label:string,pickup:any,drops:any[],extra:any={}){
   const pts=[pickup,...drops];const par=this.parFor(pts,extra.vehicleOk?'vehicle':'foot');
-  return {kind:'carry',label,pickup,drops,par,timeLimit:extra.timeLimit??Math.round(par*1.8),...extra};}
+  return {kind:'carry',label,pickup,drops,par,phase:'pickup',timeLimit:extra.timeLimit??Math.round(par*1.8),...extra};}
  campaignRunDef(m:any,idx:number){const x=m.x,z=m.z;const mech=m.mechanic;let stages:any[]=[];let parScore=600;
   const plaza=[{x:0,z:30},{x:14,z:28},{x:34,z:12},{x:0,z:24}];
   switch(true){
@@ -2763,9 +2766,9 @@ story(){const raw=(this.save as any).story;
    case mech==='lái xe'||mech==='lái đèo':
     stages=[this.cpStage(mech==='lái đèo'?'Lái qua các checkpoint trên đèo, giữ xe nguyên vẹn':'Lái xe qua các checkpoint tới tiệm',
       mech==='lái đèo'?[{x:-35,z:-205},{x:-20,z:-232},{x:-8,z:-262},{x:18,z:-252}]:[{x:-120,z:24},{x:-170,z:26},{x,z}],
-      'vehicle',{precision:true}),{kind:'park',label:'Đỗ xe gọn trong ô đánh dấu, đúng hướng',x:x+6,z:z+8,yaw:.6,timeLimit:60}];parScore=750;break;
+      'vehicle',{precision:true}),{kind:'park',label:'Đỗ xe gọn trong ô đánh dấu, đúng hướng',x:x+6,z,yaw:.6,timeLimit:60}];parScore=750;break; // park bay at z (z+8 was inside the repair-shop building)
    case mech==='đua'||mech==='đua checkpoint':{
-    const pts=[{x:205,z:82},{x:218,z:118},{x:238,z:148},{x:222,z:172},{x:196,z:120},{x:205,z:82}];
+    const pts=[{x:205,z:82},{x:218,z:118},{x:230,z:150},{x:222,z:172},{x:210,z:105},{x:205,z:82}]; // return leg on coastal road, not through beach huts/boardwalk
     stages=[this.cpStage('Đua checkpoint ven biển — về đích trước đối thủ Vy',pts,'vehicle',{rival:true,precision:false})];
     parScore=900;break;}
    case mech==='chụp ảnh':
@@ -2773,7 +2776,7 @@ story(){const raw=(this.save as any).story;
      points:[{x,z,label:m.title}],timeLimit:180}];parScore=420;break;
    case mech==='khám phá'||mech==='bí mật'||mech==='sinh tồn':
     stages=[{kind:'scan',label:'Khảo sát 3 dấu vết quanh khu vực (đứng trong vòng sáng)',
-      points:this.ptsAround(x,z,3,16,idx),timeLimit:240}];
+      points:this.ptsAround(x,z,3,9,idx),timeLimit:240}];
     if(mech==='sinh tồn')stages.push(this.seqStage('Nấu bữa tối cắm trại: giữ nhiệt trong vùng xanh','cook',
       ['Nhóm lửa','Nấu canh','Nướng cá'],x,z,{duration:16}));
     parScore=560;break;
@@ -2785,7 +2788,7 @@ story(){const raw=(this.save as any).story;
       ['Đọc dấu khắc'],x,z,{memLen:4+Math.min(3,m.chapter-1)})];parScore=500;break;
    case mech==='co-op'||mech==='co-op đồng bộ'||mech==='cứu hộ co-op':
     if(mech==='cứu hộ co-op')stages=[{kind:'escort',mode:'rescue',label:'Tìm người mắc kẹt và đưa về trạm an toàn',
-      npcName:'Người mắc kẹt',from:{x:44,z:-268},to:{x,z},timeLimit:300}];
+      npcName:'Người mắc kẹt',from:{x:32,z:-242},to:{x,z},timeLimit:300}];
     else stages=[{kind:'coop',label:'Hai người cùng đứng lên hai bệ kích hoạt (một mình: giữ bệ đầu để khóa)',
       pads:[{x:x-7,z},{x:x+7,z}],holdTime:2.5,latchTime:14,timeLimit:240}];
     parScore=650;break;
@@ -2794,9 +2797,9 @@ story(){const raw=(this.save as any).story;
       {label:'Giữ chợ cũ',desc:'Bảo tồn hẻm và tiểu thương, thành phố giữ hồn cũ.',key:'oldTown',value:'preserve-market'},
       {label:'Xây khu mới',desc:'Hiện đại hóa, nhiều việc làm nhưng mất một phần ký ức.',key:'oldTown',value:'rebuild'}]},
      {kind:'coop',label:'Cùng kích hoạt đài phun nước để khánh thành quyết định',
-      pads:[{x:-7,z:30},{x:7,z:30}],holdTime:2.5,latchTime:14,timeLimit:240}];parScore=700;break;
+      pads:[{x:-7,z:44},{x:7,z:44}],holdTime:2.5,latchTime:14,timeLimit:240}];parScore=700;break;
    case mech==='thuyền':
-    stages=[this.cpStage('Lái thuyền qua các phao trên vịnh',[{x:-190,z:205},{x:-160,z:215},{x:-120,z:205},{x:-190,z:205}],'boat')];
+    stages=[this.cpStage('Lái thuyền qua các phao trên vịnh',[{x:-190,z:220},{x:-160,z:225},{x:-120,z:220},{x:-190,z:220}],'boat',{radius:9,timeLimit:240})];
     parScore=700;break;
    case mech==='nghề':
     stages=[this.seqStage('Ca làm việc: bấm E đúng vùng xanh cho từng công đoạn','needle',
@@ -2836,8 +2839,8 @@ story(){const raw=(this.save as any).story;
      {x:14,z:28},this.ptsAround(x,z,Math.min(3,lvl),55,lvl),{fragile:true,vehicleOk:true})];break;
    case 'taxi':stages=[{kind:'taxi',label:'Đón khách rồi lái êm tới điểm đến — phanh gấp, va chạm làm khách hoảng',
      pickup:{x,z},drop:{x:x+120,z:z-60},timeLimit:Math.round(240*tight)}];parScore=700;break;
-   case 'repair':stages=[this.seqStage('Chẩn đoán bệnh xe rồi sửa đúng công đoạn','diagnose',['Siết bu-lông','Căn chỉnh','Kiểm tra lại'],-196,28,{speed:.8+lvl*.06}),
-     this.cpStage('Chạy thử xe sau sửa qua các checkpoint',[{x:-196,z:28},{x:-170,z:44},{x:-196,z:28}],'vehicle',{precision:true})];parScore=820;break;
+   case 'repair':stages=[this.seqStage('Chẩn đoán bệnh xe rồi sửa đúng công đoạn','diagnose',['Siết bu-lông','Căn chỉnh','Kiểm tra lại'],-196,22,{speed:.8+lvl*.06}),
+     this.cpStage('Chạy thử xe sau sửa qua các checkpoint',[{x:-196,z:22},{x:-170,z:44},{x:-196,z:22}],'vehicle',{precision:true})];parScore=820;break;
    case 'rescue':stages=[this.cpStage('Tới hiện trường xe hỏng trên đèo',[{x:-28,z:-196}],'vehicle'),
      this.seqStage('Kích ắc quy / thay lốp: bấm E đúng vùng xanh','needle',['Kích điện','Thay lốp','Nổ máy thử'],-28,-196,{speed:.9}),
      this.cpStage('Dẫn xe về trạm, lái chậm và giữ khoảng cách',[{x:-20,z:-215},{x:-8,z:-240}],'vehicle',{precision:true,speedCap:14})];parScore=850;break;
@@ -2860,7 +2863,7 @@ story(){const raw=(this.save as any).story;
   switch(i){
    case 0:stages=[{kind:'hide-seek',label:'Tìm 3 NPC đang trốn quanh quảng trường (tới gần rồi bấm E)',x,z,timeLimit:180,soloSeek:true}];break;
    case 1:stages=[{kind:'chase',label:'Đuổi bắt kẻ trộm chạy trốn — chạm vào để bắt',from:{x,z},speed:5.6,timeLimit:90}];parScore=700;break;
-   case 2:stages=[this.cpStage('Đua checkpoint ven biển',[{x:205,z:82},{x:218,z:118},{x:238,z:148},{x:222,z:172},{x:205,z:82}],'vehicle')];parScore=850;break;
+   case 2:stages=[this.cpStage('Đua checkpoint ven biển',[{x:205,z:82},{x:218,z:118},{x:230,z:150},{x:222,z:172},{x:205,z:82}],'vehicle')];parScore=850;break;
    case 3:stages=[this.cpStage('Đua đèo Hải Vân — cua gắt, giữ xe nguyên vẹn',[{x:-35,z:-205},{x:-20,z:-232},{x:-8,z:-262},{x:18,z:-252},{x:28,z:-248}],'vehicle',{precision:true})];parScore=900;break;
    case 4:stages=[this.cpStage('Drift qua các cổng: giữ Space + đánh lái để tích điểm drift',[{x:34,z:-20},{x:62,z:8},{x:34,z:36},{x:0,z:24}],'vehicle',{drift:true,timeLimit:150})];parScore=800;break;
    case 5:stages=[{kind:'park',label:'Đỗ xe vào ô hẹp đúng hướng, không chạm vạch',x,z,yaw:.6,timeLimit:75}];parScore=500;break;
@@ -2945,7 +2948,7 @@ story(){const raw=(this.save as any).story;
    case 'carry':return st.phase==='pickup'?st.pickup:st.phase==='dropped'?st.cratePos:st.drops[st.dropIdx||0];
    case 'stealth':return st.cp<st.points.length?st.points[st.cp]:st.exit;
    case 'escort':return st.phase==='reach'?st.from:st.stops&&st.stopIdx<(st.stops.length)?st.stops[st.stopIdx]:st.to;
-   case 'coop':return st.pads[st.myLatch===0?1:0];
+   case 'coop':{const l=st.latch||[0,0];return st.pads[l[0]>0&&l[1]<=0?1:l[1]>0&&l[0]<=0?0:(st.myPad>=0?st.myPad:0)];}
    case 'hunt':return st.found?st.returnTo:{x:Math.round(st.item.x/40)*40,z:Math.round(st.item.z/40)*40};
    case 'taxi':return st.phase==='pickup'?st.pickup:st.drop;
    case 'chase':return st.runnerPos||st.from;
@@ -3060,7 +3063,7 @@ story(){const raw=(this.save as any).story;
   const entry=[...this.vehicles.entries()].find(([id,v])=>id!==this.currentVehicle&&
    !this.vehicleState.get(id)?.driver&&!this.vehicleState.get(id)?.passenger&&v.spec.kind!=='boat');
   if(!entry)return;const [id,v]=entry;st.rivalVeh=id;st.rivalCp=0;st.rivalProgress=0;
-  st.rivalSpeed=Math.max(9,this.routeDist(st.points,V3(start.x-14,0,start.z))/Math.max(20,st.par)*1.02);
+  st.rivalSpeed=Math.max(6,this.routeDist(st.points,V3(start.x-14,0,start.z))/Math.max(20,st.par)*.65); // beatable after one crash; was 9m/s flat, finishing before a careful first run
   v.group.position.set(start.x-14,groundHeight(start.x-14,start.z),start.z);v.speed=0;}
  private updateRival(dt:number,st:any){const v=this.vehicles.get(st.rivalVeh);if(!v)return;
   const p=st.points[st.rivalCp];if(!p)return;
