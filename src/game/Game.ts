@@ -36,7 +36,7 @@ export class Game {
  private bootPromiseGuard=this.worldReadyPromise.catch(()=>{});
  input=new InputManager(); saveSys=new SaveSystem(); save:SaveData; quality:QualityManager; profiler=new Profiler(); audio=new AudioManager();
  net=new NetClient(); voice:VoiceChat; events=new EventBus<GameEvents>(); ecs=new ECS(); assets=new AssetManager();
- player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
+ player!:Character; appearance:Appearance; pos=V3(0,0,40); vel=V3(); yaw=Math.PI; private displayYaw=Math.PI; camYaw=0; camPitch=.32; camDist=8.5; grounded=true; anim='idle'; emote=''; emoteTimer=0;
  vehicles=new Map<string,Vehicle>(); vehicleState=new Map<string,any>(); currentVehicle:string|null=null; seat=0;
  remote=new Map<string,{char:Character;target:THREE.Vector3;vel:THREE.Vector3;lastAt:number;yaw:number;anim:string;speed:number;vehicleId:string|null;seat:number;name:string;hidden:boolean;connected:boolean}>();
  vehicleTargets=new Map<string,{pos:THREE.Vector3;yaw:number;speed:number;steer:number;at:number}>();
@@ -1727,7 +1727,9 @@ story(){const raw=(this.save as any).story;
     if(Math.abs(this.pos.x-bx)>Math.abs(this.pos.z-bz))this.vel.x=0;else this.vel.z=0;}}
   const spd=Math.hypot(this.vel.x,this.vel.z);this.anim=this.run?.carrying?'carry':this.emoteTimer>0?this.emote:water?'swim':!this.grounded?(this.vel.y>1?'jump':'fall'):spd>6?'sprint':spd>3?'run':spd>.4?'walk':'idle';
   this.player.group.scale.y=this.crouch?.8:1;
-  this.player.group.position.copy(this.pos);this.player.group.rotation.y=this.yaw;this.player.update(dt,this.anim,spd);this.audio.setEngine(false);}
+  {let dy=this.yaw-this.displayYaw;while(dy>Math.PI)dy-=Math.PI*2;while(dy<-Math.PI)dy+=Math.PI*2;
+  this.displayYaw+=dy*(1-Math.exp(-dt*11));} // finite turn rate: no 180 snap/foot skate
+  this.player.group.position.copy(this.pos);this.player.group.rotation.y=this.displayYaw;this.player.update(dt,this.anim,spd);this.audio.setEngine(false);}
  private updateVehicle(dt:number){const v=this.vehicles.get(this.currentVehicle!);if(!v){this.currentVehicle=null;this.updatePlayer(dt);return;}const spec=v.spec;
   if(this.seat===0){const frozen=this.runFrozen();const throttle=frozen?0:(this.input.down('KeyW','ArrowUp')?1:0)-(this.input.down('KeyS','ArrowDown')?1:0);
    // Steering sign (verified, NOT inverted like on-foot A/D was): vehicle
@@ -1760,7 +1762,9 @@ story(){const raw=(this.save as any).story;
   // Two-wheelers use the motorcycle ride clip for BOTH seats (pillion
   // included); the car drive/passenger clips on a bike read as a stiff
   // invisible-car pose — the 'nhân vật cứng' complaint.
-  this.anim=v.spec.wheels===2?'ride':this.seat===0?'drive':'passenger';this.player.group.position.copy(this.pos);this.player.group.rotation.y=this.yaw;this.player.update(dt,this.anim,Math.abs(v.speed));
+  this.anim=v.spec.wheels===2?'ride':this.seat===0?'drive':'passenger';{let dy=this.yaw-this.displayYaw;while(dy>Math.PI)dy-=Math.PI*2;while(dy<-Math.PI)dy+=Math.PI*2;
+  this.displayYaw+=dy*(1-Math.exp(-dt*11));} // finite turn rate: no 180 snap/foot skate
+  this.player.group.position.copy(this.pos);this.player.group.rotation.y=this.displayYaw;this.player.update(dt,this.anim,Math.abs(v.speed));
   if(this.seat!==0)this.audio.setVehicle({on:true,kind:v.spec.kind,rpm:Math.max(.2,v.rpm),speed:v.speed,throttle:.35,gear:v.gear,pos:v.group.position});}
  private spawnParticles(at:THREE.Vector3,color:number,n:number){(this.particles.material as THREE.PointsMaterial).color.set(color);
   const count=Math.round(n*this.quality.settings.particles);
