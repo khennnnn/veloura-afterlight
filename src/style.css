@@ -167,7 +167,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 .logo{font-size:48px;font-weight:800;letter-spacing:.06em;line-height:.98}
 .logo span{display:block;font-size:15px;letter-spacing:.6em;color:var(--brass-soft);margin-top:9px}
 .hero .logo{
-  font-size:clamp(50px,min(6.6vw,12vh),104px);line-height:.92;letter-spacing:.01em;
+  margin:0;font-size:clamp(50px,min(6.6vw,12vh),104px);line-height:.92;letter-spacing:.01em;
   text-shadow:0 2px 6px rgba(0,0,0,.55),0 18px 54px rgba(0,0,0,.55);
 }
 .hero .logo span{
@@ -322,8 +322,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 #toolbar button:hover,#toolbar button:focus-visible{background:rgba(15,17,16,.52);border-color:var(--line-soft);color:var(--brass-soft);backdrop-filter:blur(10px);transform:none}
 #toolbar button:active{transform:scale(.94)}
 #phoneBtn{color:var(--brass-soft)}
-#micBtn .mic-slash{display:none}
-#micBtn.off .mic-slash{display:block}
+#micBtn .mic-slash,#deafenBtn .mic-slash{display:none}
+#micBtn.off .mic-slash,#deafenBtn.off .mic-slash{display:block}
 #micBtn.off,#deafenBtn.off{color:#a8a396}
 #micBtn.on,#deafenBtn.on{color:var(--moss)}
 #micBtn.on::after{
@@ -370,7 +370,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 .speed-num span{font-size:9px;font-weight:750;letter-spacing:.16em;text-transform:uppercase;color:var(--brass-soft)}
 .speed-meta{order:-1;margin-bottom:3px;font-size:9.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:#c9c4b6;white-space:nowrap;max-width:248px;overflow:hidden;text-overflow:ellipsis}
 .speed-bar{width:82px;height:2px;margin-top:8px;border-radius:99px;background:rgba(236,233,224,.38);box-shadow:0 1px 4px rgba(0,0,0,.55);overflow:hidden}
-.speed-bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--brass),var(--brass-soft));transition:width .24s linear}
+.speed-bar i{display:block;height:100%;width:100%;transform:scaleX(0);transform-origin:0 50%;border-radius:99px;background:linear-gradient(90deg,var(--brass),var(--brass-soft));transition:transform .24s linear}
 #speed.walk{display:none}
 #speed.walk .speed-bar i{background:rgba(157,184,148,.8)}
 
@@ -397,8 +397,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
  background:rgba(28,18,18,.66);border:1px solid rgba(255,120,100,.28);
  color:#f4e9e2;font-size:12px;font-weight:700;backdrop-filter:blur(10px)}
 #pursuit .bar{width:110px;height:5px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
-#pursuit .bar i{display:block;height:100%;border-radius:99px;
- background:linear-gradient(90deg,#d8a24a,#e54835);transition:width .24s linear}
+#pursuit .bar i{display:block;height:100%;width:100%;transform:scaleX(0);transform-origin:0 50%;border-radius:99px;
+ background:linear-gradient(90deg,#d8a24a,#e54835);transition:transform .24s linear}
 #toast{
   z-index:45;left:50%;bottom:clamp(96px,15vh,122px);transform:translate(-50%,6px);
   width:max-content;max-width:min(440px,86vw);padding:7px 14px 7px 12px;border-radius:10px;
@@ -410,7 +410,20 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 }
 #toast::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--brass);flex:none;box-shadow:0 0 10px rgba(194,160,109,.8)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
-#controlsHint{display:none}
+#controlsHint{
+  position:absolute;left:50%;bottom:14px;transform:translateX(-50%);
+  display:flex;gap:11px;align-items:center;white-space:nowrap;pointer-events:none;
+  font-size:11px;font-weight:560;letter-spacing:.02em;color:rgba(234,229,215,.92);text-shadow:0 1px 2px rgba(0,0,0,.95),0 1px 9px rgba(0,0,0,.55);
+}
+#controlsHint span{display:inline-flex;align-items:center;gap:6px}
+#controlsHint kbd{background:rgba(17,19,18,.55);color:var(--brass-soft);border:1px solid var(--line);border-bottom-width:2px}
+@media (max-width:900px){
+  #controlsHint{gap:8px;font-size:10.5px}
+  #controlsHint span:nth-child(3),#controlsHint span:nth-child(7){display:none}
+}
+@media (max-width:640px){
+  #controlsHint span:nth-child(6){display:none}
+}
 #debug{
   left:var(--edge-x);top:calc(var(--edge) + 104px);z-index:25;display:none;max-width:min(350px,80vw);
   max-height:calc(100dvh - 240px);overflow-y:auto;
@@ -490,7 +503,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 }
 .widget-card:hover{background:rgba(236,233,224,.09);border-color:var(--brass-line);transform:translateY(-1px)}
 .widget-card .ic{width:15px;height:15px;color:var(--brass-soft)}
-.widget-label{display:block;flex:1;min-width:0;font-size:9.5px;font-weight:750;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.widget-label{display:block;flex:1;min-width:0;font-size:9.5px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .widget-card strong{display:block;flex-basis:100%;margin-top:4px;padding-left:22px;font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 
 .phone-grid{
@@ -513,7 +526,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 .app-icon:focus-visible{outline:none}
 .app-icon:focus-visible .app-tile{outline:2px solid var(--brass-soft);outline-offset:2px}
 .app-tile .ic{width:20px;height:20px}
-.app-name{font-size:10.5px;letter-spacing:-.01em;font-weight:560;letter-spacing:.01em;line-height:1.15;color:rgba(236,233,224,.94);text-shadow:0 2px 8px rgba(0,0,0,.65);white-space:nowrap}
+/* r14 gate: nowrap without a width cap let long labels (Hoạt động đôi)
+   overlap neighbouring columns. Cap to the grid column + ellipsis. */
+.app-name{font-size:10px;font-weight:560;letter-spacing:.01em;line-height:1.15;color:rgba(236,233,224,.94);text-shadow:0 2px 8px rgba(0,0,0,.65);white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .app-badge{
   position:absolute;top:-5px;right:-6px;min-width:16px;height:15px;padding:0 4px;
   display:grid;place-items:center;border-radius:999px;font-style:normal;
@@ -619,13 +634,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
    Breakpoints — 854×480 / 960×540 / 1280×720 / ultrawide
    ============================================================ */
 @media (min-width:1180px) and (min-height:700px){
-  #controlsHint{
-    position:absolute;left:50%;bottom:17px;transform:translateX(-50%);
-    display:flex;gap:14px;align-items:center;white-space:nowrap;
-    font-size:11.5px;font-weight:560;letter-spacing:.02em;color:rgba(234,229,215,.92);text-shadow:0 1px 2px rgba(0,0,0,.95),0 1px 9px rgba(0,0,0,.55);
-  }
-  #controlsHint span{display:inline-flex;align-items:center;gap:6px}
-  #controlsHint kbd{background:rgba(17,19,18,.55);color:var(--brass-soft);border:1px solid var(--line);border-bottom-width:2px}
+  #controlsHint{bottom:17px;gap:14px;font-size:11.5px}
 }
 @media (max-height:680px){
   :root{--ctl:42px}
@@ -739,7 +748,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 }
 @media (min-aspect-ratio:21/9){
   :root{--edge:28px;--edge-x:clamp(28px,5.5vw,132px)}
-  #mission{width:244px}
+  #mission{width:308px}
   #phone{width:248px}
 }
 @media (prefers-reduced-motion:reduce){
@@ -767,7 +776,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
   font-size:11px;color:var(--muted)}
 .mech-meter span{flex:none;font-weight:650}
 .mech-meter .bar{flex:1;height:5px}
-.mech-meter .bar i{background:var(--moss);transition:width .18s ease}
+.mech-meter .bar i{width:100%;transform:scaleX(0);transform-origin:0 50%;background:var(--moss);transition:transform .18s ease}
 .mech-meter.warn .bar i{background:var(--brass)}
 .mech-meter.danger .bar i{background:#d96a55}
 .mech-meter b{color:var(--ink);font-variant-numeric:tabular-nums}
@@ -789,6 +798,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
   font-size:clamp(64px,14vh,120px);font-weight:850;color:var(--paper);
   text-shadow:0 10px 44px rgba(0,0,0,.65);letter-spacing:.02em}
 #photoFrame{position:absolute;inset:7vh 9vw;z-index:17;pointer-events:none}
+#photoFlash{position:absolute;inset:0;z-index:18;pointer-events:none;background:#fff8ec;opacity:0}
 .pf-corner{position:absolute;width:44px;height:44px;border:2px solid rgba(236,233,224,.75)}
 .pf-corner.tl{left:0;top:0;border-right:none;border-bottom:none;border-top-left-radius:14px}
 .pf-corner.tr{right:0;top:0;border-left:none;border-bottom:none;border-top-right-radius:14px}
@@ -848,7 +858,7 @@ button:disabled{opacity:.45;cursor:not-allowed;transform:none!important}
 .furn-card small{font-size:10.5px;line-height:1.45;color:var(--muted);flex:1}
 .furn-card>button{padding:8px;border-radius:10px;font-size:12px;font-weight:700}
 .swatches{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted)}
-.swatch{width:20px;height:20px;padding:0;border-radius:50%;flex:none;
+.swatch{width:28px;height:28px;padding:0;border-radius:50%;flex:none;
   border:2px solid rgba(236,233,224,.25)}
 .swatch.sel{border-color:var(--brass-soft);box-shadow:0 0 0 2px rgba(216,196,156,.4)}
 #housingHud{position:absolute;left:50%;bottom:clamp(96px,15vh,140px);transform:translateX(-50%);
@@ -928,7 +938,8 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 .intro-logo span{display:block;font-size:.34em;letter-spacing:.62em;text-indent:.62em;
  color:#c9a86a;margin-top:.35em;font-weight:600}
 @media (prefers-reduced-motion:reduce){
- #intro.play .intro-a,#intro.play .intro-b{animation-duration:.01s}
+ #intro.play .intro-a{opacity:0}
+ #intro.play .intro-b{opacity:1}
 }
 /* Full-screen cinematic outro / credits — compositor-only motion:
    opacity/transform on bars, glow, type, and a slow push-in on the
@@ -1078,7 +1089,7 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 #mobileGateClose:hover{background:rgba(194,160,109,.18);border-color:var(--brass-soft)}
 
 /* NPC/mission dialogue: small bottom subtitle, never modal or movement lock */
-#subtitle{position:absolute;left:50%;bottom:clamp(74px,11vh,104px);transform:translate(-50%,8px);z-index:44;
+#subtitle{position:absolute;left:50%;bottom:clamp(128px,16vh,168px);transform:translate(-50%,8px);z-index:44;
  max-width:min(680px,86vw);padding:8px 14px;border-radius:10px;text-align:center;pointer-events:none;
  background:rgba(10,12,11,.72);border:1px solid rgba(236,233,224,.14);box-shadow:0 10px 28px rgba(0,0,0,.35);
  opacity:0;visibility:hidden;transition:opacity .25s ease,transform .25s ease,visibility 0s linear .25s}
@@ -1087,3 +1098,56 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 #subtitle span{color:#f2eee3;font-size:14px;line-height:1.45;text-shadow:0 1px 2px #000}
 #subtitle.mission{max-width:min(760px,90vw);background:rgba(10,12,11,.82)}
 #subtitle.mission span{font-size:15px}
+
+/* QA6H r5 accessibility/settings/HUD/resize fixes */
+label output{color:var(--brass-soft);font-weight:700;font-variant-numeric:tabular-nums}
+.keybinds{list-style:none;margin:0;padding:0;display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:7px 18px;
+ font-size:12.5px;color:var(--muted);line-height:1.5}
+.keybinds li{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+/* Narrow windows: mech timer/score centred at top overlapped the
+   mission card (left) and stats (right); drop it below both. */
+@media (max-width:900px){
+  #mechHud{top:calc(var(--edge) + 72px)}
+}
+/* Touchscreen PCs / tablets that pass the mobile gate: real targets,
+   and 16px inputs so iOS Safari does not auto-zoom the menu form. */
+@media (pointer:coarse){
+  #menu input,#menu select,input,select,textarea{font-size:16px}
+  #toolbar button{width:44px;height:42px}
+  #phoneBack{width:40px;height:40px}
+  .phone-dock button{padding:8px 0 7px}
+}
+/* Windows forced-colors: glass/shadow HUD would vanish; use system colors. */
+@media (forced-colors:active){
+  .hud-card,#mission,#stats,#speed,#prompt,#toast,#subtitle,.panel,.modal .panel,
+  #mechTop,#mechPanel,.mech-meter,#pfInfo,#toolbar{
+    background:Canvas;color:CanvasText;border:1px solid ButtonText;
+    box-shadow:none;backdrop-filter:none;text-shadow:none}
+  button,input,select,textarea{border:1px solid ButtonText}
+  button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,
+  .app-icon:focus-visible .app-tile{
+    outline:2px solid Highlight;outline-offset:2px}
+  #toolbar button span{opacity:1}
+}
+
+/* QA6H r9 perf: Low presets drop HUD backdrop blur (re-blurred every
+   frame over the changing canvas on weak iGPUs) for solid chips.
+   Backgrounds deepen so text contrast/sharpness is kept or better;
+   Medium+ glass is untouched. */
+body.perf-hud :is(#toolbar,#toolbar button:hover,#toolbar button:focus-visible,
+  #prompt,#pursuit,#toast,.hud-card,.mech-meter,#mechPanel,#pfInfo){
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+body.perf-hud #toolbar{background:linear-gradient(180deg,rgba(16,18,17,.72),rgba(16,18,17,.62))}
+body.perf-hud #prompt{background:linear-gradient(180deg,rgba(18,20,19,.86),rgba(18,20,19,.78))}
+body.perf-hud #toast{background:rgba(16,18,17,.92)}
+body.perf-hud .mech-meter{background:rgba(13,15,14,.68)}
+
+/* QA6H r11 HUD perf: fills move by transform (compositor) not width
+   (layout); HUD corners are layout-contained so a text tick cannot
+   invalidate layout outside its own card. No size/blur/resolution
+   change — sharpness and Medium+ glass are untouched. */
+#mission .bar i{width:100%;transform:scaleX(0);transform-origin:0 50%;transition:transform .3s ease}
+.hud-card,#mechHud,#mechPanel,#minimapWrap{contain:layout style}
+#mechZone,#mechPerfect{left:0;width:100%;transform-origin:0 50%}
+#mechNeedle{left:0;will-change:transform}
