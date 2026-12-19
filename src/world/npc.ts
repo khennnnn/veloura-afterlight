@@ -14,7 +14,7 @@ export const NPCS:NPCDef[]=[
  {id:'ba-sau',name:'Bà Sáu',job:'Chủ nhà vườn',district:'Ngoại Ô An Bình',home:[-248,150],work:[-238,142],leisure:[-205,222],personality:'hiền, nhớ dai',color:'#6b7f59',lines:['Vườn năm nay sai trái, hai đứa phụ bà một tay nhé.','Cây đa đầu làng có từ thời ông cố bà.'],important:true},
  {id:'thao',name:'Thảo',job:'Điều phối cảng',district:'Cảng Đông Thành',home:[205,-38],work:[205,-52],leisure:[238,82],personality:'kỷ luật',color:'#7a4a6b',lines:['Vào cảng nhớ đi đúng làn, xe nâng không đùa được đâu.','Lô hàng kia cần chuyển trước khi trời mưa.']},
  {id:'duc',name:'Đức',job:'Hướng dẫn viên đèo',district:'Đèo Hải Vân',home:[8,-205],work:[-8,-262],leisure:[28,-248],personality:'phiêu lưu',color:'#5d7a3a',lines:['Qua cua nhớ giảm tốc, cảnh đẹp không chạy mất đâu.','Trên đèo có trạm cũ ít người biết.'],important:true},
- {id:'linh',name:'Linh',job:'Sinh viên',district:'Trung Tâm Ánh Dương',home:[58,-18],work:[0,24],leisure:[92,58],personality:'năng động',color:'#e9b44c',lines:['Chiều nay quảng trường có nhạc acoustic đó.','Mình đang săn ảnh 6 khu của Vịnh Dương.']},
+ {id:'linh',name:'Linh',job:'Sinh viên',district:'Trung Tâm Ánh Dương',home:[58,-18],work:[0,24],leisure:[92,58],personality:'năng động',color:'#e9b44c',lines:['Chiều nay quảng trường có nhạc mộc đó.','Mình đang săn ảnh 6 khu của Vịnh Dương.']},
  {id:'ong-phat',name:'Ông Phát',job:'Người giữ bản đồ cũ',district:'Phố Cũ Vĩnh An',home:[-205,30],work:[-205,30],leisure:[-185,48],personality:'bí ẩn',color:'#655044',lines:['Thành phố này có những con đường không nằm trên bản đồ.','Khi đèn tháp tắt ba lần, hãy nhìn về phía đèo.'],important:true},
  {id:'vy',name:'Vy',job:'Vận động viên biển',district:'Vịnh Lam',home:[196,54],work:[205,132],leisure:[218,168],personality:'cởi mở',color:'#3a8ea5',lines:['Sáng mai mình chạy dọc bờ biển, tham gia không?','Sóng hôm nay vừa đẹp để bơi.']}];
 
@@ -310,6 +310,7 @@ class LightNPC {
   private headPivot = new THREE.Group();
   private shoulder: THREE.Group[] = []; private elbow: THREE.Group[] = [];
   private legHip: THREE.Group[] = []; private knee: THREE.Group[] = [];
+  private ankle: THREE.Group[] = [];
   private lodMeshes: THREE.Object3D[][] = [[], [], [], []];
   private torsoMeshes: THREE.Mesh[] = [];
   private eyelids: THREE.Mesh[] = [];
@@ -325,6 +326,7 @@ class LightNPC {
   private jawK = 0.30; private slouch = 0; private hairSweep = 1;
   private hairVol = 1; private poseSeed = 0; private armAsym = 0;
   seatY = 0.5; // world seat-top height when sitting (set by NPCSystem)
+  private heroHidden = false;
 
   constructor(def: NPCDef, idx: number, opts: { detail?: 'full' | 'ambient'; seed?: number } = {}) {
     this.detail = opts.detail ?? 'full';
@@ -397,7 +399,9 @@ class LightNPC {
       const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
       const lh = new THREE.Group(); lh.position.set(s * 0.095, -0.02, 0); this.hips.add(lh);
       const kn = new THREE.Group(); kn.position.y = -0.42; lh.add(kn);
+      const an = new THREE.Group(); an.position.y = -0.42; kn.add(an);
       this.shoulder.push(sh); this.elbow.push(el); this.legHip.push(lh); this.knee.push(kn);
+      this.ankle.push(an);
     }
     this.tag = this.detail === 'ambient' ? new THREE.Sprite() : nameTag(def.name);
     this.tag.visible = false; this.group.add(this.tag);
@@ -560,12 +564,18 @@ class LightNPC {
         P(sph(7, 5), skin, M(0, dy - 0.026, 0.010, 0.28, 0, 0, 0.029, 0.041, 0.014)),
         ...(level < 2 ? [P(sph(6, 5), skin, M(0.030, dy + 0.030, 0.016, 0.2, 0, -0.55, 0.013, 0.034, 0.014))] : []), // thumb
       ];
-      if (whole) return { upper: [
-        P(lathe(sleeveProf, rad), shirt),
-        P(lathe(armUpperProf, rad), sleeve === 0 ? skin : shirt),
-        P(lathe(armForeProf.map(pt => [pt[0], pt[1] - 0.30] as [number, number]), rad), sleeve === 1 ? shirt : skin),
-        ...hand(-0.595),
-      ], fore: [] };
+      if (whole) {
+        // Far LOD arm is one merged mesh, but bake a natural elbow bend
+        // into it: a straight shoulder->hand stick swinging from the
+        // shoulder was the stiff-scissor read in every walk frame.
+        const elbowM = M(0, -0.30, 0, -0.5, 0, 0);
+        return { upper: [
+          P(lathe(sleeveProf, rad), shirt),
+          P(lathe(armUpperProf, rad), sleeve === 0 ? skin : shirt),
+          P(lathe(armForeProf, rad), sleeve === 1 ? shirt : skin, elbowM),
+          ...hand(-0.295).map(pt => P(pt.g, pt.c, elbowM.clone().multiply(pt.m))),
+        ], fore: [] };
+      }
       return {
         upper: sleeve === 0
           ? [P(lathe(sleeveProf, rad), shirt), P(lathe(armUpperProf, rad), skin)]
@@ -585,26 +595,42 @@ class LightNPC {
     // same profile as skin read as leggings/clay.
     const pantsThigh: [number, number][] = [[0.061, -0.42], [0.071, -0.30], [0.086, -0.12], [0.091, -0.02], [0.068, 0.045], [0.001, 0.06]];
     const pantsShin: [number, number][] = [[0.048, -0.425], [0.050, -0.34], [0.052, -0.20], [0.061, -0.08], [0.059, -0.02], [0.045, 0.02], [0.001, 0.035]];
-    const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[] } => {
+    const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[]; shoe: Part[] } => {
       const rad = [9, 7, 6][level];
       const bare = look.dress || look.shorts;
-      const sy = whole ? -0.42 : 0; // shin-local shoe origin offset
+      // Shoe in ankle-local coords (ankle pivot at shin end): near/mid
+      // LODs get a real ankle joint so the foot can stay flat through
+      // stance, heel-strike toe-up and toe-off instead of rotating
+      // rigidly with the shin (toe-first contact, hovering heel).
       const shoe: Part[] = [
         // heel counter + sloping vamp + almond toe; narrow sole. The old
         // 92mm-wide flat box+sole was the plank/'chan be' read.
-        P(sph(8, 6), shoeC, M(0, sy - 0.438, -0.018, 0, 0, 0, 0.038, 0.034, 0.052)),
-        P(box(), shoeC, M(0, sy - 0.448, 0.045, -0.16, 0, 0, 0.072, 0.034, 0.150)),
-        P(sph(8, 6), shade(shoeC, 0.92), M(0, sy - 0.456, 0.118, 0, 0, 0, 0.034, 0.018, 0.042)),
-        ...(level < 2 ? [P(box(), '#2a2724', M(0, sy - 0.472, 0.040, 0, 0, 0, 0.078, 0.014, 0.220)),
-          P(box(), '#2a2724', M(0, sy - 0.468, -0.040, 0, 0, 0, 0.070, 0.026, 0.050))] : []), // sole + heel
+        P(sph(8, 6), shoeC, M(0, -0.018, -0.018, 0, 0, 0, 0.038, 0.034, 0.052)),
+        P(box(), shoeC, M(0, -0.028, 0.045, -0.16, 0, 0, 0.072, 0.034, 0.150)),
+        P(sph(8, 6), shade(shoeC, 0.92), M(0, -0.036, 0.118, 0, 0, 0, 0.034, 0.018, 0.042)),
+        ...(level < 2 ? [P(box(), '#2a2724', M(0, -0.052, 0.040, 0, 0, 0, 0.078, 0.014, 0.220)),
+          P(box(), '#2a2724', M(0, -0.048, -0.040, 0, 0, 0, 0.070, 0.026, 0.050))] : []), // sole + heel
       ];
       if (whole) {
-        const upper: Part[] = look.shorts || look.dress
-          ? [P(lathe(thighProf, rad), look.dress ? skin : pants),
-             P(lathe(shinProf.map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), skin)]
-          : [P(lathe(pantsThigh, rad), pants),
-             P(lathe((look.capri ? shinProf : pantsShin).map(pt => [pt[0], pt[1] - 0.42] as [number, number]), rad), look.capri ? skin : pants)];
-        return { thigh: [...upper, ...shoe], shin: [] };
+        // Far LOD leg is one merged mesh with a baked knee bend (same
+        // reason as the far arm): straight hip->toe sticks scissoring
+        // ±24° was the stiff walk read. Bend 0.42 puts the front shin
+        // near vertical at heel strike and the trail shin back at
+        // toe-off, matching the near-LOD gait silhouette.
+        const kneeM = M(0, -0.42, 0, 0.42, 0, 0);
+        const shinPart = look.shorts || look.dress
+          ? P(lathe(shinProf, rad), skin, kneeM)
+          : P(lathe(look.capri ? shinProf : pantsShin, rad), look.capri ? skin : pants, kneeM);
+        const ankleM = kneeM.clone().multiply(M(0, -0.42, 0));
+        return {
+          thigh: [
+            P(lathe(look.shorts || look.dress ? thighProf : pantsThigh, rad),
+              look.dress ? skin : pants),
+            shinPart,
+            ...shoe.map(pt => P(pt.g, pt.c, ankleM.clone().multiply(pt.m))),
+          ],
+          shin: [], shoe: [],
+        };
       }
       return {
         thigh: look.shorts
@@ -613,8 +639,9 @@ class LightNPC {
           : [P(lathe(bare ? thighProf : pantsThigh, rad), bare ? skin : pants)],
         shin: look.capri && !bare
           ? [P(lathe([[0.058, -0.20], [0.064, -0.10], [0.062, -0.03], [0.046, 0.02], [0.001, 0.035]], rad), pants),
-             P(lathe(shinProf, rad), skin), ...shoe]
-          : [P(lathe(bare ? shinProf : pantsShin, rad), bare ? skin : pants), ...shoe],
+             P(lathe(shinProf, rad), skin)]
+          : [P(lathe(bare ? shinProf : pantsShin, rad), bare ? skin : pants)],
+        shoe,
       };
     };
 
@@ -657,11 +684,13 @@ class LightNPC {
       const upperGeo = mergeParts(arm.upper), thighGeo = mergeParts(leg.thigh);
       const foreGeo = arm.fore.length ? mergeParts(arm.fore) : null;
       const shinGeo = leg.shin.length ? mergeParts(leg.shin) : null;
+      const shoeGeo = leg.shoe.length ? mergeParts(leg.shoe) : null;
       for (let i = 0; i < 2; i++) {
         const up = new THREE.Mesh(upperGeo, clothMat); add(up, this.shoulder[i]);
         const th = new THREE.Mesh(thighGeo, clothMat); add(th, this.legHip[i]); // legs never cast: 2 fewer shadow draws/NPC
         if (foreGeo) add(new THREE.Mesh(foreGeo, clothMat), this.elbow[i]);
         if (shinGeo) add(new THREE.Mesh(shinGeo, clothMat), this.knee[i]);
+        if (shoeGeo) add(new THREE.Mesh(shoeGeo, clothMat), this.ankle[i]);
       }
     }
     // LOD 3 (ultra-far): the whole figure merged into ONE mesh. Beyond
@@ -683,7 +712,10 @@ class LightNPC {
       const merged = mesh(parts, clothMat);
       this.hips.add(merged); this.lodMeshes[3].push(merged);
     }
-    this.setLOD(2);
+    // Start ultra-far: hysteresis exit bands key off the current level,
+    // so starting at LOD2 granted every never-seen NPC the widened far
+    // band on first sight (5 meshes at 27m instead of 1).
+    this.setLOD(3);
   }
 
   setLOD(level: number) {
@@ -694,7 +726,7 @@ class LightNPC {
   }
   setTagVisible(v: boolean) { this.tag.visible = v && this.detail === 'full'; }
 
-  setHeroHidden(h: boolean) { this.hips.visible = !h; }
+  setHeroHidden(h: boolean) { this.heroHidden = h; this.hips.visible = !h; }
   update(dt: number, anim: string, speed = 1.4) {
     this.t += dt;
     const lerpAmt = (cur: number, on: boolean, rate = 4) => cur + ((on ? 1 : 0) - cur) * Math.min(1, dt * rate);
@@ -703,11 +735,14 @@ class LightNPC {
     this.exAmt = lerpAmt(this.exAmt, anim === 'exercise', 3.2);
     this.sleepAmt = lerpAmt(this.sleepAmt, anim === 'sleep', 2.5);
     this.workAmt = lerpAmt(this.workAmt, anim === 'work', 3.5);
-    // Stride amplitude follows speed; cadence from stride geometry so the
-    // stance foot matches ground speed (no skating, no mincing at hurry).
+    // Stride amplitude follows speed; cadence from stride geometry so
+    // the stance foot matches ground speed. Foot separation is
+    // 2*0.84*sin(stride) and step length is pi*k*stride for phase
+    // rate speed/(k*stride), so k=0.535 foot-locks; the old k=0.62
+    // skated at ~86% and stride 0.52 split the legs 60° at hurry.
     const elderK = this.look.elder ? 0.8 : 1;
-    const stride = Math.min(0.52, 0.26 + speed * 0.11) * elderK;
-    if (anim === 'walk') this.phase += dt * Math.min(11.5, Math.max(4.0, speed / (0.62 * stride))) * (this.look.elder ? 0.9 : 1);
+    const stride = Math.min(0.48, 0.24 + speed * 0.10) * elderK;
+    if (anim === 'walk') this.phase += dt * Math.min(12.5, Math.max(4.0, speed / (0.535 * stride))) * (this.look.elder ? 0.9 : 1);
     const w = this.walkAmt, sit = this.sitAmt, ex = this.exAmt, sl = this.sleepAmt, wk = this.workAmt;
     const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl) * (1 - wk);
     const sw = Math.sin(this.phase), sw2 = Math.sin(this.phase + Math.PI);
@@ -728,8 +763,15 @@ class LightNPC {
     const wEase = wT * wT * (3 - 2 * wT);
     const shift = (wHash(wSeg - 1) + (wHash(wSeg) - wHash(wSeg - 1)) * wEase)
       * idleAmt;
+    // Walk bob must drop the pelvis enough for the angled stance leg
+    // to reach the ground: the old +0.026/-0.008 bob left the stance
+    // sole hovering 1.5-3.6 cm through the whole cycle (simulated
+    // from the leg geometry; the toe-down rigid shoe masked part of
+    // it) — NPCs visibly floated over their shadows. Pelvis vertical
+    // excursion in real gait is ~4.5 cm, so range -0.044..+0.002
+    // around HIP_Y puts the flat sole within ~1 cm of the ground.
     this.hips.position.y = HIP_Y + (sitHipsY - HIP_Y) * sit
-      + (Math.pow(Math.abs(Math.cos(this.phase)), 1.4) * 0.034 - 0.008) * w
+      + (Math.pow(Math.abs(Math.cos(this.phase)), 1.4) * 0.046 - 0.044) * w
       + ex * exRaise * 0.05 - Math.abs(shift) * 0.014
       + Math.sin(this.t * 0.55 + this.gestureSeed) * 0.004 * idleAmt;
     this.hips.position.x = this.idleShift * (1 - w) * (1 - sit)
@@ -741,8 +783,22 @@ class LightNPC {
       sw * 0.08 * w + shift * 0.05,
       sw * 0.038 * w + shift * 0.062
         + Math.sin(this.t * 0.5 + this.gestureSeed) * 0.01 * idleAmt);
+    // LOD3 (single merged mesh in hips) / hero-hidden (GLB shows instead):
+    // hips bob/sway above is all that can read — amounts/phase already
+    // advanced, so an LOD upgrade or hero release resumes seamlessly.
+    // Walking merged figures get extra roll/yaw/lean so the silhouette
+    // rocks with the stride instead of gliding like a statue (visible
+    // from ~25 m at Low, well inside the 68 m visibility range).
+    if (this.lod >= 3 && w > 0.01) {
+      this.hips.rotation.x += 0.05 * w;
+      this.hips.rotation.y += sw * 0.07 * w;
+      this.hips.rotation.z += sw * 0.055 * w;
+    }
+    if (this.lod >= 3 || this.heroHidden) return;
+    // LOD2: torso/head are merged into the hips mesh; the separate torso
+    // meshes/head pivot are invisible there (limbs below still animate).
     const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.009 * (1 - w);
-    for (const m of this.torsoMeshes) {
+    if (this.lod < 2) for (const m of this.torsoMeshes) {
       m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
       m.rotation.set(this.slouch * (idleAmt + w * 0.7),
         -sw * 0.06 * w - shift * 0.04
@@ -759,6 +815,7 @@ class LightNPC {
     }
     // Head: stepped glances (hold, then turn) instead of sine drift,
     // plus stride counter-bob while walking. Work looks down at the task.
+    if (this.lod < 2) {
     const glanceSeg = Math.floor(this.t / 2.6);
     const glanceHash = (n: number) => {
       const x = Math.sin(n * 127.1 + this.phase * 311.7) * 43758.5453;
@@ -779,6 +836,7 @@ class LightNPC {
         - shift * 0.05,
       Math.sin(this.t * 0.5 + this.gestureSeed) * 0.025 * (1 - w)
         + shift * 0.035 - Math.cos(this.phase) * 0.02 * w);
+    }
     // Occasional small idle gesture (shift weight, lift a hand) on a slow
     // per-agent cycle — stillness is what reads as "đơ cứng".
     const gCycle = (this.t + this.gestureSeed * 3.1) % 11;
@@ -788,9 +846,9 @@ class LightNPC {
     // bench, knees up on a low stool, feet planted either way.
     const sitThigh = Math.max(-1.62, Math.min(-0.72, -1.50 + (this.seatY - 0.485) * 1.05));
     const sitKnee = Math.max(0.55, Math.min(2.05, 1.62 - (this.seatY - 0.485) * 1.55));
-    const swings = [sw, sw2];
+    const swings0 = sw, swings1 = sw2;
     for (let i = 0; i < 2; i++) {
-      const side = i === 0 ? -1 : 1, s = swings[i];
+      const side = i === 0 ? -1 : 1, s = i === 0 ? swings0 : swings1;
       // Legs (negative rotation.x = swing forward)
       // Free leg (opposite the weight shift) drifts forward, knee
       // soft, foot turned out; loaded leg stays straight.
@@ -803,10 +861,25 @@ class LightNPC {
         sit * side * 0.10 + idleAmt * side * (0.03 + this.idleStance * 0.5)
           + free * side * 0.13,
         side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * 0.10 + ex * exRaise * 0.16));
-      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.54 + stride * 0.44) * w * (1 - sit) // real knee lift: straight scissor legs were the stiff read
+      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.46 + stride * 0.36) * w * (1 - sit) // real knee lift: straight scissor legs were the stiff read; amp trimmed so swing foot clears ~15 cm, not a 27 cm march
         + Math.max(0, Math.sin(this.phase + (i ? Math.PI : 0) + 2.0)) * 0.16 * w // toe-off
         + sit * sitKnee + ex * (1 - exRaise) * 0.42
         + idleAmt * this.idleBend[i] * 0.10 + free * 0.17;
+      // Ankle: foot pitch by gait phase (0 = heel strike, 0.5 =
+      // toe-off, then swing droop), compensating hip+knee so the
+      // sole meets the ground flat through stance instead of
+      // rotating rigidly with the shin. Sit/idle keep the foot flat.
+      {
+        const cyc = (((this.phase + (i ? Math.PI : 0) - Math.PI / 2)
+          % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI * 2);
+        let pitch: number;
+        if (cyc < 0.1) pitch = -0.14 * (1 - cyc / 0.1); // heel strike, toe up
+        else if (cyc < 0.34) pitch = 0; // flat stance
+        else if (cyc < 0.5) { const u = (cyc - 0.34) / 0.16; pitch = 0.55 * u * u * (3 - 2 * u); } // toe-off
+        else pitch = 0.18 * Math.sin((cyc - 0.5) * Math.PI * 2) - 0.02; // swing droop (more toe drags through the ground)
+        this.ankle[i].rotation.x = pitch * w
+          - (this.legHip[i].rotation.x + this.knee[i].rotation.x);
+      }
       // Arms: counter-swing walk; sit forearms rest toward thighs; work is
       // a two-hand task cycle (serve/type/sort), phase-offset per agent.
       const workPhase = this.t * 2.4 + this.gestureSeed;
@@ -816,12 +889,12 @@ class LightNPC {
       // Idle pose family rotates every ~22 s per agent and eases
       // across 2 s (a pose held forever is a statue, however natural
       // the pose). Params: shoulder x/z, elbow, shoulder yaw.
-      const poseAt = (kind: number): [number, number, number, number] => {
-        if (kind === 1 && i === 1) return [0.16, 0.46, 1.62, 0.30]; // hand on hip
-        if (kind === 2) return [-0.22, -0.10, 1.95, -side * 0.92]; // folded arms
-        if (kind === 3 && i === 1) return [-0.48, 0.13, 1.38, 0.08]; // phone/bag up
-        if (kind === 4) return [-0.26, -0.12, 0.92, -side * 0.48]; // hands clasped
-        return [this.idleArm[i], 0.07, this.idleBend[i], 0];
+      const poseAt = (kind: number, out: number[]) => {
+        if (kind === 1 && i === 1) { out[0]=0.16; out[1]=0.46; out[2]=1.62; out[3]=0.30; } // hand on hip
+        else if (kind === 2) { out[0]=-0.22; out[1]=-0.10; out[2]=1.95; out[3]=-side * 0.92; } // folded arms
+        else if (kind === 3 && i === 1) { out[0]=-0.48; out[1]=0.13; out[2]=1.38; out[3]=0.08; } // phone/bag up
+        else if (kind === 4) { out[0]=-0.26; out[1]=-0.12; out[2]=0.92; out[3]=-side * 0.48; } // hands clasped
+        else { out[0]=this.idleArm[i]; out[1]=0.07; out[2]=this.idleBend[i]; out[3]=0; }
       };
       const pSeg = Math.floor((this.t + this.poseSeed * 2.7) / 22);
       const pHash = (n: number) => {
@@ -830,7 +903,8 @@ class LightNPC {
       };
       const pT = Math.min(1, ((this.t + this.poseSeed * 2.7) % 22) / 2);
       const pEase = pT * pT * (3 - 2 * pT);
-      const pa = poseAt(pHash(pSeg - 1)), pb = poseAt(pHash(pSeg));
+      poseAt(pHash(pSeg - 1), _poseA); poseAt(pHash(pSeg), _poseB);
+      const pa = _poseA, pb = _poseB;
       const poseX = pa[0] + (pb[0] - pa[0]) * pEase;
       const poseZ = pa[1] + (pb[1] - pa[1]) * pEase;
       const poseElbow = pa[2] + (pb[2] - pa[2]) * pEase;
@@ -938,7 +1012,7 @@ class LightVehicle {
     this.wheelR = isBike ? (kind === 'scooter' ? 0.28 : 0.30) : CAR_DIMS[kind].r;
     this.group.add(this.body);
     if (isBike) this.buildBike(color, idx); else this.buildCar(color, idx);
-    this.setLOD(1);
+    this.setLOD(2); // ultra-far until first update proves it near (hysteresis bands key off current level)
   }
   private add(level: number, m: THREE.Object3D, parent: THREE.Object3D = this.body) {
     parent.add(m); this.lodMeshes[level].push(m); return m;
@@ -1279,6 +1353,7 @@ function gChain(points: [number, number][], loop = false) {
   // Port: approach road, pedestrian walkway, container-yard lanes.
   gChain([[18, -72], [55, -84], [92, -92], [130, -84], [152, -62], [185, -56.5], [205, -56.5], [225, -56.5], [250, -56.5], [270, -56.5]]);
   gChain([[270, -56.5], [288, -44], [288, 20], [272, 48]]); // east perimeter port<->beach (over quay steps)
+  gLink([272, 48], [276, 44]); // perimeter meets the beach hotel-row street: without it port<->beach commutes detoured ~700m via the centre
   gChain([[185, -69.5], [205, -69.5], [225, -69.5], [245, -69.5]]);
   gLink([205, -56.5], [205, -52]); gLink([205, -52], [206, -47]); gLink([198, -47], [206, -47]);
   gLink([214, -50], [225, -56.5]); gLink([238, -50], [250, -56.5]); gLink([262, -50], [270, -56.5]);
@@ -1293,6 +1368,7 @@ function gChain(points: [number, number][], loop = false) {
   gChain([[238, 116], [238, 128], [238, 150], [238, 168], [238, 180]]);
   gLink([218, 168], [238, 168]); gLink([238, 176], [238, 180]);
   // Ngoại Ô An Bình: village lane, commons, canal bridge, dock, banyan.
+  gLink([-185, 45.5], [-189, 45.5]); // rural lane joins the market street (was a disconnected 21-node component: A* fell back to a straight line through houses)
   gChain([[-185, 45.5], [-195, 70], [-205, 104], [-214, 122], [-225, 140], [-225, 160], [-225, 176], [-225, 194], [-215, 208], [-205, 214]]);
   gChain([[-248, 128], [-228, 128], [-208, 128], [-190, 128]]);
   gLink([-214, 122], [-228, 128]); gLink([-208, 128], [-205, 104]); gLink([-238, 128], [-248, 128]);
@@ -1353,7 +1429,7 @@ const AMBIENT_SPOTS: { district: string; archetypes: string[]; jobs: string[]; h
     home: [[-44, 48], [46, 54], [57, 3], [-40, 20.5]], work: [[1.8, 38.5], [-13.5, 48.5], [26.5, 39.5], [40, 20.5]],
     leisure: [[9.6, 34.5], [-9.6, 34.5], [0, 52.5], [10.8, 27]], shelter: [-24.5, 50] },
   { district: 'Phố Cũ Vĩnh An', archetypes: ['vendor', 'vendor', 'retiree', 'delivery'], jobs: ['Tiểu thương', 'Thợ may', 'Hưu trí', 'Người giao hàng'],
-    home: [[-220, 20.5], [-170, 20.5], [-220, 45.5], [-155, 45.5]], work: [[-189, 55], [-206, 45.5], [-170, 66], [-145, 20.5]],
+    home: [[-220, 20.5], [-170, 20.5], [-220, 45.5], [-155, 45.5]], work: [[-189, 55], [-206.8, 45.5], [-170, 66], [-145, 20.5]],
     leisure: [[-185, 58.5], [-198, 69.5], [-170, 45.5], [-206, 20.5]], shelter: [-189, 55] },
   { district: 'Vịnh Lam', archetypes: ['vendor', 'athlete', 'fisher', 'guide'], jobs: ['Chủ quán nước', 'Huấn luyện viên bơi', 'Ngư dân', 'Hướng dẫn viên biển'],
     home: [[160, 72], [190, 72], [242.5, 74], [272, 72]], work: [[196, 146], [225, 128], [238, 150], [218, 145]],
@@ -1362,7 +1438,7 @@ const AMBIENT_SPOTS: { district: string; archetypes: string[]; jobs: string[]; h
     home: [[192, -53.5], [214, -50], [238, -50], [262, -50]], work: [[205, -52], [225, -56.5], [205, -69.5], [252, -69.5]], // home off dock, work off forklift
     leisure: [[218, 72], [205, 88], [250, -56.5], [185, -56.5]], shelter: [214, -52] },
   { district: 'Đèo Hải Vân', archetypes: ['guide', 'vendor', 'guide', 'retiree'], jobs: ['Hướng dẫn viên đèo', 'Chủ trạm dừng', 'Kiểm lâm', 'Người giữ trạm'],
-    home: [[1.2, -194.6], [-12, -190], [-24, -180], [20, -248]], work: [[-8, -262], [-42, -186], [-46, -240], [25.6, -244.8]],
+    home: [[1.2, -194.6], [-12, -191.2], [-24, -180], [20, -248]], work: [[-8, -262], [-42, -186], [-46, -240], [25.6, -244.8]],
     leisure: [[25.6, -244.8], [-8, -262], [1.2, -194.6], [-36, -209]], shelter: [1.2, -194.6] }, // off the pass road/tunnel mouth
   { district: 'Ngoại Ô An Bình', archetypes: ['farmer', 'vendor', 'farmer', 'retiree'], jobs: ['Nông dân', 'Tiểu thương chợ quê', 'Người làm vườn', 'Hưu trí'],
     home: [[-248, 154], [-249, 127], [-186, 124.5], [-225, 160]], work: [[-238, 146], [-228, 128], [-246, 126], [-210, 205]],
@@ -1410,13 +1486,13 @@ const CROWD_SPOTS: { district: string; archetype: string; job: string; home: [nu
   { district: 'Trung Tâm Ánh Dương', archetype: 'delivery', job: 'Người giao hàng', home: [46, 54], work: [40, 20.5], leisure: [9.6, 34.5], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Học sinh', home: [-44, 48], work: [-13.5, 48.5], leisure: [-9.6, 34.5], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Kế toán', home: [57, 3], work: [18.6, 28.4], leisure: [0, 52.5], shelter: [-24.5, 50] },
-  { district: 'Trung Tâm Ánh Dương', archetype: 'athlete', job: 'Người chạy bộ', home: [-40, 20.5], work: [-10.8, 27], leisure: [-19.6, 44.2], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'athlete', job: 'Người chạy bộ', home: [-40, 20.5], work: [-10.8, 27], leisure: [-19.6, 45.2], shelter: [-24.5, 50] },
   // Phố Cũ: market aisle, stalls, old street
   { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Tiểu thương', home: [-220, 20.5], work: [-185, 58.5], leisure: [-182, 58.5], shelter: [-189, 55] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Bán hàng chợ', home: [-170, 20.5], work: [-188, 58.5], leisure: [-185, 58.5], shelter: [-189, 55] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'retiree', job: 'Hưu trí', home: [-220, 45.5], work: [-198, 69.5], leisure: [-185, 58.5], shelter: [-189, 55] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'delivery', job: 'Người giao hàng', home: [-155, 45.5], work: [-145, 20.5], leisure: [-170, 45.5], shelter: [-189, 55] },
-  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Thợ may', home: [-220, 20.5], work: [-206, 45.5], leisure: [-206, 20.5], shelter: [-189, 55] },
+  { district: 'Phố Cũ Vĩnh An', archetype: 'vendor', job: 'Thợ may', home: [-220, 20.5], work: [-206.8, 45.5], leisure: [-206, 20.5], shelter: [-189, 55] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'student', job: 'Học sinh', home: [-170, 20.5], work: [-170, 66], leisure: [-198, 69.5], shelter: [-189, 55] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'office', job: 'Nhân viên', home: [-155, 45.5], work: [-189, 55], leisure: [-182, 58.5], shelter: [-189, 55] },
   { district: 'Phố Cũ Vĩnh An', archetype: 'retiree', job: 'Người đi chợ', home: [-220, 45.5], work: [-185, 58.5], leisure: [-188, 58.5], shelter: [-189, 55] },
@@ -1440,10 +1516,10 @@ const CROWD_SPOTS: { district: string; archetype: string; job: string; home: [nu
   { district: 'Cảng Đông Thành', archetype: 'office', job: 'Nhân viên cảng', home: [262, -50], work: [205, -52], leisure: [185, -56.5], shelter: [214, -52] },
   // Đèo: rest station, viewpoint
   { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên đèo', home: [1.2, -194.6], work: [-8, -262], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
-  { district: 'Đèo Hải Vân', archetype: 'vendor', job: 'Chủ trạm dừng', home: [-12, -190], work: [1.2, -194.6], leisure: [-36, -209], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'vendor', job: 'Chủ trạm dừng', home: [-12, -191.2], work: [2.2, -193.8], leisure: [-36, -209], shelter: [1.2, -194.6] },
   { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Kiểm lâm', home: [-24, -180], work: [-42, -186], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
   { district: 'Đèo Hải Vân', archetype: 'retiree', job: 'Người giữ trạm', home: [20, -248], work: [25.6, -244.8], leisure: [-8, -262], shelter: [1.2, -194.6] },
-  { district: 'Đèo Hải Vân', archetype: 'athlete', job: 'Người leo đèo', home: [-12, -190], work: [-36, -209], leisure: [1.2, -194.6], shelter: [1.2, -194.6] },
+  { district: 'Đèo Hải Vân', archetype: 'athlete', job: 'Người leo đèo', home: [-12, -191.2], work: [-36, -209], leisure: [1.2, -194.6], shelter: [1.2, -194.6] },
   { district: 'Đèo Hải Vân', archetype: 'guide', job: 'Hướng dẫn viên', home: [1.2, -194.6], work: [-46, -240], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
   // Ngoại Ô: village market, fields, pond
   { district: 'Ngoại Ô An Bình', archetype: 'farmer', job: 'Nông dân', home: [-248, 154], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
@@ -1460,7 +1536,7 @@ const CROWD_SPOTS: { district: string; archetype: string; job: string; home: [nu
   { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Khách cafe', home: [46, 54], work: [-9.6, 34.5], leisure: [-5.4, 42.2], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Người dạo quảng trường', home: [57, 3], work: [10.8, 27], leisure: [9.1, 44], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'retiree', job: 'Người tập thể dục', home: [-40, 20.5], work: [-10.8, 27], leisure: [17.1, 39], shelter: [-24.5, 50] },
-  { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Người chờ xe', home: [46, 54], work: [0, 52.5], leisure: [25.1, 44], shelter: [-24.5, 50] },
+  { district: 'Trung Tâm Ánh Dương', archetype: 'office', job: 'Người chờ xe', home: [46, 54], work: [0, 52.5], leisure: [24.2, 42.6], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'vendor', job: 'Bán nước quảng trường', home: [-44, 48], work: [1.8, 38.5], leisure: [-26.8, 41.2], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'student', job: 'Khách cafe', home: [57, 3], work: [26.5, 39.5], leisure: [14.9, 39], shelter: [-24.5, 50] },
   { district: 'Trung Tâm Ánh Dương', archetype: 'athlete', job: 'Người chạy bộ', home: [-40, 20.5], work: [17.5, 29.5], leisure: [17.5, 29.5], shelter: [-24.5, 50] },
@@ -1562,6 +1638,16 @@ function buildRoute(c: Corridor): RouteDef {
   return { id: c.id, limit: c.limit, center: c.center, lane, cum, length: cum[cum.length - 1] };
 }
 const ROUTES = CORRIDORS.map(buildRoute);
+const TRAFFIC_SEGMENTS = (() => {
+  const out: number[] = [];
+  for (const route of ROUTES) for (let i = 0; i < route.center.length - 1; i++) {
+    const [ax, az] = route.center[i], [bx, bz] = route.center[i + 1];
+    const dx = bx - ax, dz = bz - az;
+    out.push(ax, az, dx, dz, dx * dx + dz * dz || 1,
+      Math.min(ax, bx), Math.max(ax, bx), Math.min(az, bz), Math.max(az, bz));
+  }
+  return new Float64Array(out);
+})();
 function routePoint(route: RouteDef, s: number, out: THREE.Vector3, dirOut?: THREE.Vector3): number {
   const len = route.length;
   let ss = ((s % len) + len) % len;
@@ -1582,9 +1668,14 @@ const VEHICLE_SIZE: Record<TrafficKind, { length: number; width: number; accel: 
   suv: { length: 4.8, width: 1.98, accel: 2.3, brake: 4.8, cruise: 0.98 },
   delivery: { length: 4.7, width: 1.95, accel: 2.0, brake: 4.4, cruise: 0.86 },
 };
-// Signalised junctions on the main road (visual heads exist in city.ts).
+// Signalised junctions on the main road (visual heads at (±20, 53.5) in
+// city.ts; the carriageway centreline is z=57 there). These used to sit at
+// z=12, where no corridor runs, so no vehicle ever stopped for a light.
+// Both junctions share one phase: they are 40 m apart on the same EW road,
+// and opposing phases made a platoon that cleared the first on green
+// arrive at the second on red almost every cycle.
 const LIGHTS = [
-  { x: -20, z: 12, group: 0 }, { x: 20, z: 12, group: 1 },
+  { x: -20, z: 57, group: 0 }, { x: 20, z: 57, group: 0 },
 ];
 export type LightState = 'green' | 'amber' | 'red';
 export function trafficLightState(group: number, simTime: number): LightState {
@@ -1626,8 +1717,9 @@ type AgentInternal = NPCAgent & {
   talkCooldown: number; nearMissCooldown: number; hornCooldown: number; simAcc: number; animAcc: number;
   framePhase: number; decisionTimer: number; arrived: boolean; homeHidden: boolean; pendingLine: string; pendingScore: number;
   scheduleOffset: number; lastState: string; crowdTier: number;
-  heroSlot: number; curAnim: string; curSpeed: number; seatIdx: number;
+  heroSlot: number; curAnim: string; curSpeed: number; seatIdx: number; floorY: number;
   crimeKind: '' | 'owner' | 'witness'; crimeTimer: number; crimeTarget: THREE.Vector3;
+  stuckT: number; stuckX: number; stuckZ: number; wpT: number; wpDist: number; wpIdx: number;
 };
 export type TrafficAgent = {
   id: string;
@@ -1641,11 +1733,13 @@ export type StoppedTrafficInfo = {
 };
 type TrafficInternal = TrafficAgent & {
   routeDef: RouteDef; lateral: number; lateralTarget: number; stuckTimer: number; hornTimer: number;
-  hornYield: number; priority: number; visualAcc: number; creepTimer: number;
+  hornYield: number; priority: number; visualAcc: number; creepTimer: number; floorY?: number;
+  hx: number; hz: number; // cached heading sin/cos(yaw): dodge/crossing scans read it per agent
 };
 
 const EMPTY_ROUTE: TrafficInternal[] = [];
 const _to = new THREE.Vector3(), _dir = new THREE.Vector3(), _tmp = new THREE.Vector3(), _tmp2 = new THREE.Vector3();
+const _poseA = [0, 0, 0, 0], _poseB = [0, 0, 0, 0]; // LightNPC idle-pose scratch (no per-frame arrays)
 const clamp = THREE.MathUtils.clamp;
 function angleLerp(a: number, b: number, maxStep: number): number {
   let d = b - a;
@@ -1665,6 +1759,12 @@ const PROGRESS_LINES: Record<string, string> = {
   'ba-sau': 'Bà nghe bà con khen hai đứa hoài. Vườn nhà bà lúc nào cũng mở cổng chờ.',
   'duc': 'Dân trên đèo đang đồn hai đứa vừa qua được đoạn khó nhất. Giỏi lắm!',
   'ong-phat': 'Bản đồ cũ vừa hiện thêm một nét. Hai đứa đang đi đúng hướng rồi đó.',
+  'chi-lan': 'Chợ mình nghe hết rồi đó. Hai đứa làm được việc tốt, cả hẻm mừng cho hai đứa.',
+  'mai': 'Mình nghe chuyện hai đứa rồi. Khoảnh khắc đẹp vậy phải chụp lại mới được.',
+  'khoa': 'Nghe nói hai đứa vừa xử lý xong việc khó đó. Cần giao hàng gấp cứ gọi mình.',
+  'thao': 'Cảng cũng nghe tin hai đứa rồi. Làm việc chắc chắn vậy là tốt.',
+  'linh': 'Cả quảng trường đang kể chuyện hai đứa đó. Ngầu thật sự luôn!',
+  'vy': 'Nghe nói hai đứa vừa qua được thử thách khó. Thể lực vậy là đáng nể đó!',
 };
 
 // Real seats in city.ts: [x, z, facingYaw, seatTopY, backOffset].
@@ -1720,24 +1820,36 @@ for (let i = 0; i < 7; i++) KEEPOUTS.push([-214 + i * 10, 52, 1.95]); // market 
 for (let x = 154; x <= 266; x += 16) KEEPOUTS.push([x + 6, 129.6, 1.02]); // beach benches
 for (let i = 0; i < 8; i++) KEEPOUTS.push([156 + i * 15, 72, 0.92]); // beach planters
 function pushOutOfFurniture(x: number, z: number): [number, number] {
+  const out: [number, number] = [x, z];
+  pushOutOfFurnitureInto(out);
+  return out;
+}
+/** In-place twin for the per-agent update (no tuple allocation). */
+function pushOutOfFurnitureInto(p: { x: number; z: number } | [number, number]) {
+  let x = Array.isArray(p) ? p[0] : p.x, z = Array.isArray(p) ? p[1] : p.z;
   // Cheap district bbox reject: keep-outs only exist at the three hotspots.
   const near = (x > -52 && x < 52 && z > 2 && z < 62)
     || (x > -232 && x < -138 && z > 38 && z < 72)
     || (x > 140 && x < 285 && z > 58 && z < 142);
-  if (!near) return [x, z];
-  for (const [cx, cz, r] of KEEPOUTS) {
+  if (!near) return;
+  for (let i = 0; i < KEEPOUTS.length; i++) {
+    const k = KEEPOUTS[i], cx = k[0], cz = k[1], r = k[2];
     const dx = x - cx, dz = z - cz, rr = r + 0.30, d2 = dx * dx + dz * dz;
     if (d2 < rr * rr && d2 > 1e-6) {
       const d = Math.sqrt(d2);
       x = cx + dx / d * rr; z = cz + dz / d * rr;
     }
   }
-  return [x, z];
+  if (Array.isArray(p)) { p[0] = x; p[1] = z; } else { p.x = x; p.z = z; }
 }
 
 // Read-only nav data for tests/collision-audit.test.ts (graph edges and
 // traffic lanes must stay out of city colliders).
 export const NPC_NAV_AUDIT = { graph: GRAPH, routes: ROUTES, keepouts: KEEPOUTS, seats: SEATS, anchors: NAMED_ANCHORS };
+
+const HERO_REACT = ['wave', 'phone', 'idle'];
+const HERO_WORK = ['idle', 'phone', 'idle', 'crouch', 'idle'];
+const HERO_IDLE = ['idle', 'idle', 'phone', 'idle', 'idle', 'photo'];
 
 export class NPCSystem {
   group = new THREE.Group();
@@ -1751,9 +1863,11 @@ export class NPCSystem {
   private lastPlayerPos = new THREE.Vector3(0, 0, 40);
   private playerVel = new THREE.Vector3();
   private playerInVehicle = false;
+  private curRain = 0; private curPlayerSpeed = 0; // hoisted once per update (was per agent)
   private progress: NPCProgress = {};
   private lastHornAt = -1;
   private densityTimer = 0;
+  private crowdTierMax = 2; // last quality tier gate from update(); nearest/horn/crime must not see gated (invisible) crowd
   private trafficTarget = 18;
   private pathBudget = 6;
   private routeLists = new Map<RouteDef, TrafficInternal[]>();
@@ -1769,14 +1883,17 @@ export class NPCSystem {
   // agents only respect the 3-hotspot KEEPOUTS circles and walk through
   // buildings/trees/props everywhere else (graph edges, direct <7m
   // walks, flee/separation/social pushes). Grid cell 24m, colliders
-  // inserted into every cell their AABB touches.
+  // inserted into every cell their AABB touches, expanded by the agent
+  // body radius: unexpanded, a collider ending just across a cell
+  // boundary was absent from the agent's cell, so the body could stand
+  // overlapped into it forever (476 sampled spots on the real city).
   private colliderGrid = new Map<number, Collider[]>();
   setColliders(colliders: Collider[]) {
     this.colliderGrid.clear();
     for (const c of colliders) {
       if (c.y1 <= 0.32) continue; // step-over height (podium/dock lips)
-      const x0 = Math.floor((c.x - c.hw) / 24), x1 = Math.floor((c.x + c.hw) / 24);
-      const z0 = Math.floor((c.z - c.hd) / 24), z1 = Math.floor((c.z + c.hd) / 24);
+      const x0 = Math.floor((c.x - c.hw - 0.35) / 24), x1 = Math.floor((c.x + c.hw + 0.35) / 24);
+      const z0 = Math.floor((c.z - c.hd - 0.35) / 24), z1 = Math.floor((c.z + c.hd + 0.35) / 24);
       for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
         const key = (gx + 64) * 256 + (gz + 64);
         let cell = this.colliderGrid.get(key);
@@ -1785,17 +1902,28 @@ export class NPCSystem {
       }
     }
   }
-  private resolveAgentColliders(pos: THREE.Vector3) {
-    if (!this.colliderGrid.size) return;
-    const key = (Math.floor(pos.x / 24) + 64) * 256 + (Math.floor(pos.z / 24) + 64);
-    const cell = this.colliderGrid.get(key);
-    if (!cell) return;
-    // y = surface floor reachable from the current feet: colliders whose
-    // top is below it (deck lips, the deck being stepped onto) do not
-    // block, while a pier/quay body beside the agent still does.
-    const y = surfaceHeight(pos.x, pos.z, pos.y);
-    if (insideAnyCollider(pos.x, pos.z, 0.34, cell, y))
+  /** Returns the floor Y at pos when pos was not moved (caller reuses it
+   *  instead of a second surfaceHeight query), else -1. */
+  private resolveAgentColliders(pos: THREE.Vector3, floorY: number): number {
+    if (!this.colliderGrid.size) return -1;
+    // Push-out can land across a cell boundary inside a collider the
+    // first cell never listed: re-query at the resolved spot (bounded,
+    // like Game.collide) instead of leaving the agent embedded there.
+    let moved = false;
+    for (let i = 0; i < 3; i++) {
+      const key = (Math.floor(pos.x / 24) + 64) * 256 + (Math.floor(pos.z / 24) + 64);
+      const cell = this.colliderGrid.get(key);
+      if (!cell) break;
+      // y = surface floor reachable from the current feet: colliders whose
+      // top is below it (deck lips, the deck being stepped onto) do not
+      // block, while a pier/quay body beside the agent still does.
+      const y = surfaceHeight(pos.x, pos.z, floorY);
+      if (!insideAnyCollider(pos.x, pos.z, 0.34, cell, y))
+        return moved ? -1 : y; // moved: floor must be re-queried at the new spot
       resolveColliderPocket(pos, 0.34, cell, y);
+      moved = true;
+    }
+    return -1;
   }
   // Reused per-update working lists (no per-frame filter/map allocation):
   // active traffic for dodge/crossing scans, agents near the player for
@@ -1828,7 +1956,8 @@ export class NPCSystem {
     const addAgent = (def: NPCDef, anchors: AnchorSet, archetype: string, ambient: boolean, idx: number, crowdTier = -1) => {
       const char = new LightNPC(def, idx, { detail: ambient ? 'ambient' : 'full', seed });
       const spawnAt = crowdTier >= 0 ? anchors.leisure : anchors.work;
-      char.group.position.set(spawnAt[0], surfaceHeight(spawnAt[0], spawnAt[1]), spawnAt[1]);
+      const spawnY = surfaceHeight(spawnAt[0], spawnAt[1]);
+      char.group.position.set(spawnAt[0], spawnY, spawnAt[1]);
       this.group.add(char.group);
       const rng = rngFrom(hashSeed(seed, def.id, 'behaviour'));
       const agent: AgentInternal = {
@@ -1842,11 +1971,12 @@ export class NPCSystem {
         rng, baseLines: [...def.lines], destKey: '', pendingDest: null,
         faceYaw: rng() * Math.PI * 2, reactTimer: 0, reactKind: '', avoid: new THREE.Vector3(),
         greetCooldown: rng() * 10, talkCooldown: 0, nearMissCooldown: 0, hornCooldown: 0,
-        simAcc: 0, animAcc: 0, framePhase: idx % 3, decisionTimer: rng() * 0.5,
+        simAcc: -((idx * 7) % 11) * 0.031, animAcc: 0, framePhase: idx % 3, decisionTimer: rng() * 0.5, // staggered far-chunk phase: no synchronized burst frame
         arrived: true, homeHidden: false, pendingLine: '', pendingScore: -1,
         scheduleOffset: (rng() - 0.5) * (def.important ? 0.35 : 0.9), lastState: 'work', crowdTier,
         heroSlot: -1, curAnim: 'idle', curSpeed: 0, seatIdx: -1,
-        crimeKind: '', crimeTimer: 0, crimeTarget: new THREE.Vector3(),
+        crimeKind: '', crimeTimer: 0, crimeTarget: new THREE.Vector3(), floorY: spawnY,
+        stuckT: 0, stuckX: spawnAt[0], stuckZ: spawnAt[1], wpT: 0, wpDist: Infinity, wpIdx: -1,
       };
       char.group.rotation.y = agent.faceYaw;
       this.agents.push(agent);
@@ -1882,7 +2012,7 @@ export class NPCSystem {
           wait: 0, routeId: corridor.id, active: vehIdx < 18, retiring: false, s,
           desired: 0, braking: false, routeDef, lateral: kind === 'motorbike' || kind === 'scooter' ? 0.55 : 0,
           lateralTarget: kind === 'motorbike' || kind === 'scooter' ? 0.55 : 0,
-          stuckTimer: 0, hornTimer: 0, hornYield: 0, priority: vehIdx, visualAcc: 0, creepTimer: 0,
+          stuckTimer: 0, hornTimer: 0, hornYield: 0, priority: vehIdx, visualAcc: 0, creepTimer: 0, hx: 0, hz: 1,
         };
         veh.speed = t.active ? t.speed * 0.75 : 0;
         this.placeVehicle(t);
@@ -1925,6 +2055,7 @@ export class NPCSystem {
     (this.traffic as TrafficInternal[]).forEach((t, i) => {
       const rng = rngFrom(hashSeed(seed, 'traffic', t.routeId, i));
       t.s = t.routeDef.length * rng();
+      t.floorY = undefined; // teleported: re-derive floor at the new spot
       this.placeVehicle(t);
     });
   }
@@ -2000,8 +2131,8 @@ export class NPCSystem {
       return `Lại gặp hai bạn rồi, đây là lần thứ ${m.talks + 1} mình nói chuyện đó. ${a.baseLines[m.talks % a.baseLines.length]}`;
     if (m.talks >= 1)
       return `Chào hai bạn, mình vẫn nhớ lần trước nè. ${a.baseLines[m.talks % a.baseLines.length]}`;
-    if (score > 0 && a.important)
-      return PROGRESS_LINES[a.def.id] ?? a.baseLines[0];
+    if (score > 0 && PROGRESS_LINES[a.def.id])
+      return PROGRESS_LINES[a.def.id];
     const bucket = Math.floor(t / 4);
     return a.baseLines[hashSeed(this.seed, a.def.id, bucket, a.activity) % a.baseLines.length];
   }
@@ -2010,6 +2141,24 @@ export class NPCSystem {
     a.pendingScore = progressScore(this.progress);
     a.def.lines = [a.pendingLine]; // current Game dialogue picks from def.lines
   }
+  /** Restore persistent conversation memory (talk count + the progress
+   *  score already acknowledged) from the save, so an NPC who has met
+   *  the player before does not greet them as a stranger after reload
+   *  while the save-side counter says they have met N times. */
+  seedMemory(agentOrId: NPCAgent | string, talks: number, lastProgress?: number) {
+    const a = (typeof agentOrId === 'string'
+      ? this.agents.find(x => x.def.id === agentOrId)
+      : agentOrId) as AgentInternal | undefined;
+    if (!a || !Number.isFinite(talks)) return;
+    const m = a.memory;
+    if (talks > m.talks) {
+      m.talks = Math.floor(talks);
+      m.familiarity = Math.min(1, Math.max(m.familiarity, m.talks * 0.18));
+      a.pendingLine = ''; // composed with the old talk count
+    }
+    if (Number.isFinite(lastProgress))
+      m.lastProgress = Math.max(m.lastProgress, Math.floor(lastProgress as number));
+  }
   /** Record a conversation and return the line (memory-aware). */
   talk(agentOrId: NPCAgent | string, context?: NPCContext): string {
     const a = (typeof agentOrId === 'string'
@@ -2017,15 +2166,17 @@ export class NPCSystem {
       : agentOrId) as AgentInternal | undefined;
     if (!a) return '';
     if (context?.progress) this.progress = context.progress;
-    // Progress changed since the pending line was composed: recompose so the
-    // NPC acknowledges the new achievement instead of repeating stale text.
-    const line = a.pendingLine && a.pendingScore === progressScore(this.progress)
-      ? a.pendingLine
-      : this.composeLine(a, this.lastTime >= 0 ? this.lastTime : 12, this.lastWeather);
+    // Always recompose at talk time: the pending line was composed for
+    // def.lines sync and can be stale re weather/time/activity/talks.
+    const line = this.composeLine(a, this.lastTime >= 0 ? this.lastTime : 12, this.lastWeather);
     const m = a.memory;
     m.talks++; m.lastTalkAt = this.simTime; m.lastSeenAt = this.simTime;
     m.familiarity = Math.min(1, m.familiarity + 0.18);
-    m.lastProgress = progressScore(this.progress);
+    // Only a spoken progress line consumes the acknowledgement: a rain,
+    // home or near-miss line must not silently eat it forever.
+    const progressLine = PROGRESS_LINES[a.def.id]
+      ?? 'Mình nghe hai bạn vừa làm xong một việc tốt trong phố. Giỏi lắm, cứ thế mà phát huy!';
+    if (line === progressLine) m.lastProgress = progressScore(this.progress);
     for (const topic of [a.activity, rainLevel(this.lastWeather) > 0 ? 'mưa' : 'nắng']) {
       if (!m.topics.includes(topic)) m.topics.push(topic);
     }
@@ -2042,6 +2193,7 @@ export class NPCSystem {
   notifyHorn(pos?: THREE.Vector3, radius = 30) {
     const at = pos ?? this.lastPlayerPos;
     for (const a of this.agents as AgentInternal[]) {
+      if (a.crowdTier > this.crowdTierMax || a.homeHidden || a.activity === 'sleep') continue;
       const p = a.char.group.position;
       const d = Math.hypot(p.x - at.x, p.z - at.z);
       if (d > radius || a.hornCooldown > 0) continue;
@@ -2063,7 +2215,7 @@ export class NPCSystem {
       const p = t.veh.group.position;
       const d = Math.hypot(p.x - at.x, p.z - at.z);
       if (d > 22) continue;
-      _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+      _dir.set(t.hx, 0, t.hz);
       _to.set(at.x - p.x, 0, at.z - p.z);
       const ahead = _to.dot(_dir), lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
       if (ahead < -2 && lateral < 4.5) { t.hornTimer = 2.2; t.hornYield = 1; } // horn behind: pull toward curb
@@ -2111,7 +2263,7 @@ export class NPCSystem {
     { ownerName: string; ownerDist: number; witnesses: number } {
     let owner: AgentInternal | null = null, ownerDist = Infinity, witnesses = 0;
     for (const a of this.agents as AgentInternal[]) {
-      if (a.homeHidden || a.activity === 'sleep') continue;
+      if (a.crowdTier > this.crowdTierMax || a.homeHidden || a.activity === 'sleep') continue;
       const p = a.char.group.position;
       const d = Math.hypot(p.x - pos.x, p.z - pos.z);
       if (d > radius) continue;
@@ -2119,7 +2271,7 @@ export class NPCSystem {
       if (d < ownerDist) { owner = a; ownerDist = d; }
     }
     for (const a of this.agents as AgentInternal[]) {
-      if (a.homeHidden || a.activity === 'sleep') continue;
+      if (a.crowdTier > this.crowdTierMax || a.homeHidden || a.activity === 'sleep') continue;
       const p = a.char.group.position;
       const d = Math.hypot(p.x - pos.x, p.z - pos.z);
       if (d > radius) continue;
@@ -2180,27 +2332,27 @@ export class NPCSystem {
     a.arrived = dist < 1.4;
   }
   private distToTrafficCenter(x: number, z: number): number {
+    // Flat segment table (ax,az,dx,dz,len2,minx,maxx,minz,maxz) built once;
+    // callers only test <7.5 and >3.1, so stop as soon as best <= 3.1.
     let best2 = Infinity;
-    for (const route of ROUTES) {
-      for (let i = 0; i < route.center.length - 1; i++) {
-        const [ax, az] = route.center[i], [bx, bz] = route.center[i + 1];
-        // Cheap bbox reject: segment cannot beat the current best.
-        if (x < Math.min(ax, bx) - 8 || x > Math.max(ax, bx) + 8 ||
-            z < Math.min(az, bz) - 8 || z > Math.max(az, bz) + 8) continue;
-        const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
-        const t = clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
-        const ex = x - (ax + dx * t), ez = z - (az + dz * t);
-        const d2 = ex * ex + ez * ez;
-        if (d2 < best2) best2 = d2;
-      }
+    const seg = TRAFFIC_SEGMENTS;
+    for (let i = 0; i < seg.length; i += 9) {
+      if (x < seg[i + 5] - 8 || x > seg[i + 6] + 8 ||
+          z < seg[i + 7] - 8 || z > seg[i + 8] + 8) continue;
+      const ax = seg[i], az = seg[i + 1], dx = seg[i + 2], dz = seg[i + 3];
+      const t = clamp(((x - ax) * dx + (z - az) * dz) / seg[i + 4], 0, 1);
+      const ex = x - (ax + dx * t), ez = z - (az + dz * t);
+      const d2 = ex * ex + ez * ez;
+      if (d2 < best2) { best2 = d2; if (best2 <= 9.61) break; }
     }
     return Math.sqrt(best2);
   }
 
   private updateAgent(a: AgentInternal, dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
     const pos = a.char.group.position;
-    const distPlayer = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
-    const rain = rainLevel(weather);
+    const pdx = pos.x - playerPos.x, pdz = pos.z - playerPos.z;
+    const distPlayer = Math.sqrt(pdx * pdx + pdz * pdz);
+    const rain = this.curRain;
     a.greetCooldown -= dt; a.talkCooldown -= dt; a.nearMissCooldown -= dt; a.hornCooldown -= dt;
     if (a.crimeTimer > 0) { a.crimeTimer -= dt; if (a.crimeTimer <= 0) a.crimeKind = ''; }
     a.decisionTimer -= dt; a.timer -= dt;
@@ -2235,7 +2387,11 @@ export class NPCSystem {
           : sched;
         if (seat) a.faceYaw = seat[2];
         a.homeHidden = false;
-      } else if (a.arrived && a.timer <= 0 && a.reactTimer <= 0) {
+      } else if (a.arrived && a.timer <= 0 && a.reactTimer <= 0 && sched.state !== 'sleep') {
+        // Sleepers stay in bed: the micro-stroll used to walk them around
+        // the doorstep every few seconds all night, un-hiding them
+        // (homeHidden only holds while arrived) in plain view of the street.
+        a.anim = sched.anim; // undo a social-pass 'work' gesture override
         // Micro-behaviour at the destination: stroll to a nearby spot, pause,
         // face the view / a stall / the sea. Destination is pushed out of
         // bench/planter/cafe keep-outs so nobody idles inside furniture.
@@ -2260,7 +2416,7 @@ export class NPCSystem {
     }
 
     // --- reactions: fast player vehicle, horn/startle, greeting, talk ---
-    const playerSpeed = this.playerVel.length();
+    const playerSpeed = this.curPlayerSpeed;
     let fleeing = false;
     if ((this.playerInVehicle || playerSpeed > 4.2) && distPlayer < 30 && playerSpeed > 3.5) {
       _to.copy(pos).sub(playerPos); _to.y = 0;
@@ -2289,7 +2445,7 @@ export class NPCSystem {
       for (const t of this.activeTraffic) {
         const vp = t.veh.group.position;
         if (Math.abs(vp.x - pos.x) > 20 || Math.abs(vp.z - pos.z) > 20) continue;
-        _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+        _dir.set(t.hx, 0, t.hz);
         _to.set(pos.x - vp.x, 0, pos.z - vp.z);
         const ahead = _to.dot(_dir);
         const lateral = _to.x * _dir.z - _to.z * _dir.x;
@@ -2361,7 +2517,7 @@ export class NPCSystem {
               const vp = t.veh.group.position;
               const vd = Math.hypot(vp.x - pos.x, vp.z - pos.z);
               if (vd > 24) continue;
-              _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+              _dir.set(t.hx, 0, t.hz);
               _tmp.set(pos.x - vp.x, 0, pos.z - vp.z);
               const ahead = _tmp.dot(_dir), lat = Math.abs(_tmp.x * _dir.z - _tmp.z * _dir.x);
               if (ahead > 0 && lat < 3.6 && ahead / Math.max(1, t.veh.speed) < 2.3) {
@@ -2405,12 +2561,45 @@ export class NPCSystem {
     }
     a.curAnim = anim; a.curSpeed = moving ? moveSpeed : 0;
     a.state = moving && Math.hypot(a.target.x - pos.x, a.target.z - pos.z) > 20 ? 'commute' : a.activity;
+    // Stuck recovery: walking into a collider pocket/furniture push-out
+    // loop left agents marching in place forever (two sleepers never
+    // reached home, stayed visible all night). If intended movement made
+    // no progress for 3 s, accept arrival near the final target or force
+    // a schedule re-decision (fresh path) instead of marching forever.
+    // Waypoint-progress watchdog: sliding around a furniture keep-out
+    // circle can displace >0.6 m while never getting closer to the node
+    // (cafe-seat sitter marching in place through a whole storm). If the
+    // waypoint distance has not improved in 4 s, skip that node.
+    if (moving && a.pathIdx < a.path.length) {
+      const wp = a.path[a.pathIdx];
+      const wd = Math.hypot(wp.x - pos.x, wp.z - pos.z);
+      if (a.wpIdx !== a.pathIdx || wd < a.wpDist - 0.5) {
+        a.wpIdx = a.pathIdx; a.wpDist = wd; a.wpT = 0;
+      } else if ((a.wpT += dt) > 4) {
+        a.wpT = 0; a.wpDist = Infinity;
+        if (a.pathIdx < a.path.length - 1) { a.pathIdx++; a.wpIdx = a.pathIdx; }
+        else if (wd < 4) { a.pathIdx = a.path.length; a.arrived = true; }
+        else { a.destKey = ''; a.decisionTimer = 0; }
+      }
+    } else { a.wpT = 0; a.wpDist = Infinity; a.wpIdx = -1; }
+    if (moving && a.reactTimer <= 0) {
+      if (Math.hypot(pos.x - a.stuckX, pos.z - a.stuckZ) > 0.6) {
+        a.stuckX = pos.x; a.stuckZ = pos.z; a.stuckT = 0;
+      } else if ((a.stuckT += dt) > 3) {
+        a.stuckT = 0; a.stuckX = pos.x; a.stuckZ = pos.z;
+        if (Math.hypot(a.target.x - pos.x, a.target.z - pos.z) < 4) {
+          a.pathIdx = a.path.length; a.arrived = true;
+          a.timer = Math.max(a.timer, 2.5 + a.rng() * 5);
+        } else { a.destKey = ''; a.decisionTimer = 0; }
+      }
+    } else { a.stuckT = 0; a.stuckX = pos.x; a.stuckZ = pos.z; }
+    let surfY = -1;
     if (a.seatIdx < 0 || anim !== 'sit') {
-      const [px2, pz2] = pushOutOfFurniture(pos.x, pos.z);
-      pos.x = px2; pos.z = pz2;
-      this.resolveAgentColliders(pos);
+      pushOutOfFurnitureInto(pos);
+      surfY = this.resolveAgentColliders(pos, a.floorY);
     }
-    pos.y = stepVisualY(pos.y, surfaceHeight(pos.x, pos.z, pos.y), dt);
+    a.floorY = surfY >= 0 ? surfY : surfaceHeight(pos.x, pos.z, a.floorY);
+    pos.y = stepVisualY(pos.y, a.floorY, dt);
     a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw, dt * (fleeing ? 9 : 4.5));
 
     // Indoors at night: sleepers at home are hidden unless the player is at
@@ -2422,14 +2611,22 @@ export class NPCSystem {
     a.char.group.visible = visible;
     if (visible) {
       const q = clamp(0.5 + 0.5 * quality, 0.62, 1.15);
-      // Low: LightNPC LODs step down earlier (10 meshes -> 5 far); the
+      // Low: LightNPC LODs step down earlier (13 mid -> 5 far -> 1); the
       // nearest foreground are GLB heroes, so clarity where it reads holds.
-      const nearD = (quality < 0.75 ? 12 : 19) * q, midD = (quality < 0.75 ? 30 : 46) * q;
+      // Hysteresis must WIDEN the band for the level already shown (+):
+      // the old '-' inverted it, so every NPC in the 5m band under a
+      // threshold flipped LOD every update (1187 flips/240 frames at Low
+      // centre, visible pop + visibility churn). Low enter thresholds
+      // step in a little (mid enter 22.5->18.8m) so the now-stable
+      // bands do not raise centre draw: at 19m a pedestrian is ~90px at
+      // 1080p and the 5-mesh far rig (face/hair merged, baked
+      // elbow/knee) carries the read; ultra-far still enters at 25.5m.
+      const nearD = (quality < 0.75 ? 11 : 19) * q, midD = (quality < 0.75 ? 25 : 46) * q;
       const farD = (quality < 0.75 ? 34 : 52) * q;
       const posed = anim === 'sit' || anim === 'sleep' || anim === 'exercise';
-      const level = distPlayer < nearD - (a.char.lod === 0 ? 4 : 0) ? 0
-        : distPlayer < midD - (a.char.lod <= 1 ? 5 : 0) ? 1
-        : posed || distPlayer < farD - (a.char.lod <= 2 ? 6 : 0) ? 2 : 3;
+      const level = distPlayer < nearD + (a.char.lod === 0 ? 3 : 0) ? 0
+        : distPlayer < midD + (a.char.lod <= 1 ? 4 : 0) ? 1
+        : posed || distPlayer < farD + (a.char.lod <= 2 ? 5 : 0) ? 2 : 3;
       a.char.setLOD(level);
       a.char.setTagVisible(distPlayer < (quality < 0.75 ? 24 : 34) * q);
       // Animation throttling: near every frame, mid every 2nd, far every 3rd.
@@ -2448,14 +2645,14 @@ export class NPCSystem {
     const agents = this.nearAgents;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      if (!a.arrived || a.reactTimer > 0) continue;
+      if (!a.arrived || a.reactTimer > 0 || a.seatIdx >= 0) continue; // sitters keep their seat pose
       if (a.activity !== 'leisure' && a.activity !== 'lunch' && a.activity !== 'shelter') continue;
       const ap = a.char.group.position;
       const pdx = ap.x - playerPos.x, pdz = ap.z - playerPos.z;
       if (pdx * pdx + pdz * pdz > 6400) continue;
       for (let j = i + 1; j < agents.length; j++) {
         const b = agents[j];
-        if (!b.arrived || b.reactTimer > 0) continue;
+        if (!b.arrived || b.reactTimer > 0 || b.seatIdx >= 0) continue;
         const bp = b.char.group.position;
         const dx = ap.x - bp.x, dz = ap.z - bp.z, d2 = dx * dx + dz * dz;
         if (d2 < 1.1 && d2 > 0.0001) { // cluster separation: no stacked mannequins
@@ -2475,13 +2672,20 @@ export class NPCSystem {
   }
 
   // ---------------------------------------------------------------- traffic
-  private placeVehicle(t: TrafficInternal) {
+  private placeVehicle(t: TrafficInternal, dt = 1 / 60) {
     const pos = t.veh.group.position;
     t.idx = routePoint(t.routeDef, t.s, pos, _dir);
     // Lateral offset (curb side positive) for yielding / bike filtering.
     pos.x += -_dir.z * t.lateral; pos.z += _dir.x * t.lateral;
-    pos.y = stepVisualY(pos.y, surfaceHeight(pos.x, pos.z, pos.y, VEHICLE_STEP_UP, true), 1 / 60);
+    // Physics floor (t.floorY) is the step-up reference, not the smoothed
+    // visual y: at Low the NPC step is 1/30 and visual lag rejected the
+    // second quay tread, so traffic sank through the quay body. dt is the
+    // real sim step for the same reason (was hardcoded 1/60).
+    const fresh = t.floorY === undefined;
+    t.floorY = surfaceHeight(pos.x, pos.z, t.floorY, VEHICLE_STEP_UP, true);
+    pos.y = fresh ? t.floorY : stepVisualY(pos.y, t.floorY, dt);
     t.veh.group.rotation.y = Math.atan2(_dir.x, _dir.z);
+    t.hx = _dir.x; t.hz = _dir.z;
   }
   private manageDensity(playerPos: THREE.Vector3) {
     const traffic = this.traffic as TrafficInternal[];
@@ -2494,8 +2698,12 @@ export class NPCSystem {
         if (active >= this.trafficTarget) break;
         const spawnDist = t.veh.group.position.distanceTo(playerPos);
         if (spawnDist < 55) continue;
-        const crowded = traffic.some(o => o.active && o.routeDef === t.routeDef &&
-          Math.min(Math.abs(o.s - t.s), t.routeDef.length - Math.abs(o.s - t.s)) < 16);
+        const crowded = traffic.some(o => o.active && ((o.routeDef === t.routeDef &&
+          Math.min(Math.abs(o.s - t.s), t.routeDef.length - Math.abs(o.s - t.s)) < 16)
+          // Corridors share junctions/endpoints (main/coast, port/coast,
+          // main/oldtown): same-route spacing alone spawned vehicles
+          // inside another route's traffic at the shared point.
+          || o.veh.group.position.distanceTo(t.veh.group.position) < 14));
         if (crowded) continue;
         t.active = true; t.retiring = false;
         t.veh.speed = t.speed * 0.7;
@@ -2517,7 +2725,7 @@ export class NPCSystem {
 
   private updateTraffic(dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
     const traffic = this.traffic as TrafficInternal[];
-    const rain = rainLevel(weather);
+    const rain = this.curRain;
     const night = time > 18.4 || time < 5.2;
     headlightMat.emissiveIntensity = night || rain > 0 ? 1.7 : 0.12;
     this.densityTimer -= dt;
@@ -2573,7 +2781,7 @@ export class NPCSystem {
 
       // Curve ahead: slow for heading change within braking distance.
       routePoint(t.routeDef, t.s + Math.max(8, t.veh.speed * 1.6), _tmp, _tmp2);
-      _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
+      _dir.set(t.hx, 0, t.hz);
       const curveDot = clamp(_dir.dot(_tmp2), -1, 1);
       if (curveDot < 0.94) desired = Math.min(desired, t.routeDef.limit * (0.42 + 0.58 * Math.max(0, curveDot)));
 
@@ -2596,7 +2804,7 @@ export class NPCSystem {
             if (o === t) continue;
             const op = o.veh.group.position;
             if (Math.abs(op.x - pos.x) < 10 && Math.abs(op.z - pos.z) < 10 &&
-              Math.sin(o.veh.group.rotation.y) * _dir.x + Math.cos(o.veh.group.rotation.y) * _dir.z < -0.5) {
+              o.hx * _dir.x + o.hz * _dir.z < -0.5) {
               oncomingClear = false; break;
             }
           }
@@ -2673,8 +2881,7 @@ export class NPCSystem {
           // everyone else keeps yielding to it. Exactly one vehicle in a
           // cycle satisfies priority < its blocker, so this cannot turn
           // into two vehicles forcing through at once.
-          const headingDot = Math.sin(o.veh.group.rotation.y) * _dir.x +
-            Math.cos(o.veh.group.rotation.y) * _dir.z;
+          const headingDot = o.hx * _dir.x + o.hz * _dir.z;
           if (headingDot < 0.55 && o.veh.speed < 0.35 && t.wait > 6 &&
             t.priority < o.priority) priorityCreep = true;
           const gapSpeed = Math.max(0, o.veh.speed + (ahead - (2 + t.veh.speed)) * 0.5);
@@ -2689,10 +2896,9 @@ export class NPCSystem {
       for (const o of this.activeTraffic) {
         if (o === t) continue;
         const op = o.veh.group.position;
-        const d = Math.hypot(op.x - pos.x, op.z - pos.z);
-        if (d > 11 || d < 0.01) continue;
-        _tmp.set(Math.sin(o.veh.group.rotation.y), 0, Math.cos(o.veh.group.rotation.y));
-        const headingDot = _dir.dot(_tmp);
+        const jdx = op.x - pos.x, jdz = op.z - pos.z, jd2 = jdx * jdx + jdz * jdz;
+        if (jd2 > 121 || jd2 < 0.0001) continue;
+        const headingDot = _dir.x * o.hx + _dir.z * o.hz;
         if (headingDot > 0.55 || headingDot < -0.82) continue; // same dir / oncoming lane
         _to.set(op.x - pos.x, 0, op.z - pos.z);
         const ahead = _to.dot(_dir);
@@ -2736,11 +2942,12 @@ export class NPCSystem {
       t.lateral += clamp(t.lateralTarget - t.lateral, -dt * 1.5, dt * 1.5);
 
       const prevYaw = t.veh.group.rotation.y;
-      this.placeVehicle(t);
+      this.placeVehicle(t, dt);
       let dy = t.veh.group.rotation.y - prevYaw;
       while (dy > Math.PI) dy -= Math.PI * 2;
       while (dy < -Math.PI) dy += Math.PI * 2;
       t.veh.group.rotation.y = prevYaw + clamp(dy, -dt * 1.15, dt * 1.15);
+      t.hx = Math.sin(t.veh.group.rotation.y); t.hz = Math.cos(t.veh.group.rotation.y);
       t.veh.steer = clamp(dy * 2.2 + (t.lateralTarget - t.lateral) * 0.35, -1, 1);
 
       if (t.retiring && pos.distanceTo(playerPos) > 85) {
@@ -2752,9 +2959,13 @@ export class NPCSystem {
       t.veh.group.visible = visible;
       if (visible) {
         const q = clamp(0.55 + 0.45 * quality, 0.65, 1.15);
-        const ultraD = quality < 0.75 ? 52 : quality < 0.95 ? 78 : 105;
-        t.veh.setLOD(dist < 34 * q - (t.veh.lod === 0 ? 5 : 0) ? 0
-          : dist < ultraD - (t.veh.lod <= 1 ? 8 : 0) ? 1 : 2);
+        const ultraD = quality < 0.75 ? 46 : quality < 0.95 ? 78 : 105;
+        // '+' hysteresis (see NPC LOD above): '-' flipped traffic LOD
+        // every update inside the band under each threshold. Low ultra
+        // enters at 46m (was 52): body+axles merged, wheel spin is
+        // invisible there, and the stable far band must not raise draw.
+        t.veh.setLOD(dist < 34 * q + (t.veh.lod === 0 ? 4 : 0) ? 0
+          : dist < ultraD + (t.veh.lod <= 1 ? 5 : 0) ? 1 : 2);
         t.visualAcc += dt;
         if (dist < 150 || this.frame % 2 === 0) {
           t.veh.updateVisual(Math.min(0.1, t.visualAcc), t.braking, night || rain > 0);
@@ -2781,7 +2992,9 @@ export class NPCSystem {
         this.playerVel.lerp(_to, 1 - Math.exp(-step * 7));
       } else this.playerVel.set(0, 0, 0);
     }
-    this.playerInVehicle = context?.playerInVehicle ?? this.playerVel.length() > 7.5;
+    this.curPlayerSpeed = this.playerVel.length();
+    this.curRain = rainLevel(weather);
+    this.playerInVehicle = context?.playerInVehicle ?? this.curPlayerSpeed > 7.5;
     this.lastPlayerPos.copy(playerPos);
     if (context?.hornAt !== undefined && context.hornAt !== this.lastHornAt) {
       this.lastHornAt = context.hornAt;
@@ -2794,6 +3007,7 @@ export class NPCSystem {
     this.lastTime = time; this.lastWeather = weather;
 
     const crowdTierMax = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
+    this.crowdTierMax = crowdTierMax;
     this.activeTraffic.length = 0;
     for (const t of this.traffic as TrafficInternal[]) if (t.active) this.activeTraffic.push(t);
     this.nearAgents.length = 0;
@@ -2804,12 +3018,24 @@ export class NPCSystem {
       if (dx * dx + dz * dz < 9025) this.nearAgents.push(a); // <95m
     }
     for (const a of this.agents as AgentInternal[]) {
-      if (a.crowdTier > crowdTierMax) { a.char.group.visible = false; continue; }
+      if (a.crowdTier > crowdTierMax) {
+        // Quality dropped below this agent's tier: it leaves the world, so
+        // it must not keep holding a seat (5 seats stayed claimed forever
+        // after a High->Low drop) and must re-decide on return instead of
+        // resuming a stale 'sit' with no seat under it.
+        if (a.seatIdx >= 0 && this.seatOwner[a.seatIdx] === a.def.id)
+          this.seatOwner[a.seatIdx] = null;
+        a.seatIdx = -1; a.destKey = ''; a.pendingDest = null;
+        a.char.group.visible = false; continue;
+      }
       const pos = a.char.group.position;
-      const dist = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
+      const ddx = pos.x - playerPos.x, ddz = pos.z - playerPos.z;
+      const dist2 = ddx * ddx + ddz * ddz;
       // Far agents simulate in accumulated chunks; near agents every frame.
+      // 95m covers the whole visible range (<=92m Low) + dodge radius, so
+      // chunking only ever touches off-screen agents.
       a.simAcc += step;
-      const stride = dist < 120 ? 0 : dist < 220 ? 0.14 : 0.34;
+      const stride = dist2 < 9025 ? 0 : dist2 < 25600 ? 0.1 : dist2 < 57600 ? 0.2 : 0.34;
       if (a.simAcc >= stride) {
         this.updateAgent(a, Math.min(0.5, a.simAcc), time, weather, playerPos, quality);
         a.simAcc = 0;
@@ -2829,7 +3055,7 @@ export class NPCSystem {
       shoes: lk.shoes ?? '#e8e4da',
       hat: lk.hat === 'cap' || lk.hat === 'bucket' ? 1 : lk.hat === 'conical' ? 2 : 0,
       glasses: lk.glasses ? 1 : 0,
-      backpack: lk.backpack ? 1 + (h % 3) : 0,
+      backpack: lk.backpack ? 1 + (h % 2) : 0, // only 2 backpack variants render; 3 duplicated 1
       accessory: h % 4 === 0 ? 1 : 0,
     };
   }
@@ -2841,12 +3067,11 @@ export class NPCSystem {
     // Behaviour variety in still poses, rotating slowly per agent so the
     // foreground never reads as a row of identical idle mannequins.
     const bucket = Math.floor(this.simTime / 13) + hashSeed(a.def.id, 'pose') % 7;
-    const pick = (arr: string[]) => arr[bucket % arr.length];
-    if (a.reactTimer > 0) return pick(['wave', 'phone', 'idle']);
-    if (a.curAnim === 'work') return pick(['idle', 'phone', 'idle', 'crouch', 'idle']);
+    if (a.reactTimer > 0) return HERO_REACT[bucket % HERO_REACT.length];
+    if (a.curAnim === 'work') return HERO_WORK[bucket % HERO_WORK.length];
     // Mostly idle/phone: foreground NPCs waving/photographing at nobody
     // on a 13 s rotation read as stiff mannequin theatre.
-    return pick(['idle', 'idle', 'phone', 'idle', 'idle', 'photo']);
+    return HERO_IDLE[bucket % HERO_IDLE.length];
   }
   private makeHeroSlot(female: boolean) {
     // glbOnly: no procedural fallback build (the 60-100ms spawn spike);
@@ -2968,7 +3193,7 @@ export class NPCSystem {
   nearest(pos: THREE.Vector3, max = 4) {
     let best: AgentInternal | null = null, bd = max;
     for (const a of this.agents as AgentInternal[]) {
-      if (a.homeHidden) continue;
+      if (a.homeHidden || a.crowdTier > this.crowdTierMax) continue; // never offer talk with an invisible gated crowd NPC
       const d = a.char.group.position.distanceTo(pos);
       if (d < bd) { bd = d; best = a; }
     }

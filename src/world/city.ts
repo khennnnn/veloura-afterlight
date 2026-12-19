@@ -20,7 +20,11 @@ export const DISTRICTS:District[]=[
  {name:'Ngoại Ô An Bình',x:-225,z:185,radius:100,desc:'Đồng lúa, kênh rạch, nhà vườn và bến thuyền',ambient:'rural'}];
 export function districtAt(x:number,z:number){ let best=DISTRICTS[0],bd=1e9; for(const d of DISTRICTS){const dist=Math.hypot(x-d.x,z-d.z);if(dist<bd){bd=dist;best=d;}} return best; }
 export const groundHeight=(x:number,z:number)=>{ // smooth pass / hills, flat city elsewhere
- const pass=Math.exp(-(((x+35)/95)**2+((z+225)/80)**2)); const hill=Math.sin(x*.018)*Math.cos(z*.015)*1.2*Math.exp(-(((x+35)/150)**2+((z+225)/130)**2));
+ // Far from the pass both gaussians are <2e-11 m: skip exp/sin/cos (this
+ // runs inside every surfaceHeight floor query, ~40x per NPC update).
+ const qx=(x+35)/150,qz=(z+225)/130;
+ if(qx*qx+qz*qz>25)return 0;
+ const pass=Math.exp(-(((x+35)/95)**2+((z+225)/80)**2)); const hill=Math.sin(x*.018)*Math.cos(z*.015)*1.2*Math.exp(-(qx*qx+qz*qz));
  return pass*13+hill; };
 // ---- Raised-surface registry ---------------------------------------------
 // Every walkable top above the terrain (platform/deck/pier/boardwalk/
@@ -35,35 +39,101 @@ export const MAX_STEP_UP=.62;      // player/NPC step-up limit (m)
 export const VEHICLE_STEP_UP=.5;   // vehicles mount curbs/boardwalk, not stairs
 export type Surface={name:string;kind:'rect'|'disc'|'dome'|'seg'|'arch';
  x:number;z:number;hw:number;hd:number;top:number;ry:number;
- x2:number;z2:number;off:number;amp:number;vehicle:boolean};
+ x2:number;z2:number;off:number;amp:number;vehicle:boolean;reach?:number;
+ // Index-time caches (surfaces are immutable once registered):
+ cosRy?:number;sinRy?:number;dx?:number;dz?:number;len2?:number};
 let activeSurfaces:Surface[]=[];
 export function publishSurfaces(list:Surface[]){activeSurfaces=list;}
 export function surfaceCount(){return activeSurfaces.length;}
-function surfaceTopAt(s:Surface,x:number,z:number):number|null{
+// Spatial index over the surface registry: surfaceHeight is the floor
+// query for player/NPC/traffic/vehicle/camera (~40-60 calls per sim
+// update) and the old linear scan walked all ~880 surfaces per call
+// (21-28us each on the QA box = the single biggest fixed-update CPU
+// item). Each surface is inserted into every 24m cell its exact
+// footprint bbox overlaps; a query then tests only its own cell plus
+// the few oversized surfaces. Result is the same max() over the same
+// exact shape tests, so heights are bit-identical. The registry is
+// append-only during the sliced city build (publishSurfaces hands over
+// the live array), so indexing is incremental: new tail entries are
+// folded in on the next query, a replaced list rebuilds from scratch.
+const SURF_CELL=24;
+let surfGrid=new Map<number,Surface[]>(),surfBig:Surface[]=[];
+// Parallel bbox per oversized surface (x0,z0,x1,z1) for a cheap reject
+// before the exact shape test on the always-scanned list.
+let surfBigBox:number[]=[];
+let surfIndexed=0,surfList:Surface[]|null=null;
+export function surfaceIndexStats(){
+ if(surfList!==activeSurfaces||surfIndexed!==activeSurfaces.length)indexSurfaces();
+ let entries=0,maxCell=0;
+ for(const cell of surfGrid.values()){entries+=cell.length;if(cell.length>maxCell)maxCell=cell.length;}
+ return {surfaces:activeSurfaces.length,cells:surfGrid.size,entries,big:surfBig.length,maxCell};}
+function indexSurfaces(){
+ if(surfList!==activeSurfaces){surfGrid=new Map();surfBig=[];surfBigBox=[];surfIndexed=0;surfList=activeSurfaces;}
+ const put=(s:Surface,cx:number,cz:number)=>{
+  const k=(cx<<16)^(cz&0xffff);let cell=surfGrid.get(k);
+  if(!cell){cell=[];surfGrid.set(k,cell);}cell.push(s);};
+ for(let i=surfIndexed;i<activeSurfaces.length;i++){const s=activeSurfaces[i];
+  if(s.ry){s.cosRy=Math.cos(s.ry);s.sinRy=Math.sin(s.ry);}
+  if(s.kind==='seg'){
+   s.dx=s.x2-s.x;s.dz=s.z2-s.z;s.len2=s.dx*s.dx+s.dz*s.dz;
+   // Insert along the capsule, not its bbox: a long diagonal road seg
+   // bbox covers ~10x its real cells and used to land on the big list.
+   // Any point within hw of the segment is within hw+step/2 of a
+   // sample, so sample discs of that radius cover the footprint.
+   const len=Math.sqrt(s.len2),step=SURF_CELL/2,rad=s.hw+step/2;
+   const seen=new Set<number>();
+   const n=Math.max(1,Math.ceil(len/step));
+   for(let j=0;j<=n;j++){const t=j/n,px=s.x+s.dx*t,pz=s.z+s.dz*t;
+    const cx0=Math.floor((px-rad)/SURF_CELL),cx1=Math.floor((px+rad)/SURF_CELL);
+    const cz0=Math.floor((pz-rad)/SURF_CELL),cz1=Math.floor((pz+rad)/SURF_CELL);
+    for(let cx=cx0;cx<=cx1;cx++)for(let cz=cz0;cz<=cz1;cz++){
+     const k=(cx<<16)^(cz&0xffff);if(seen.has(k))continue;seen.add(k);put(s,cx,cz);}}
+   continue;}
+  let x0:number,z0:number,x1:number,z1:number;
+  if(s.kind==='rect'&&s.ry){const c=Math.abs(s.cosRy!),sn=Math.abs(s.sinRy!);
+   const ex=s.hw*c+s.hd*sn,ez=s.hw*sn+s.hd*c;
+   x0=s.x-ex;x1=s.x+ex;z0=s.z-ez;z1=s.z+ez;}
+  else{x0=s.x-s.hw;x1=s.x+s.hw;z0=s.z-s.hd;z1=s.z+s.hd;} // disc/dome/arch/axis rect
+  const cx0=Math.floor(x0/SURF_CELL),cx1=Math.floor(x1/SURF_CELL);
+  const cz0=Math.floor(z0/SURF_CELL),cz1=Math.floor(z1/SURF_CELL);
+  if((cx1-cx0+1)*(cz1-cz0+1)>96){surfBig.push(s);surfBigBox.push(x0,z0,x1,z1);continue;}
+  for(let cx=cx0;cx<=cx1;cx++)for(let cz=cz0;cz<=cz1;cz++)put(s,cx,cz);}
+ surfIndexed=activeSurfaces.length;}
+function surfaceTopAt(s:Surface,x:number,z:number,groundY:number):number|null{
  if(s.kind==='disc'||s.kind==='dome'){
-  const d=Math.hypot(x-s.x,z-s.z);if(d>s.hw)return null;
-  return s.kind==='disc'?(s.off?groundHeight(x,z)+s.off:s.top):groundHeight(x,z)+(s.top-groundHeight(s.x,s.z))*(1-(d/s.hw)**2);}
+  const dx=x-s.x,dz=z-s.z,d2=dx*dx+dz*dz;
+  if(d2>s.hw*s.hw)return null;
+  return s.kind==='disc'?(s.off?groundY+s.off:s.top)
+   :groundY+(s.top-groundHeight(s.x,s.z))*(1-d2/(s.hw*s.hw));}
  if(s.kind==='seg'){
-  const dx=s.x2-s.x,dz=s.z2-s.z,len2=dx*dx+dz*dz;
+  const dx=s.dx??(s.x2-s.x),dz=s.dz??(s.z2-s.z),len2=s.len2??(dx*dx+dz*dz);
   const t=len2?Math.max(0,Math.min(1,((x-s.x)*dx+(z-s.z)*dz)/len2)):0;
-  if(Math.hypot(x-(s.x+dx*t),z-(s.z+dz*t))>s.hw)return null;
-  return groundHeight(x,z)+s.off;}
+  const ex=x-(s.x+dx*t),ez=z-(s.z+dz*t);
+  if(ex*ex+ez*ez>s.hw*s.hw)return null;
+  return groundY+s.off;}
  if(s.kind==='arch'){ // axis-aligned arched deck: x2=z start, z2=span
   if(Math.abs(x-s.x)>s.hw||Math.abs(z-s.z)>s.hd)return null;
   return s.top+s.amp*Math.sin(Math.PI*Math.max(0,Math.min(1,(z-s.x2)/s.z2)));}
  // rect, optionally rotated by ry around the centre
  let lx=x-s.x,lz=z-s.z;
- if(s.ry){const c=Math.cos(s.ry),sn=Math.sin(s.ry);const rx=lx*c-lz*sn;lz=lx*sn+lz*c;lx=rx;}
+ if(s.ry){const c=s.cosRy??Math.cos(s.ry),sn=s.sinRy??Math.sin(s.ry);
+  const rx=lx*c-lz*sn;lz=lx*sn+lz*c;lx=rx;}
  if(Math.abs(lx)>s.hw||Math.abs(lz)>s.hd)return null;
- return s.off?groundHeight(x,z)+s.off:s.top;}
+ return s.off?groundY+s.off:s.top;}
 export function surfaceHeight(x:number,z:number,refY?:number,stepUp=MAX_STEP_UP,vehicle=false){
- let best=groundHeight(x,z);
- for(const s of activeSurfaces){
+ if(surfList!==activeSurfaces||surfIndexed!==activeSurfaces.length)indexSurfaces();
+ const groundY=groundHeight(x,z);let best=groundY;
+ const cell=surfGrid.get((Math.floor(x/SURF_CELL)<<16)^(Math.floor(z/SURF_CELL)&0xffff));
+ if(cell)for(const s of cell){
   if(vehicle&&!s.vehicle)continue;
-  // cheap bbox reject before the exact shape test
-  const reach=Math.max(s.hw,s.hd)+Math.hypot(s.x2-s.x,s.z2-s.z);
-  if(Math.abs(x-s.x)>reach||Math.abs(z-s.z)>reach)continue;
-  const h=surfaceTopAt(s,x,z);if(h===null||h<=best)continue;
+  const h=surfaceTopAt(s,x,z,groundY);if(h===null||h<=best)continue;
+  if(refY!==undefined&&h>refY+stepUp)continue;
+  best=h;}
+ for(let i=0;i<surfBig.length;i++){const s=surfBig[i];
+  if(vehicle&&!s.vehicle)continue;
+  const b=i*4;
+  if(x<surfBigBox[b]||x>surfBigBox[b+2]||z<surfBigBox[b+1]||z>surfBigBox[b+3])continue;
+  const h=surfaceTopAt(s,x,z,groundY);if(h===null||h<=best)continue;
   if(refY!==undefined&&h>refY+stepUp)continue;
   best=h;}
  return best;}
@@ -138,9 +208,36 @@ export const GROUND_TILE:Record<string,number>={road:5.6,pavement:3.2,grass:3.1,
 // linear data. Texture objects load async into already-built materials, so
 // the city builds instantly and surfaces sharpen as files arrive.
 const cc0Cache=new Map<string,THREE.Texture>();
+/** Neutral stand-in colour when a CC0 file fails to load: an incomplete
+ *  WebGL texture samples BLACK, so one 404/offline texture used to turn
+ *  whole ground/building surfaces black for the session. Normal maps get
+ *  the flat-normal colour; roughness/diffuse a mid grey the material tint
+ *  can still shade. */
+export function cc0FallbackColor(file:string):string{
+ return file.includes('_normal')?'#8080ff':'#8a8a8a';}
 export function cc0Texture(file:string,srgb=false,rx=1,ry=1){
  const k=file+'|'+rx+'|'+ry;let t=cc0Cache.get(k);
- if(!t){t=typeof document==='undefined'?new THREE.Texture():new THREE.TextureLoader().load(assetUrl(`${(import.meta as {env?:{BASE_URL?:string}}).env?.BASE_URL ?? '/'}assets/city/${file}`));
+ if(!t){
+  if(typeof document==='undefined'){t=new THREE.Texture();}
+  else{
+   const url=assetUrl(`${(import.meta as {env?:{BASE_URL?:string}}).env?.BASE_URL ?? '/'}assets/city/${file}`);
+   let retried=false;
+   const load=()=>new THREE.TextureLoader().load(url,
+    loaded=>{if(t!==loaded){t!.image=loaded.image;t!.needsUpdate=true;}},
+    undefined,
+    ()=>{
+     // One delayed retry (transient 5xx / network blip during boot);
+     // then paint the neutral fallback into THIS texture so materials
+     // already built stop sampling black, and evict the cache entry so
+     // the next chunk/material build retries the real file.
+     if(!retried){retried=true;setTimeout(load,3000);return;}
+     const cv=document.createElement('canvas');cv.width=cv.height=2;
+     const c=cv.getContext('2d');if(c){c.fillStyle=cc0FallbackColor(file);c.fillRect(0,0,2,2);}
+     t!.image=cv;t!.needsUpdate=true;
+     if(cc0Cache.get(k)===t)cc0Cache.delete(k);
+    });
+   t=load();
+  }
   t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rx,ry);t.anisotropy=4;
   if(srgb)t.colorSpace=THREE.SRGBColorSpace;cc0Cache.set(k,t);}
  return t;}
@@ -654,7 +751,7 @@ type Bucket={geos:THREE.BufferGeometry[];xs:number[];zs:number[];mat:THREE.Mater
 // 3 prop (benches/planters/cafe clutter: culled past ~54m at medium and
 // never shadow-casting; contact shadows ground them).
 type LodEntry={mesh:THREE.Mesh;x0:number;z0:number;x1:number;z1:number;tier:number;cast:boolean;
- idx?:THREE.BufferAttribute[];lod:number};
+ idx?:THREE.BufferAttribute[];lod:number;tri:number;uploaded?:boolean;hyst?:number};
 const ENC_TABLE=new Uint8Array(1025);
 for(let i=0;i<=1024;i++)ENC_TABLE[i]=Math.round(255*Math.pow(i/1024,1/2.2));
 // Vertex colours are stored as sRGB-encoded uint8 (perceptually uniform steps;
@@ -1201,6 +1298,16 @@ export class CityBuilder {
    const h=y-groundHeight(x,z); // paint/mat/floor slab: feet belong on its top
    if(w>=.5&&d>=.5&&h>=.035&&h<=1.3)this.surfRect('slab',x,z,w/2,d/2,y,false,ry);}
  private contactMat:THREE.Material|null=null; private poolMatCache:THREE.Material|null=null;
+ private lampGlowApplied=-1;
+ /** Street-lamp light pools follow time/weather (r12): full-strength
+  *  additive pools at noon read as orange stains; at night/storm they
+  *  carry the street. One shared material, so this is a single write. */
+ setLampGlow(f:number){
+  const v=Math.min(1,Math.max(0,f));
+  if(Math.abs(v-this.lampGlowApplied)<.02)return;
+  this.lampGlowApplied=v;
+  if(this.poolMatCache)(this.poolMatCache as THREE.MeshBasicMaterial).opacity=v;
+ }
  // Baked soft contact shadow: grounds props/trees when potato shadows are 512px mush.
  contact(x:number,z:number,r:number,elong=1,ry=0,yOff=.058,absY?:number){
    if(!this.contactMat){const cv=document.createElement('canvas');cv.width=cv.height=128;
@@ -1391,7 +1498,12 @@ export class CityBuilder {
    g.setIndex(new THREE.BufferAttribute(idx,1));
    this.pushGeo(g,this.leafMat(),x,z,false);}
  // Pine: tapered trunk, drooping branch tiers of needle clumps — never a smooth cone.
- pine(x:number,z:number,scale=1,baseY?:number){const gy=baseY??groundHeight(x,z),lean=(this.rnd()-.5)*.22;
+ pine(x:number,z:number,scale=1,baseY?:number){
+   for(let guard=0;guard<4;guard++){ // same sign-sightline guard as tree(): pass pines ate the tunnel sign
+     const hit=this.signSpots.find(sp=>Math.abs(x-sp.x)<sp.w/2+3.4&&Math.abs(z-sp.z)<7);
+     if(!hit)break;
+     x=hit.x+(x>=hit.x?1:-1)*(hit.w/2+5.0);} // +5.0: canopy reach ~4.8m still ate the TTTM sign end at +4.4
+   const gy=baseY??groundHeight(x,z),lean=(this.rnd()-.5)*.22;
    const dirA=this.rnd()*Math.PI*2,bx=Math.cos(dirA),bz=Math.sin(dirA);
    const topX=x+bx*lean*2.6*scale,topZ=z+bz*lean*2.6*scale;
    this.taperedTube([[x,gy-.25*scale,z],[x+bx*lean*.7*scale,gy+2.6*scale,z+bz*lean*.7*scale],
@@ -1500,6 +1612,15 @@ export class CityBuilder {
    this.addGeo(a.g,a.mat,x+nx*.055,y,z+nz*.055,0,ry,0,w,h,1,false);
    const b=this.signGeo(text,bg,w,h);
    this.addGeo(b.g,b.mat,x-nx*.055,y,z-nz*.055,0,ry+Math.PI,0,w,h,1,false);}
+ // Thin pole (power/traffic) placement: shift along x until clear of every
+ // registered sign face, same sightline rule lamp() uses. Old-town power
+ // poles stood dead-centre in shop signs ('QUÁN ỐC ĐÊM' read through a pole).
+ clearSignX(x:number,z:number,pad=1.6){
+   for(let guard=0;guard<4;guard++){
+     const hit=this.signSpots.find(sp=>Math.abs(x-sp.x)<sp.w/2+pad&&Math.abs(z-sp.z)<7);
+     if(!hit)break;
+     x=hit.x+(x>=hit.x?1:-1)*(hit.w/2+pad);}
+   return x;}
  private facadeTexs:THREE.Texture[]=[]; private facadeNormalTexs:THREE.Texture[]=[];
  private facadeMat(style:number,x:number,z:number){
    // Vietnamese street palette: mint, ochre, terracotta, cream, dusty blue,
@@ -1585,6 +1706,11 @@ export class CityBuilder {
      for(let row=0;;row++){const wy=yStart+row*rowStep;if(wy>h-1.15)break;
        for(let col=0;col<cols;col++){
          const u=-f.len/2+spacing*(col+.5);
+        // Corner bay tower (building()) protrudes .42m over this face:
+        // front windows behind it were built hidden, only frame slivers
+        // peeked past the bay cheeks. Skip them (tri saving, no visual loss;
+        // the bay carries its own window column).
+        if(front&&!simple&&h>12&&hash>.22&&Math.abs(u-(hash>.65?1:-1)*w*.31)<w*.16+.35)continue;
          const wh2=Math.abs(Math.sin(hash*91.7+row*17.3+col*29.1+(f.axis==='x'?7.7:0)+f.side*3.3)*43758.5)%1;
          if(wh2>.965)continue; // the odd blank bay / bricked-up window
          const rhythm=.86+((hash*13.7)%1)*.34; // per-building window proportion: one grid size citywide read as stamped toy blocks
@@ -1734,12 +1860,12 @@ export class CityBuilder {
    {const bStep=simple?3.6:h>34?3.32:3.22,bBase=(sign||enterable)?5.95:2.75;
     for(let f=2;f<Math.floor(h/bStep);f+=2) // centred between window rows, never across glass
       this.box(x,gy+bBase+f*bStep-bStep/2,z,w+.22,.17,d+.22,this.mat('#7a6f5e',.86),ry,false);}
-   if(h>=20&&!simple){const bays=Math.max(3,Math.round(w/3.15)); // vertical fins: tall slabs stop being flat
+   if(h>=20&&!simple){const bays=Math.max(3,Math.round(w/(h>26?3.2:3.55))); // vertical fins on window-grid boundaries (w/3.15 cut through glass)
      for(let bi=0;bi<=bays;bi++){const fx=x-w/2+bi*w/bays;
        this.box(fx,gy+h/2+1.4,z+d/2+.1,.13,h-5.6,.2,this.mat(trimSoft,.82),ry,false);}
      for(let bi=1;bi<Math.max(2,Math.round(d/3.9));bi++)
        this.box(x+w/2+.1,gy+h/2+1.4,z-d/2+bi*d/Math.max(2,Math.round(d/3.9)),.2,h-5.6,.13,this.mat(trimSoft,.82),ry,false);}
-   if(!simple&&h>8){const bays=Math.max(2,Math.round(w/3.15)); // recessed bay strips break the slab
+   if(!simple&&h>8){const bays=Math.max(2,Math.round(w/(h>26?3.2:3.55))); // recessed bay strips on window-grid boundaries, never across glass
      for(let bi=1;bi<bays;bi++)this.addGeo(this.unitPlane.clone(),this.mat('#6a5d4e',.9),
        x-w/2+bi*w/bays,gy+h/2+1.2,z+d/2+.045,0,ry,0,.18,h-4.4,1,false);
      this.addGeo(this.unitPlane.clone(),this.mat('#3a362e',.95),x,gy+h-.62,z+d/2+.05,0,ry,0,w,.34,1,false);} // cornice shadow
@@ -1815,13 +1941,14 @@ export class CityBuilder {
        this.box(x,gy+.18,fz+.52,w*.86,.36,.4,this.mat(trim,.88),0,false); // stallriser / plinth under glass
        this.surfRect('shop-stallriser',x,fz+.52,w*.43,.2,gy+.36);
        for(const sd of[-1,1]){const hp=L2(x+sd*w*.44,fz+.66);this.cyl(hp[0],gy+2.42,hp[1],.17,.13,.26,this.mat('#7a5a44',.9),7);
-         this.leafCluster(hp[0],gy+2.62,hp[1],.22,undefined,1.05,.72,.95);} // pier-edge planters, clear of sign + glass
+         this.tube(x+sd*w*.4,gy+3.05,fz+.5,hp[0],gy+2.58,hp[1],.022,this.mat('#3e4548',.5,.55),4); // hanger: pot floated off the pier
+         this.leafCluster(hp[0],gy+2.62,hp[1]+.14,.19,undefined,1.05,.72,.95);} // pier-edge planters proud of the pier face: cards poked through shop glass
        this.box(x,gy+2.78,fz+.16,w*.7,.12,.06,this.mat('#ffd9a0',.35,0,.65),0,false); // warm interior light strip
        for(let li=0;li<3;li++){this.cyl(x-w*.24+li*w*.24,gy+2.62,fz+.3,.02,.02,.3,this.mat('#2d3438',.6),4,0,0,false);
          this.sphere(x-w*.24+li*w*.24,gy+2.42,fz+.3,.11,this.mat('#ffd9a0',.3,0,.7),1,.8,1,0);}
-       for(const sd of[-1,1]){this.box(x+sd*w*.435,gy+1.7,fz+.74,.66,.96,.03,this.mat('#d8d2c0',.9),0,false);
+       for(const sd of[-1,1]){this.box(x+sd*w*.4,gy+1.7,fz+.74,.48,.96,.03,this.mat('#d8d2c0',.9),0,false);
          this.signPlane(sd<0?'KHUYẾN\nMÃI':'MỞ\nCỬA',sd<0?'#7a4a3a':'#33584a',
-           x+sd*w*.435,gy+1.95,fz+.77,.64,.24,0,ry);}} // printed posters on piers
+           x+sd*w*.4,gy+1.92,fz+.77,.46,.3,0,ry);}} // poster board .48 wide taped over the .36 pier: .36 squeezed text unreadable
      this.box(x,gy+.68,fz+.28,w*.62,.92,.34,this.mat('#362a20',.9),0,false);    // counter silhouette
      this.addGeo(this.unitBox.clone(),this.mat('#1c2228',.4,.6),x+w*.3,gy+1.42,fz+.34,0,0,0,w*.19,2.85,.16,false,0); // door frame reveal
      this.addGeo(this.unitBox.clone(),this.glassMat(2),x+w*.3,gy+1.42,fz+.44,0,0,0,w*.16,2.7,.08,false,0); // door leaf, core tier, proud of piers
@@ -1860,8 +1987,11 @@ export class CityBuilder {
        for(let by=3.4;by<h-1;by+=6.1)this.box(px3,gy+by,z+d/2+.1,.2,.09,.2,this.mat('#4c5254',.55,.5),ry,false);
        this.box(x,gy+h-.62,z+d/2+.3,w,.14,.3,this.mat('#6b6f72',.5,.55),ry,false);}}
    if(sign&&h<34&&!simple){
-     const bx=x-w/2-.25; // hanging blade sign on a bracket, outside the awning footprint
-     this.tube(bx,gy+4.95,z+d/2,bx,gy+4.95,z+d/2+1.7,.04,this.mat('#3e4548',.45,.6),6);
+     // Blade clear of the main sign's first letter: on narrow lots
+     // (w9.5, sign w*.8) x-w/2+.55 sat only .4m left of the board and
+     // ate its first letter from every street angle ('TIỆM' -> 'IỆM').
+     const bx=Math.min(x-w/2+.55,x-Math.min(8.4,w*.8)/2-.85);
+     this.tube(Math.max(bx,x-w/2+.2),gy+4.95,z+d/2,bx,gy+4.95,z+d/2+1.7,.04,this.mat('#3e4548',.45,.6),6); // diagonal bracket if blade hangs past the corner
      this.tube(bx,gy+5.8,z+d/2,bx,gy+4.98,z+d/2+1.62,.025,this.mat('#3e4548',.45,.6),5);
      this.sign(sign,bx,gy+4.3,z+d/2+1.15,2.3,Math.PI/2,['#1d3f4a','#6e3a2e','#274d3a','#40364e'][((style%4)+4)%4]);
      for(const sd of[-1,1]){this.box(x+sd*w*.42,gy+3.62,z+d/2+.18,.16,.3,.16,this.mat('#2d3438',.5,.55),ry);
@@ -1895,7 +2025,7 @@ export class CityBuilder {
    for(let guard=0;guard<4;guard++){
      const hit=this.signSpots.find(sp=>Math.abs(x-sp.x)<sp.w/2+3.4&&Math.abs(z-sp.z)<7);
      if(!hit)break;
-     x=hit.x+(x>=hit.x?1:-1)*(hit.w/2+4.4);}
+     x=hit.x+(x>=hit.x?1:-1)*(hit.w/2+5.0);} // +5.0: canopy reach ~4.8m still ate the TTTM sign end at +4.4
    const gy=groundHeight(x,z);const lean=(this.rnd()-.5)*.34;
    let dMin=1e9;for(const dd of DISTRICTS)dMin=Math.min(dMin,Math.hypot(x-dd.x,z-dd.z));
    const far=dMin>240; // silhouette tree: no roots/twigs/pit, fewer fronds/clumps
@@ -1946,9 +2076,9 @@ export class CityBuilder {
          (.94+this.rnd()*.3)*scale,undefined,1.36,.84,1.16);
        if(!far)this.leafCluster(mx+Math.cos(a)*.42*scale,my+.72*scale,mz+Math.sin(a)*.42*scale,
          (.92+this.rnd()*.26)*scale,undefined,1.36,.84,1.14);} // mid-branch mass: bare spokes were the sparse read
-     if(!far)for(let i=0;i<4;i++){const a=i/4*6.28+this.rnd()*.9,rr=(1.3+this.rnd()*.95)*scale;
-       this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.08+this.rnd()*.72)*scale,forkZ+Math.sin(a)*rr,
-         (.8+this.rnd()*.26)*scale,undefined,1.38,.88,1.18);} // low skirt ring, varied heights: no flat canopy plate
+     if(!far)for(let i=0;i<4;i++){const a=i/4*6.28+this.rnd()*.9,rr=(1.05+this.rnd()*.7)*scale;
+       this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.25+this.rnd()*.65)*scale,forkZ+Math.sin(a)*rr,
+         (.72+this.rnd()*.22)*scale,undefined,1.38,.88,1.18);} // low skirt ring tucked to the fork: wide/low read as detached leaves floating by the trunk
      if(!far)this.leafCluster(forkX,forkY+.8*scale,forkZ,1.22*scale,undefined,1.32,.9,1.16); // shaded heart under the fork
      this.leafCluster(forkX,forkY+2.18*scale,forkZ,1.72*scale,undefined,1.48,.94,1.34);
      if(!far)this.leafCluster(forkX+bx*.72*scale,forkY+2.68*scale,forkZ+bz*.72*scale,.78*scale,undefined,1.14,.72,.98);
@@ -1977,7 +2107,8 @@ export class CityBuilder {
      g.addColorStop(0,'rgba(255,196,128,.34)');g.addColorStop(.55,'rgba(255,186,116,.15)');
      g.addColorStop(1,'rgba(255,180,110,0)');c.fillStyle=g;c.fillRect(0,0,128,128);
      this.poolMatCache=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(cv),
-       transparent:true,depthWrite:false,blending:THREE.AdditiveBlending});}}
+       transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
+       opacity:this.lampGlowApplied>=0?this.lampGlowApplied:1});}}
    const pool=this.unitPlane.clone();pool.scale(7.2,7.2,1);pool.rotateX(-Math.PI/2);
    this.addGeo(pool,this.poolMatCache,x+1.05,gy+.075,z,0,0,0,1,1,1,false); // warm pool under head, night read
    this.colliderCircle(x,z,.34,gy+5.6);}
@@ -2032,6 +2163,7 @@ export class CityBuilder {
  barrel(x:number,z:number,color='#4a6274'){const gy=propBaseY(x,z);
    this.cyl(x,gy+.46,z,.33,.33,.92,this.mat(color,.55,.35),10);
    this.cyl(x,gy+.72,z,.345,.345,.07,this.mat('#2d3438',.5,.5),10);this.cyl(x,gy+.22,z,.345,.345,.07,this.mat('#2d3438',.5,.5),10);
+   this.contact(x,z,.55,1,0,.058,gy); // prop tier never casts: without contact it read as floating
    this.colliderCircle(x,z,.37,gy+.95);}
  trafficCone(x:number,z:number){const gy=groundHeight(x,z);
    this.box(x,gy+.035,z,.5,.07,.5,this.mat('#3a3733',.9));this.cone(x,gy+.4,z,.25,.74,this.mat('#9a5a3c',.84));
@@ -2366,6 +2498,10 @@ export class CityBuilder {
    return out;}
  private lodMeshes:LodEntry[]=[];
  private streamCache={x:1e9,z:1e9,viewDist:-1,visible:0};
+ /** Meshes eligible to show but deferred by the per-frame upload budget
+  *  (r10). Game sweeps every frame while >0 so the queue drains even
+  *  when the player stands still after a teleport. */
+ streamPending=0;
  private chunkList:{g:THREE.Group,cx:number,cz:number}[]|null=null;
  /** Generate every lazily-created canvas texture in its own boot slice.
   *  First-use generation inside a district (1024px pavement/facade +
@@ -2388,18 +2524,20 @@ export class CityBuilder {
    // be tens of ms, and finish() as a whole was a 0.8-1.5s menu freeze.
    let sliceT=performance.now();
    const fck=function*(){if(performance.now()-sliceT>6){yield 'finish';sliceT=performance.now();}};
-   const emit=function*(self:CityBuilder,geos:THREE.BufferGeometry[],b:Bucket,cell:number,ckx:number,ckz:number):Generator<string,void,void>{
+   const emit=function*(self:CityBuilder,geos:THREE.BufferGeometry[],b:Bucket,x0:number,z0:number,cell:number):Generator<string,void,void>{
      const merged=self.mergeBucket(geos);
      if(!merged){dropped++;return;}
      yield* fck();
      merged.computeBoundingSphere();
      const mesh=new THREE.Mesh(merged,b.mat);mesh.castShadow=b.cast;mesh.receiveShadow=true;
      mesh.matrixAutoUpdate=false;
+     mesh.visible=false; // r10: streaming owns visibility; default-true let the first sweep skip the upload queue entirely
      const dm=self.depthMats.get(b.mat);if(dm&&b.cast)mesh.customDepthMaterial=dm as THREE.MeshDepthMaterial;
      self.group.add(mesh);
-     self.chunk(ckx*cell+cell/2,ckz*cell+cell/2); // keep the 120m chunk census for HUD/compat
-     const entry:LodEntry={mesh,x0:ckx*cell,z0:ckz*cell,x1:ckx*cell+cell,z1:ckz*cell+cell,
-       tier:b.tier,cast:b.cast,lod:0};
+     self.chunk(x0+cell/2,z0+cell/2); // keep the 120m chunk census for HUD/compat
+     const entry:LodEntry={mesh,x0,z0,x1:x0+cell,z1:z0+cell,
+       tier:b.tier,cast:b.cast,lod:0,
+       tri:(merged.index?merged.index.count:merged.attributes.position.count)/3};
      if(b.tier===2&&merged.index&&merged.index.count>=24){
        // Sparse-index leaf LOD: keep every 2nd / 4th quad (6 indices each).
        // Vertex data is shared, only the index buffer swaps — no extra draw,
@@ -2430,15 +2568,55 @@ export class CityBuilder {
      // bounding sphere touches the shadow frustum draws ALL its triangles
      // into the shadow map (the periodic shadow-frame spike). Smaller
      // caster cells let frustum culling reject most of that work.
-     const maxCell=b.cast?120:b.tier===2?120:b.tier===1||b.tier===3?180:240;
+     // Detail/leaf/prop tiers cap at 60/60/90m: streaming distance is the
+     // distance to the cell RECTANGLE, so a 120-180m cell containing the
+     // player read as distance 0 and kept its whole cell at full leaf
+     // density / detail visibility (bench r4 centre Low: tier1 87k tri +
+     // tier2 79k tri visible-flag, leaf LOD never reached half). Smaller
+     // cells let the existing thresholds bite; the cell the player stands
+     // in stays full-density, so foreground sharpness is unchanged.
+     const maxCell=b.tier===2?60:b.tier===1?60:b.tier===3?90:b.cast?120:240;
      let cell=maxCell;
      for(const c of[40,60,90,120,180,240])if(c>=raw){cell=Math.min(c,maxCell);break;}
-     const cells=new Map<string,{geos:THREE.BufferGeometry[];kx:number;kz:number}>();
+     const cells=new Map<string,{idx:number[];kx:number;kz:number}>();
      for(let i=0;i<b.geos.length;i++){
        const kx=Math.floor(b.xs[i]/cell),kz=Math.floor(b.zs[i]/cell),ck=kx+','+kz;
-       let arr=cells.get(ck);if(!arr){arr={geos:[],kx,kz};cells.set(ck,arr);}
-       arr.geos.push(b.geos[i]);}
-     for(const arr of cells.values()){yield* emit(this,arr.geos,b,cell,arr.kx,arr.kz);yield* fck();}
+       let arr=cells.get(ck);if(!arr){arr={idx:[],kx,kz};cells.set(ck,arr);}
+       arr.idx.push(i);}
+     // Tier-0 core subdivision (r5): the density-adaptive cell above uses
+     // the bucket's GLOBAL average density, so clustered core buckets
+     // (facade window planes, trim) landed in 240m cells holding 16k tri
+     // whose rect read as 46m from the centre player — geometry 150m+
+     // away, past the Low LOD, drawn every frame because neither
+     // streaming (rect distance) nor frustum culling (240m bounding
+     // sphere) could reject it. Dense tier-0 cells now split recursively
+     // to 60m / ~8k tri so both culls bite; sparse cells keep their big
+     // merge (draw calls unchanged there). Oversized geos (ground discs,
+     // road ribbons, ridges: bounding radius >34m) stay in the original
+     // cell rect — subdividing them by representative point would stream
+     // out geometry the player is standing on.
+     const triOf=(g:THREE.BufferGeometry)=>(g.index?g.index.count:g.attributes.position.count)/3;
+     const emitTier0=function*(self:CityBuilder,idx:number[],x0:number,z0:number,size:number):Generator<string,void,void>{
+       let tri=0;for(const i of idx)tri+=triOf(b.geos[i]);
+       if(size<=60||tri<=8000){yield* emit(self,idx.map(i=>b.geos[i]),b,x0,z0,size);return;}
+       const big:number[]=[],small:number[]=[];
+       for(const i of idx){const g=b.geos[i];
+         if(!g.boundingSphere)g.computeBoundingSphere();
+         const bs=g.boundingSphere!;
+         (bs.radius>34||Math.hypot(bs.center.x-b.xs[i],bs.center.z-b.zs[i])>34?big:small).push(i);}
+       if(big.length)yield* emit(self,big.map(i=>b.geos[i]),b,x0,z0,size);
+       if(!small.length)return;
+       let smallTri=0;for(const i of small)smallTri+=triOf(b.geos[i]);
+       if(smallTri<=8000){yield* emit(self,small.map(i=>b.geos[i]),b,x0,z0,size);return;}
+       const half=size/2,mx=x0+half,mz=z0+half;
+       const quads:number[][]=[[],[],[],[]];
+       for(const i of small)quads[(b.xs[i]>=mx?1:0)+(b.zs[i]>=mz?2:0)].push(i);
+       for(let q=0;q<4;q++)if(quads[q].length)
+         yield* emitTier0(self,quads[q],x0+(q&1)*half,z0+(q>>1)*half,half);};
+     for(const arr of cells.values()){
+       if(b.tier===0)yield* emitTier0(this,arr.idx,arr.kx*cell,arr.kz*cell,cell);
+       else yield* emit(this,arr.idx.map(i=>b.geos[i]),b,arr.kx*cell,arr.kz*cell,cell);
+       yield* fck();}
      b.geos.forEach(g2=>g2.dispose()); }
    this.buckets.clear();
    let tris=0,meshes=0,casters=0;
@@ -2467,11 +2645,32 @@ export class CityBuilder {
    this.updateStreaming(0,40,118);
    return this.group; }
  finish(){const it=this.finishSteps();let r=it.next();while(!r.done)r=it.next();return r.value;}
- updateStreaming(x:number,z:number,viewDist:number){
-   // Called every frame; only re-evaluate when the player actually moved.
+ updateStreaming(x:number,z:number,viewDist:number,vx=0,vz=0,instant=false){
+   // r10 hitch control. A first visit / teleport used to flip 150-260
+   // meshes (65-238k tri, 3-17MB of buffers) visible in ONE frame, so
+   // the render that followed paid every geometry upload + the shadow
+   // pass at once — the district-transition freeze. Now flip-ON of a
+   // never-rendered mesh is budgeted per call (Game calls per frame
+   // while streamPending>0 or driving fast), nearest/deepest-inside
+   // first so the foreground is sharp immediately and only far cells
+   // fade in over ~3-6 frames. Already-uploaded meshes flip instantly
+   // (revisits/teleports back have no pop-in delay), flip-OFF is free
+   // and immediate. Velocity adds a predicted point ~0.85s ahead
+   // (cap 48m): cells enter the queue before they are needed at speed
+   // (detail tier is only 11m at Low — 0.15s at supercar pace) and
+   // spare budget prefetches their uploads while they are still far.
+   // Nothing is culled sooner than before: eligibility is the union
+   // of the player circle and the predicted circle, and a prefetched
+   // cell keeps a sticky hysteresis so slowing down never pops it out.
+   const speed=Math.hypot(vx,vz);
    const sc=this.streamCache;
-   if(sc.viewDist===viewDist&&Math.abs(x-sc.x)<2&&Math.abs(z-sc.z)<2)return sc.visible;
+   if(!instant&&this.streamPending===0&&speed<14&&sc.viewDist===viewDist
+     &&Math.abs(x-sc.x)<2&&Math.abs(z-sc.z)<2)return sc.visible;
    sc.x=x;sc.z=z;sc.viewDist=viewDist;
+   const lead=speed>9?Math.min(48,speed*.85):0;
+   const px=lead?x+vx/speed*lead:x,pz=lead?z+vz/speed*lead:z;
+   let budget=instant?Infinity:viewDist<140?42000:viewDist<220?85000:150000;
+   const queue:{e:LodEntry;d:number;lim:number;r:number}[]=[];let queueTri=0;
    const scale=Math.min(2.1,Math.max(.45,viewDist/220)); // medium = 1
    // Detail props (mullions, rails, small clutter) are unreadable past ~54m
    // at medium; leaf canopy thins earlier too — both were pure draw/tri cost.
@@ -2483,13 +2682,27 @@ export class CityBuilder {
    // Casters only inside the shadow frustum (half-span ~30m Low / 40m Medium
    // / 80m High after setShadow): cells beyond it paid shadow draws for
    // shadows that could never land in the map. Contact shadows carry far.
-   const castDist=viewDist<140?13:viewDist<220?22:48; // shadow half-span is ~30m Low/40m Medium: casters beyond ~half of it rarely land a visible shadow
+   const castDist=viewDist<140?20:viewDist<220?30:56; // r5: tier-0 caster cells subdivided to 60m, so cast range can cover most of the shadow half-span (30m Low/40m Medium) without dragging a 120m cell's triangles in; the old 13m rect gate dropped building shadows across cell borders
    const leafMin=0;
    for(const e of this.lodMeshes){
+     const lim=e.tier===1?detailDist:e.tier===3?propDist:coreDist;
      const dx=Math.max(e.x0-x,0,x-e.x1),dz=Math.max(e.z0-z,0,z-e.z1);
-     const d=Math.hypot(dx,dz);
-     const lim=(e.tier===1?detailDist:e.tier===3?propDist:coreDist)+(e.mesh.visible?7:0); // hysteresis: no pop flicker at boundary
-     e.mesh.visible=d<lim;
+     // Cheap reject: rect distance >= each axis gap, predicted point is
+     // at most 48m closer, hysteresis at most ~55m — most of the 2.6k
+     // entries skip the hypot/sqrt entirely on a per-frame sweep.
+     if(!e.mesh.visible&&(dx>lim+55||dz>lim+55))continue;
+     const d=Math.sqrt(dx*dx+dz*dz);
+     let dPred=d;
+     if(lead){const qx=Math.max(e.x0-px,0,px-e.x1),qz=Math.max(e.z0-pz,0,pz-e.z1);
+       dPred=Math.sqrt(qx*qx+qz*qz);}
+     const want=d<lim||dPred<lim||(e.mesh.visible&&d<lim+(e.hyst??7));
+     if(want&&!e.mesh.visible){
+       if(e.uploaded||instant){e.mesh.visible=true;e.uploaded=true;
+         e.hyst=Math.max(7,d-lim+7);}
+       else{queue.push({e,d,lim,r:Math.min(d,dPred)/lim});queueTri+=e.tri;}
+     }else if(!want&&e.mesh.visible){e.mesh.visible=false;e.hyst=7;}
+     else if(e.mesh.visible&&d<lim)e.hyst=7; // safely inside: relax sticky prefetch hysteresis
+     if(!e.mesh.visible)continue;
      // Leaf canopy casts only at High+: at Low/Medium the alpha-card
      // shadow pass cost more than the dapple it bought (trunk + contact
      // shadows still ground every tree).
@@ -2501,6 +2714,21 @@ export class CityBuilder {
        if(lod===1&&d>leafQuarter+7)lod=2;else if(lod===2&&d<leafQuarter-7)lod=1;
        lod=Math.max(lod,leafMin);
        if(lod!==e.lod){e.lod=lod;e.mesh.geometry.setIndex(e.idx[lod]);}}}
+   // Drain the flip-on queue within this frame's upload budget,
+   // deepest-inside-its-threshold first (foreground detail before far
+   // core). At least one mesh always flips so a single oversized cell
+   // can never stall the queue.
+   if(queueTri>budget)queue.sort((a,b)=>a.r-b.r); // fits whole: order is irrelevant
+   let flipped=0;
+   for(const q of queue){
+     if(flipped>0&&budget<=0)break;
+     budget-=q.e.tri;flipped++;
+     const e=q.e;e.mesh.visible=true;e.uploaded=true;
+     e.hyst=Math.max(7,q.d-q.lim+7);
+     e.mesh.castShadow=e.cast&&q.d<castDist&&!(viewDist<220&&e.tier===2);
+     if(e.idx){const lod=q.d>leafQuarter?2:q.d>leafHalf?1:0;
+       if(lod!==e.lod){e.lod=lod;e.mesh.geometry.setIndex(e.idx[lod]);}}}
+   this.streamPending=queue.length-flipped;
    let visible=0;
    if(!this.chunkList)this.chunkList=[...this.chunks].map(([k,g])=>{const [cx,cz]=k.split(',').map(Number);return{g,cx,cz};});
    for(const {g,cx,cz} of this.chunkList){
@@ -2707,14 +2935,13 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  for(let i=0;i<15;i++){yield*ck();const [x,y,z]=b.wirePoint(-28,6.1,16,28,6.1,16,1.3,(i+.5)/15);b.lantern(x,y-.42,z,['#a85a4c','#b98f56','#5d7d84'][i%3],.8);}
  // overhead wires, traffic lights and hanging shop signs for street density
  yield*ck();
- {const poleX=[-62,-38,18,42,66]; // north street edge; -38..18 span keeps the plaza sightline pole-free
+ {const poleX=[-62,-38,18,42,66].map(x=>b.clearSignX(x,15.8)); // north street edge; -38..18 span keeps the plaza sightline pole-free, poles clear shop signs
   for(let i=0;i<poleX.length;i++){yield*ck();const x=poleX[i];
    b.cyl(x,3.6,15.8,.07,.09,7.2,b.mat('#333a3f',.45,.6),7);
    b.box(x,6.95,15.8,1.7,.1,.1,b.mat('#333a3f',.45,.6));b.contact(x,15.8,.55);b.colliderCircle(x,15.8,.16,7.2);
    if(i<poleX.length-1){const nx=poleX[i+1],sag=(nx-x)*.045;
-     b.wire(x-.8,7.05,15.8,nx-.8,7.05,15.8,sag,.013);b.wire(x+.8,7.05,15.8,nx+.8,7.05,15.8,sag,.013);}}}
- yield*ck();
- for(const x of[-37.45,18.55]){yield*ck();b.box(x,5.7,15.8,.62,.95,.42,b.mat('#4a5157',.55,.5));} // transformers on poles
+     b.wire(x-.8,7.05,15.8,nx-.8,7.05,15.8,sag,.013);b.wire(x+.8,7.05,15.8,nx+.8,7.05,15.8,sag,.013);}}
+  for(const x of[poleX[1]+.55,poleX[2]+.55]){yield*ck();b.box(x,5.7,15.8,.62,.95,.42,b.mat('#4a5157',.55,.5));}} // transformers on poles (follow sign-clear shift)
  yield*ck();
  for(const [x,z] of [[-20,7],[20,7],[-20,53.5],[20,53.5]] as [number,number][]){yield*ck();b.colliderCircle(x,z,.17,5.2);b.cyl(x,2.6,z,.09,.11,5.2,b.mat('#2d3438',.45,.6),8);b.box(x,5.15,z,.42,1.05,.32,b.mat('#20262c',.6));
    b.sphere(x,5.48,z+.19,.11,b.mat('#ff3b30',.3,0,.7));b.sphere(x,5.15,z+.19,.11,b.mat('#c9a45e',.3,0,.35));b.sphere(x,4.82,z+.19,.11,b.mat('#35d07f',.3,0,.8));}
@@ -2769,12 +2996,17 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
       .13+((i*29)%10)*.012,b.mat('#cfdcd6',.5),1.7,.32,1,0);}
   for(let i=0;i<8;i++){yield*ck();if(i===5||i===6)continue;const a=i/8*Math.PI*2+Math.PI/8; // flower arcs between benches; north arcs omitted: they sealed a collider pocket at (4,10)
     for(let k=-1;k<=1;k++){yield*ck();const aa=a+k*.132;
-      b.planter(Math.cos(aa)*16.05,24+Math.sin(aa)*16.05,-aa-Math.PI/2,1.02);}
+      const px=Math.cos(aa)*16.05,pz=24+Math.sin(aa)*16.05;
+      if(pz>37&&Math.abs(Math.abs(px)-8)<2.3)continue; // south arc planters sat through the (±8,39) cafe table+chairs
+      b.planter(px,pz,-aa-Math.PI/2,1.02);}
     for(let k=0;k<9;k++){yield*ck();const aa=a+(k-4)*.055;
-      b.sphere(Math.cos(aa)*16.05,.98,24+Math.sin(aa)*16.05,.04,
+      const px=Math.cos(aa)*16.05,pz=24+Math.sin(aa)*16.05;
+      if(pz>37&&Math.abs(Math.abs(px)-8)<2.3)continue; // no floating flower heads over the cafe terrace gap
+      b.sphere(px,.98,pz,.04,
         b.mat(['#b98a92','#c9b18a','#a85a6a','#d8d2c0'][k%4],.8));}}
   for(let i=0;i<10;i++){yield*ck();const a=i/10*Math.PI*2+.31,x=Math.cos(a)*24.6,z=24+Math.sin(a)*24.6;
     if(z>42)continue; // keep cafe row clear
+    if(x>20&&z<20)continue; // NE topiary (23.4,16.3) sat inside the shopfront planter at (23.4,16.8)
     b.cyl(x,.34,z,.6,.7,.68,b.groundMat('stone'),11); // topiary pot
     b.cyl(x,.82,z,.06,.08,.5,b.barkMat(),6);
     b.leafCluster(x,1.66,z,.64,undefined,.95,1.05,.92);
@@ -2900,7 +3132,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // street density: planter rows, parked scooters/bikes, crates along both plaza streets
  yield*ck();
  for(let i=0;i<9;i++){yield*ck();const x=-40+i*10;
-   if(Math.abs(x)>7&&Math.abs(x)!==10)b.planter(x,19.5,0,.95); // x=+-10 intersected fountain planter ring
+   if(Math.abs(x)>7&&Math.abs(x)!==10&&Math.abs(x)!==20)b.planter(x,19.5,0,.95); // x=+-10 hit fountain ring; x=+-20 overlapped bench(+-19,20.5)+planter(+-20.6,18.6)
    if(i%2===0&&Math.abs(x)>12)b.scooter(x+3.4,16.8,.04,['#8a5a4e','#ddd6c6','#4a6274','#5d6e62'][i%4]);
    if(i%3===1&&x!==30)b.bollard(x-3.6,47.5); // x=30 bollard landed on the cafe corner / car spawn
    if(i%2===1)b.planter(x,50.5,0,.9);}
@@ -2955,10 +3187,11 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  b.cyl(-183.5,.42,54,.34,.26,.84,b.mat('#9a5a44',.9),10);b.bush(-183.5,54,.75,true,.52);
  // tangled power poles + sagging wire web over both old streets, lanterns on cross spans
  yield*ck();
- for(const z of[20.5,45.5])for(let i=0;i<8;i++){const x=-232+i*13.5;
+ for(const z of[20.5,45.5]){const poleXs=Array.from({length:8},(_,i)=>b.clearSignX(-232+i*13.5,z));
+  for(let i=0;i<8;i++){const x=poleXs[i];
    b.cyl(x,3.6,z,.11,.15,7.2,b.mat('#4c4238',.9),7);b.colliderCircle(x,z,.2,7.2);b.box(x,6.9,z,2.6,.14,.14,b.mat('#4c4238',.9));
    b.box(x,6.35,z,1.9,.12,.12,b.mat('#4c4238',.9));
-   if(i<7){b.wire(x,7.05,z,x+13.5,7.05,z,.8,.018);}}
+   if(i<7){b.wire(x,7.05,z,poleXs[i+1],7.05,z,.8,.018);}}} // poles shifted clear of shop/blade sign faces, wires follow
  yield*ck();
  for(let i=0;i<7;i+=3){yield*ck();const x=-226+i*13.5;
    b.wire(x,6.6,20.5,x+4,6.2,45.5,1.15,.016);
@@ -2977,9 +3210,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // alley-edge props: crates, baskets, pots, parked bikes/scooters, stools
  yield*ck();
  for(let i=0;i<14;i++){yield*ck();const x=-234+i*7.4,z=i%2?42.6:16.6;if(Math.abs(x+185)<7||Math.abs(x+176)<5)continue;
-   if(i%4===0)b.crateStack(x,z,3,i*.4);else if(i%4===1){b.cyl(x,.4,z,.42,.3,.8,b.mat('#a07a52',.92),10);b.bush(x,z,.7,i%8===1,.5);}
+   if(i%4===0)b.crateStack(x,z,3,i*.4);else if(i%4===1){b.cyl(x,.4,z,.42,.3,.8,b.mat('#a07a52',.92),10);b.cyl(x,.78,z,.45,.43,.1,b.mat('#8a6a44',.92),10);b.contact(x,z,.95);b.bush(x,z,.7,i%8===1,.5);}
    else if(i%4===2)b.barrel(x,z,['#4a6274','#4d6b62','#7a4a6b'][i%3]);
-   else{b.cyl(x,.3,z,.52,.36,.6,b.mat('#a8895a',.95),9);
+   else{b.cyl(x,.3,z,.52,.36,.6,b.mat('#a8895a',.95),9);b.contact(x,z,.95);
      b.leafCluster(x,.68,z,.4,b.mat(LEAF[2],.95),1.15,.55,1.05);
      b.leafCluster(x+.28,.6,z+.2,.26,b.mat(LEAF[3],.95),1.1,.55,1);}} // basket of greens
  yield*ck();
@@ -3057,15 +3290,15 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.box(246,3.02,123.9,4.15,.12,.55,b.mat('#6b4a32',.88)); // weather cap over the board
  yield*ck();
- b.box(224,2.92,124.12,4.15,.16,.08,b.mat('#54402e',.9));
+ b.box(246,2.92,124.12,4.15,.16,.08,b.mat('#54402e',.9)); // braces/plinth under the sign (were orphaned at x=224 when sign moved east)
  yield*ck();
- b.tube(222.2,.25,124.6,223.2,1.9,123.95,.05,b.mat('#5d4a36',.88),6); // diagonal braces
+ b.tube(244.2,.25,124.6,245.2,1.9,123.95,.05,b.mat('#5d4a36',.88),6); // diagonal braces
  yield*ck();
- b.tube(225.8,.25,124.6,224.8,1.9,123.95,.05,b.mat('#5d4a36',.88),6);
+ b.tube(247.8,.25,124.6,246.8,1.9,123.95,.05,b.mat('#5d4a36',.88),6);
  yield*ck();
- b.contact(224,124,2.6,.5);
+ b.contact(246,124,2.6,.5);
  yield*ck();
- b.box(224,.16,123.9,4.4,.32,.7,b.mat('#7d786a',.94));b.surfRect('sign-plinth',224,123.9,2.2,.35,.32);
+ b.box(246,.16,123.9,4.4,.32,.7,b.mat('#7d786a',.94));b.surfRect('sign-plinth',246,123.9,2.2,.35,.32);
  // beach huts: stilt platform, woven walls, thatch roof, counter, surfboard rack
  yield*ck();
  const hut=(x:number,z:number,label:string,color:string)=>{
@@ -3110,9 +3343,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.tube(x-1.5,3.6,z+1.6,x-1.5,.1,z+6.4,.07,b.mat('#7a6248',.9),6);
    b.tube(x+1.5,3.6,z+1.6,x+1.5,.1,z+6.4,.07,b.mat('#7a6248',.9),6);
    for(let i=0;i<7;i++){const top=3.305-i*.48;b.box(x,3.25-i*.48,z+2.2+i*.68,3,.11,.62,b.mat('#8a6f4e',.9));
-     b.surfRect('lifeguard-tread',x,z+2.2+i*.68,1.5,.31,top);
+     b.surfRect('lifeguard-tread',x,z+2.2+i*.68,1.5,.35,top); // surface overlaps next tread: .31 left a .06 gap where floor fell to ground and the climb broke
      b.collider(x,z+2.2+i*.68,1.5,.31,top-.02,top-.11);} // tread body: no walk-through, pass under high treads
-   b.surfRect('lifeguard-deck',x,z,1.8,1.6,3.69);
+   b.surfRect('lifeguard-deck',x,z,1.8,1.6,3.69);b.surfRect('lifeguard-landing',x,z+1.78,1.5,.34,3.69); // bridge tread->deck gap
    b.addGeo(new THREE.TorusGeometry(.48,.15,6,12),b.mat('#d8cdb4',.72),x+1.75,4.4,z+.4,0,Math.PI/2,0);
    b.addGeo(new THREE.TorusGeometry(.48,.16,6,12,1.5),b.mat('#a85a4c',.72),x+1.75,4.4,z+.4,0,Math.PI/2,0);
    b.contact(x,z,2.6);
@@ -3131,7 +3364,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
     cx,2.05,cz,0,Math.PI/2,0,1,1,1,false);
   b.sphere(cx+3.4,.32,cz+2.6,.32,b.mat('#ddd6c6',.62),1,1,1,1);
   b.sphere(cx+3.4,.32,cz+2.6,.325,b.mat('#5d7d8a',.62),.55,1,.55,1);
-  b.box(cx-9.6,.85,cz,.14,1.7,1.3,b.mat('#2d3438',.6));b.sign('12 : 09',cx-9.6,1.45,cz+.72,1.5,0,'#173f4f');
+  b.box(cx-9.6,.85,cz,.14,1.7,1.3,b.mat('#2d3438',.6));b.sign('12:09',cx-9.6,1.45,cz+.72,1.5,0,'#173f4f');
   b.collider(cx-9.6,cz,.16,.7,1.75);}
  // towels, parasols, beach bags, coolers — lived-in sand, clear of court/boardwalk
  yield*ck();
@@ -3242,7 +3475,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.addGeo(new THREE.CylinderGeometry(.2,3.1,1.15,3,1,true),b.umbrellaMat('#c2b498'),x,2.75,z,0,.5,0);}
  yield*ck();
  {const x=182,z=146; // kite in the sunset sky + string to a sand anchor
-  b.addGeo(new THREE.ConeGeometry(1.05,2.3,4),b.mat('#a85a4c',.8),x,13.5,z,0,.7,0,1,1,.16,false);
+  b.addGeo(new THREE.ConeGeometry(1.05,2.3,4),b.mat('#a85a4c',.8),x,13.5,z,0,Math.PI/4,0,.16,1,1.35,false); // face east (road/boardwalk viewers): flat in x, edge-on it read as a red spike
+  b.box(x+.1,13.5,z,2.5,.06,.05,b.mat('#c9b18a',.85),Math.PI/2,false); // cross spar
   b.box(x,12.15,z,.08,1.5,.05,b.mat('#c9b18a',.85),.4,false);
   b.tube(x,12.6,z,x-4.5,.25,z+7,.012,b.mat('#d8d2c0',.8),3);
   b.cyl(x-4.5,.22,z+7,.3,.36,.44,b.mat('#8a6f4e',.9),8);}
@@ -3304,7 +3538,8 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  b.sign('CẦU TÀU VỊNH LAM',238,3.5,116,5,0,'#245b6b');
  yield*ck();
- for(const dx of[-2.1,2.1]){yield*ck();b.cyl(238+dx,1.9,116,.1,.12,3,b.mat('#4c4238',.8,.25),8);b.colliderCircle(238+dx,116,.17,3.4);b.interact('pier-fish','Câu cá ở cầu tàu',238,176,'activity');b.interact('sunset','Ngắm hoàng hôn Vịnh Lam',218,168,'photo');}
+ for(const dx of[-2.1,2.1]){yield*ck();b.cyl(238+dx,1.9,116,.1,.12,3,b.mat('#4c4238',.8,.25),8);b.colliderCircle(238+dx,116,.17,3.4);}
+ b.interact('pier-fish','Câu cá ở cầu tàu',238,176,'activity');b.interact('sunset','Ngắm hoàng hôn Vịnh Lam',218,168,'photo');
  yield 'Đèo Hải Vân';
  // --- Đèo Hải Vân ---
  yield*ck();
@@ -3506,13 +3741,17 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
   b.box(x,gy+7.15,z,14.3,.24,.62,b.mat('#64402e',.92));
   b.box(x+4.6,gy+6.6,z-1.8,.8,1.9,.8,b.mat('#8a6a58',.92)); // chimney
   b.box(x,gy+1.85,z+4.85,2.1,3.1,.22,b.mat('#4e3d2c',.85)); // door
+  for(const sd of[-1,1])for(const dz of[-2.4,1.8]){ // side windows: gable walls were blank white slabs from the road
+    b.box(x+sd*6.36,gy+2.95,z+dz,.18,1.5,1.35,b.mat('#2c3e48',.22,.25));
+    b.box(x+sd*6.42,gy+2.95,z+dz,.06,1.5,.07,b.mat('#d8d2c0',.8));
+    b.box(x+sd*6.42,gy+2.14,z+dz,.3,.1,1.55,b.mat('#9a9484',.88));}
   for(const dx of[-4.2,-1.9,2.6,4.7]){yield*ck();b.box(x+dx,gy+2.95,z+4.84,1.35,1.5,.18,b.mat('#2c3e48',.22,.25));
     b.box(x+dx,gy+2.95,z+4.95,.07,1.5,.06,b.mat('#d8d2c0',.8));
     for(const sd of[-1,1])b.box(x+dx+sd*.85,gy+2.95,z+4.82,.34,1.5,.1,b.mat('#4d6b5e',.85));}
   for(const dx of[-5.6,5.6]){yield*ck();b.cyl(x+dx,gy+1.7,z+6.9,.12,.14,3.4,b.mat('#5d4630',.9),7);}
   b.box(x,gy+3.55,z+6.1,13.2,.16,3.6,b.mat('#7a5a40',.9)); // porch roof
   b.texBox(x,gy+.28,z+6.2,12.6,.56,3.8,'stone');b.surfRect('rest-porch',x,z+6.2,6.3,1.9,gy+.56);
-  b.sign('TRẠM DỪNG CHÂN ĐÈO',x,gy+4.35,z+5.05,7.2,0,'#26384f');
+  b.sign('TRẠM DỪNG CHÂN ĐÈO',x,gy+2.9,z+7.95,7.2,0,'#26384f'); // hung under porch front edge: at gy+4.35/z+5.05 the main roof slope hid the whole board
   for(let i=0;i<5;i++)b.cyl(x-7.6,gy+.35+(i>2?.62:0),z+2.5+(i%3)*.72,.3,.3,2.6,b.mat('#6b4a32',.94),7,0,Math.PI/2); // log pile
   b.cyl(x+7.4,gy+1.05,z+3.4,.62,.7,2.1,b.mat('#7d6a52',.9),11); // water jar
   b.contact(x,z+3,8,.72);b.collider(x,z,6.6,5.1,gy+7.2);
@@ -3594,8 +3833,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
     b.addGeo(g,fallMat,46.3+i*.92,gy+7.1,-284.4-i*.3,.12,0,0,1,1,1,false);}
   for(let i=0;i<12;i++){yield*ck();b.cluster(44.5+rnd()*6,gy+.5,-282.5+rnd()*2.4,.42+rnd()*.45,b.mat('#dde8e6',.55),1.3,.5,1);}
   b.addGeo(new THREE.CircleGeometry(5.6,16),waterMat,45,gy+.34,-280,-Math.PI/2,0,0,1,1,1,false);
-  b.sign('THÁC MÂY',40,gy+3.2,-276,4.6,.6,'#245b6b');
-  b.cyl(40,gy+1.4,-276,.1,.12,2.8,b.mat('#6b4a32',.88),7);b.colliderCircle(40,-276,.16,gy+2.8);
+  {const sy=groundHeight(35,-270); // was (40,-276): 1.4m from a scatter-tree trunk, canopy ate the sign; west-bank spot is tree-clear, own ground height
+   b.sign('THÁC MÂY',35,sy+3.2,-270,4.6,.6,'#245b6b');
+   b.cyl(35,sy+1.4,-270,.1,.12,2.8,b.mat('#6b4a32',.88),7);b.colliderCircle(35,-270,.16,sy+2.8);}
   b.collider(48,-288,7.6,2.6,gy+13);}
  // camp: tents, fire ring, log seats, lantern pole, packs, clothesline
  yield*ck();
@@ -3664,6 +3904,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  for(let i=0;i<42;i++){yield*ck();const x=168+(i%7)*15,z=-128+Math.floor(i/7)*13;
    if(Math.abs(x-225)<9&&Math.abs(z+61)<8)continue; // arrival lane stays clear (audit 05)
    if(x===258&&z===-115)continue; // overlapped the open secret container at 262,-118
+   if(x===228&&z===-76)continue; // veh-5 pickup bay (225,-78 sat inside this stack)
    container(x,z,1+(i%3),i);}
  // stencil codes on a few stacks + one open container with cargo visible
  yield*ck();
@@ -3778,9 +4019,9 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    b.collider(x,z,.4,.4,14);}
  // perimeter fence + gatehouse + fuel tanks + site office container
  yield*ck();
- b.fenceRun(150,-146,150,-88,'rail');b.fenceRun(150,-77,150,-44,'rail'); // gate gap at yard road z~-82.5b.fenceRun(150,-44,196,-44,'rail');b.fenceRun(216,-44,274,-44,'rail');
+ b.fenceRun(150,-146,150,-88,'rail');b.fenceRun(150,-77,150,-44,'rail'); // gate gap at yard road z~-82.5; no south fence: warehouse row is the perimeter
  yield*ck();
- b.building(206,-40,7,6,4.4,5,'CỔNG CẢNG',false,0,true);
+ b.building(220,-23.5,7,6,4.4,5,'CỔNG CẢNG',false,0,true); // was (206,-40): inside warehouse #2 footprint, never visible
  yield*ck();
  // Port name sign flush-mounted, centred on warehouse #2's south face
  // (x=202, face z=-30.5, clerestory strip above at y=10.9). The old
@@ -3825,7 +4066,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  // Quay body walls with a stair gap at z~-52.5 where the NPC perimeter
  // route and coast traffic lanes cross: both mount the steps, ride the
  // quay top and descend the east steps instead of clipping the body.
- for(const wx of[277.5,284.5]){b.collider(wx,-106,.25,49,1.08);b.collider(wx,-41.5,.25,6.5,1.08);}
+ for(const wx of[277.5,284.5]){b.collider(wx,-130.5,.25,24.5,1.08);b.collider(wx,-81.5,.25,24.5,1.08);b.collider(wx,-41.5,.25,6.5,1.08);} // split: one hd=49 wall has diag 49 > collider query cap 48, its ends were walk-through
  b.collider(281,-35,3.5,.25,1.08);b.collider(281,-155,3.5,.25,1.08);
  b.surfSteps('quay-steps',274.9,-52.5,1,0,9,0,1.1,2,1.3,true);
  b.surfSteps('quay-steps',287.1,-52.5,-1,0,9,0,1.1,2,1.3,true);
@@ -3930,7 +4171,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
    const pg=b.uvScale(new THREE.BoxGeometry(w+.6,.14,4.3),(w+.6)/3.4,4.3/3.4);
    pg.rotateX(.34);pg.translate(x,3.62,z+d/2+1.95);
    b.pushGeo(pg,b.groundMat('rooftile'),x,z,true);
-   if(i%4===0)b.sign(ruralSigns[i%ruralSigns.length],x+1.8,3.05,z+d/2+3.62,4.6,0,'#5a4632');
+   if(i%4===0)b.sign(ruralSigns[i%ruralSigns.length],x+1.8,2.42,z+d/2+4.08,4.6,0,'#5a4632'); // hung under porch front edge: at y3.05 the porch roof slope cut the board in half
    b.cyl(x+w/2+1.1,.95,z+d/2+2.6,.58,.66,1.9,b.mat('#7d6a52',.9),11); // water jar
    b.collider(x,z+d/2+1.9,(w-1)/2+.05,1.85,.58);
    for(const dx of[-w/2+1.2,w/2-1.2])b.colliderCircle(x+dx,z+d/2+3.3,.17,3.4);
@@ -3983,10 +4224,10 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(const [gx,gz] of [[-240,168],[-206,202],[-272,204]] as [number,number][])
    for(let i=0;i<4;i++){yield*ck();const x=gx+(rnd()-.5)*4,z=gz+(rnd()-.5)*4;
-     b.taperedTube([[x,-.1,z],[x+.12,1.15,z+.06],[x+.22,2.35,z+.1]],[.24,.18,.13],b.mat('#5f7a58',.94),6);
+     b.taperedTube([[x,-.1,z],[x+.12,1.5,z+.06],[x+.22,3.05,z+.1]],[.24,.18,.13],b.mat('#5f7a58',.94),6);
      for(let k=0;k<8;k++){yield*ck();const a=k/8*Math.PI*2+rnd()*.4;
-       b.frond(x+.22,2.42,z+.1,3.05,1.35,a,.3+rnd()*.34,k%2?.45:-.45);}
-     for(let k=0;k<6;k++)b.sphere(x+.34,1.95-k*.13,z+.22,.09,b.mat('#a8a468',.85),1,1.5,1,0);}
+       b.frond(x+.22,3.12,z+.1,2.3,1.25,a,.16+rnd()*.2,k%2?.45:-.45);} // 2.6m fronds drooped to head height over paths/camera
+     for(let k=0;k<6;k++)b.sphere(x+.34,2.6-k*.13,z+.22,.09,b.mat('#a8a468',.85),1,1.5,1,0);}
  // well, cart, chicken coop, drying yard, market stalls on the commons
  yield*ck();
  {const x=-232,z=140;b.cyl(x,.55,z,1.05,1.15,1.1,b.mat('#7d8078',.94),11);b.contact(x,z,1.7);
@@ -4034,7 +4275,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(let i=0;i<7;i++){yield*ck();const a=i/7*Math.PI*2;
    b.tube(-205+Math.cos(a)*.9,3.4,222+Math.sin(a)*.9,-205+Math.cos(a)*3.1,.15,222+Math.sin(a)*3.1,.34,b.mat('#52402e',1),7);
-   b.tube(-205+Math.cos(a)*4.6,8.6,222+Math.sin(a)*4.6,-205+Math.cos(a)*4.9,.4,222+Math.sin(a)*4.9,.07,b.mat('#6b543e',1),5);}
+   b.tube(-205+Math.cos(a)*4.6,8.6,222+Math.sin(a)*4.6,-205+Math.cos(a)*4.9,i%3?2.3:.4,222+Math.sin(a)*4.9,.032,b.mat('#6b543e',1),4);} // aerial roots: at r=.07 to the ground they read as bare flag poles
  yield*ck();
  for(let i=0;i<20;i++){yield*ck();const a=i/20*Math.PI*2+rnd()*.3,rr=2.6+(i%4)*1.65;
    b.leafCluster(-205+Math.cos(a)*rr,9.9+(i%4)*.95+rnd()*.5,222+Math.sin(a)*rr,1.85-(i%4)*.22,
@@ -4065,7 +4306,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
  yield*ck();
  for(let x=-199;x<=-181;x+=6)for(const dz of[-2.2,2.2])b.cyl(x,.3,205+dz,.15,.18,1.5,b.mat('#5d4630',.92),7);
  yield*ck();
- b.crateStack(-183,203.4,3,.3);b.barrel(-197,206.8,'#3d6b66');b.boat(-188,213,.25,'#6b4a32',.95,.05);
+ b.crateStack(-183,203.4,3,.3);b.barrel(-197,206.8,'#3d6b66');b.boat(-202,218,.25,'#6b4a32',.95,.05); // clear of veh-8 boat at (-188,213): exact overlap z-fought
  yield*ck();
  b.interact('farm-job','Chăm sóc vườn An Bình',-248,150,'job');b.interact('dock','Thuê thuyền ở bến An Bình',-190,205,'boat');
  // power line along the inter-district road with real sagging spans
@@ -4078,7 +4319,7 @@ export function* buildCitySteps():Generator<string,CityBuilder,void>{
     if(x>-90&&x<120)continue; // road lamps already line the centre; poles here landed on the carriageway/plaza
     if(x>=-200&&x<=-90)z=(35+(x+185)*-13/90)+11; // south verge of the Phố Cũ road, never its centreline
     if(Math.abs(x)<12)continue; // no pole in the plaza sightline
-    pts.push([x,z]);}
+    pts.push([b.clearSignX(x,z),z]);} // pole clear of any district sign face it passes
   for(let i=0;i<pts.length;i++){yield*ck();const [x,z]=pts[i];
    b.cyl(x,4.2,z,.12,.16,8.4,b.mat('#4c4238',.9),7);b.colliderCircle(x,z,.22,8.4);b.box(x,7.95,z,3.1,.15,.15,b.mat('#4c4238',.9));
    b.contact(x,z,.7);
