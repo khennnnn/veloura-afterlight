@@ -18,6 +18,10 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
  *  - Paint is a clearcoat physical material, glass is dark tinted and
  *    reflective, trim is matte plastic, brightwork is real metal.
  */
+/** One plate normalizer for garage/save/mesh: uppercase, [A-Z0-9-] only,
+ *  max 10 chars (the plate input maxlength). '' when nothing usable. */
+export const normalizePlate=(v:unknown)=>typeof v==='string'
+  ?v.toUpperCase().replace(/[^A-Z0-9-]/g,'').replace(/^-+|-+$/g,'').slice(0,10):'';
 export type VehicleKind='bicycle'|'motorbike'|'scooter'|'sportbike'|'dirtbike'|'sedan'|'hatchback'|'suv'|'pickup'|'sportscar'|'supercar'|'truck'|'delivery'|'boat';
 export type VehicleSpec={kind:VehicleKind;name:string;price:number;maxSpeed:number;accel:number;brake:number;grip:number;steer:number;mass:number;wheels:number;seats:number;length:number;width:number;height:number;color:string;engine:number};
 export const VEHICLES:Record<VehicleKind,VehicleSpec>={
@@ -312,7 +316,16 @@ class Parts{
       parent.add(mesh); out.set(bucket,mesh);
     }
     if(cacheKey&&!cached)bucketGeoCache.set(cacheKey,store);
-    if(paintKey&&!paintCached){if(paintGeoCache.size>64)paintGeoCache.clear();paintGeoCache.set(paintKey,paintStore);}
+    if(paintKey&&!paintCached){
+      // Evict+dispose oldest colours instead of clear(): clearing dropped
+      // the only JS refs without dispose, orphaning the GL buffers of up
+      // to 65 paint geometries per clear in a long customising session.
+      // Disposing a geometry still on a parked car is safe — three
+      // re-uploads it from the JS arrays on next render.
+      while(paintGeoCache.size>=64){const k=paintGeoCache.keys().next().value!;
+        for(const g of Object.values(paintGeoCache.get(k)!))g?.dispose();
+        paintGeoCache.delete(k);}
+      paintGeoCache.set(paintKey,paintStore);}
     this.buckets.clear();
     return out;
   }
@@ -481,6 +494,7 @@ export class Vehicle {
   group=new THREE.Group(); spec:VehicleSpec; wheels:THREE.Mesh[]=[]; frontWheels:THREE.Group[]=[];
   brakeLights:THREE.Mesh[]=[]; headlights:THREE.SpotLight[]=[];
   speed=0; steer=0; gear=1; rpm=.18; color:string; plate='VD-2026';
+  floorY?:number; // physics floor (step-up ref); group.position.y is smoothed visual + bounce
   upgrades={engine:0,brake:0,tire:0,suspension:0}; wheelStyle=0;
   private body=new THREE.Group();
   private mats!:Record<Bucket,THREE.Material>;
@@ -492,9 +506,23 @@ export class Vehicle {
   private detailMeshes:THREE.Mesh[]=[];
   private rimPairs:{hi:THREE.Mesh;lo:THREE.Mesh}[]=[];
   private detailOn=true; private rimFar=false;
+  // Caster tiers (bench: shadow pass drew MORE than the colour pass;
+  // a sedan's 4 tyre casters alone were 57% of its shadow triangles and
+  // a motorbike's plastic/metal detail casters 61%): near = every caster,
+  // mid (>~18m camera, r5: tread/sidewall detail is sub-texel in a
+  // 640px/30m-half-span Low shadow map long before 30m, and the paint
+  // shell + contact blob already carry the grounding read) = paint
+  // shell only, far (>~58m, past Low shadowDist) = no casters. Cars also drop the
+  // plastic/metal trim buckets past ~68m (grille/mirrors/exhaust are
+  // sub-pixel there; paint+glass+lens+wheels keep the silhouette).
+  private shellCasters:THREE.Mesh[]=[]; private detailCasters:THREE.Mesh[]=[];
+  private trimMeshes:THREE.Mesh[]=[]; private castTier=1; private trimOn=true;
   private lodTmp=new THREE.Vector3();
 
-  constructor(kind:VehicleKind,color?:string){this.spec=VEHICLES[kind];this.color=color||this.spec.color;this.build();}
+  constructor(kind:VehicleKind,color?:string,plate?:string){this.spec=VEHICLES[kind];this.color=color||this.spec.color;
+    // Plate must be set BEFORE build(): plateMesh bakes the text at build
+    // time, so assigning v.plate afterwards left the mesh showing VD-2026.
+    this.plate=normalizePlate(plate)||this.plate;this.build();}
 
   // ------------------------------------------------------------ common helpers
   private newParts(assembly:'body'|'steer'){
@@ -507,6 +535,10 @@ export class Vehicle {
       this.spec.wheels===2);
     const brake=built.get('lensBrake'); if(brake)this.brakeLights.push(brake);
     const interior=built.get('interior'); if(interior)this.detailMeshes.push(interior);
+    for(const b of['paint','paintDark']as Bucket[]){const m=built.get(b);if(m)this.shellCasters.push(m);}
+    for(const b of['plastic','metal','tire']as Bucket[]){const m=built.get(b);if(!m)continue;
+      if(m.castShadow)this.detailCasters.push(m);
+      if(this.spec.wheels===4&&(b==='plastic'||b==='metal'))this.trimMeshes.push(m);}
     return built;
   }
   private addWheel(x:number,y:number,z:number,r:number,w:number,style:WheelStyle,disc:boolean,rimColor:string,front=false,flip=false){
@@ -514,7 +546,7 @@ export class Vehicle {
     pivot.rotation.y=flip?Math.PI:0; pivot.userData.baseYaw=pivot.rotation.y;
     const geo=wheelGeometries(r,w,style,disc,rimColor);
     const spin=new THREE.Mesh(geo.tire,this.mats.tire);
-    spin.castShadow=true; spin.userData.spin=flip?-1:1;
+    spin.castShadow=true; spin.userData.spin=flip?-1:1; this.detailCasters.push(spin);
     const rim=new THREE.Mesh(geo.rim,this.mats.rim); // tyre alone casts the wheel shadow
     const rimLow=new THREE.Mesh(geo.rimLow,this.mats.rim); rimLow.visible=false;
     spin.add(rim,rimLow); pivot.add(spin); this.group.add(pivot);
@@ -546,11 +578,16 @@ export class Vehicle {
         const tex=new THREE.CanvasTexture(cv); tex.anisotropy=4;
         mat=new THREE.MeshStandardMaterial({map:tex,roughness:.45,metalness:.05});
       }else mat=new THREE.MeshStandardMaterial({color:'#f2efe6',roughness:.45});
-      if(plateMatCache.size>8)plateMatCache.clear();
+      // LRU evict+dispose: clear() orphaned every cached plate material
+      // AND its canvas texture on the GPU (never disposed anywhere —
+      // plate mats are shared, so Vehicle.teardown must not touch them).
+      while(plateMatCache.size>=16){const k=plateMatCache.keys().next().value!;
+        const old=plateMatCache.get(k) as THREE.MeshStandardMaterial;
+        old.map?.dispose();old.dispose();plateMatCache.delete(k);}
       plateMatCache.set(this.plate,mat);
     }
     const frame=new THREE.Mesh(RB(w+.035,w*.28+.035,.018,.012),this.mats.plastic);
-    frame.position.set(x,y,z+(rear?.012:-.012)); frame.castShadow=true;
+    frame.position.set(x,y,z+(rear?.012:-.012)); // never casts: 12-tri plate frame, nil shadow
     const p=new THREE.Mesh(PL(w,w*.28),mat);
     p.position.set(x,y,z); if(rear)p.rotation.y=Math.PI;
     this.body.add(frame,p);
@@ -581,6 +618,7 @@ export class Vehicle {
   private build(){
     this.ownMats=[]; this.ownGeos=[]; this.ownTex=[];
     this.detailMeshes=[]; this.rimPairs=[]; this.detailOn=true; this.rimFar=false;
+    this.shellCasters=[]; this.detailCasters=[]; this.trimMeshes=[]; this.castTier=1; this.trimOn=true;
     this.mats=makeMaterials(this.color,this.ownMats);
     this.body=new THREE.Group(); this.group.add(this.body);
     const k=this.spec.kind;
@@ -588,11 +626,18 @@ export class Vehicle {
     else if(k==='boat')this.buildBoat();
     else this.buildCar();
     this.bindLOD();
+    // Start at caster tier 1 (shell only): the tier hook only fires when
+    // the paint mesh passes the colour frustum, so a vehicle behind the
+    // camera kept its initial tier-0 tyre/detail casters in every shadow
+    // refresh (bench centre: parked cars behind the camera paid full
+    // tyre shadow tri). The hook upgrades to tier 0 on the first frame
+    // the camera is actually near.
+    for(const m of this.detailCasters)m.castShadow=false;
   }
   /** Camera-distance LOD via an always-drawn paint mesh (shadow pass uses an
    *  ortho camera and is ignored; state from the last colour pass stands). */
   private bindLOD(){
-    if(!this.detailMeshes.length&&!this.rimPairs.length)return;
+    if(!this.detailMeshes.length&&!this.rimPairs.length&&!this.shellCasters.length)return;
     let hook:THREE.Mesh|null=null;
     this.body.traverse(o=>{const m=o as THREE.Mesh;
       if(!hook&&m.isMesh&&m.castShadow)hook=m;});
@@ -609,6 +654,16 @@ export class Vehicle {
         for(const p of this.rimPairs){p.hi.visible=false;p.lo.visible=true;}}
       else if(this.rimFar&&d<26){this.rimFar=false;
         for(const p of this.rimPairs){p.hi.visible=true;p.lo.visible=false;}}
+      // Caster tiers with hysteresis (see field comment). The hook mesh is
+      // a shell caster but stays visible, so this keeps firing when far.
+      const tier=d>58?2:d>18?1:d<14?0:this.castTier===2&&d>50?2:this.castTier;
+      if(tier!==this.castTier){this.castTier=tier;
+        for(const m of this.detailCasters)m.castShadow=tier===0;
+        for(const m of this.shellCasters)m.castShadow=tier<2;}
+      if(this.trimOn&&d>68){this.trimOn=false;
+        for(const m of this.trimMeshes)m.visible=false;}
+      else if(!this.trimOn&&d<60){this.trimOn=true;
+        for(const m of this.trimMeshes)m.visible=true;}
     };
   }
 
@@ -1423,7 +1478,10 @@ export class Vehicle {
   }
 
   // --------------------------------------------------------------------- API
-  setColor(color:string){
+  setColor(color:string,force=false){
+    // Full rebuild per call: re-applying the same colour (every summon,
+    // every snapshot sync) rebuilt the whole vehicle for nothing.
+    if(!force&&color===this.color)return;
     this.color=color;
     const pos=this.group.position.clone(), rotY=this.group.rotation.y, rotZ=this.group.rotation.z;
     this.teardown(); this.group.clear();
@@ -1431,8 +1489,22 @@ export class Vehicle {
     this.build();
     this.group.position.copy(pos); this.group.rotation.y=rotY; this.group.rotation.z=rotZ;
   }
-  setPlate(plate:string){this.plate=plate.toUpperCase().slice(0,10);this.setColor(this.color);}
-  updateVisual(dt:number,braking:boolean,lightsOn:boolean){
+  setPlate(plate:string){const p=normalizePlate(plate)||'VD-2026';
+    if(p===this.plate)return;this.plate=p;this.setColor(this.color,true);}
+  /** Colour+plate in ONE rebuild (setColor then setPlate rebuilt twice);
+   *  no rebuild at all when neither changed. */
+  setAppearance(color?:string,plate?:string){
+    const c=color||this.color,p=plate===undefined?this.plate:(normalizePlate(plate)||'VD-2026');
+    if(c===this.color&&p===this.plate)return;
+    this.plate=p;this.setColor(c,true);}
+  /** realLights caps how many headlamps are actual SpotLights (the rest
+   *  stay emissive lenses only). Every visible SpotLight joins the
+   *  fragment loop of EVERY standard material in the scene, so a night
+   *  pursuit (player 2 + police 2/unit + rival 2) taxed the whole frame
+   *  and each count change swapped every program variant. The player's
+   *  own car keeps both beams; AI cars get one wider, brighter beam —
+   *  indistinguishable past a few metres, half the light-loop cost. */
+  updateVisual(dt:number,braking:boolean,lightsOn:boolean,realLights=2){
     this.clock+=dt;
     const spin=this.speed*dt/Math.max(.12,this.wheelRadius);
     for(const w of this.wheels)w.rotation.x+=spin*(w.userData.spin??1);
@@ -1442,7 +1514,14 @@ export class Vehicle {
     brakeMat.emissiveIntensity=braking?2.6:.4;
     const headMat=this.mats.lensHead as THREE.MeshStandardMaterial;
     headMat.emissiveIntensity=lightsOn?2.3:.12;
-    this.headlights.forEach(l=>{l.intensity=lightsOn?55:0;l.visible=lightsOn;});
+    this.headlights.forEach((l,i)=>{
+      const on=lightsOn&&i<realLights;
+      // Single-beam mode compensates with a wider cone + more intensity
+      // so the road pool keeps its size/brightness.
+      const single=realLights===1&&this.headlights.length>1;
+      l.intensity=on?(single?78:55):0;
+      l.angle=single?.58:.47;
+      l.visible=on;});
     // suspension: pitch under accel/brake, roll in corners, small road bob
     const accel=dt>0?THREE.MathUtils.clamp((this.speed-this.prevSpeed)/dt,-16,16):0;
     this.prevSpeed=this.speed;
@@ -1465,24 +1544,26 @@ export class Vehicle {
    * Values place the pelvis on the cushion while keeping the crown
    * (origin + 1.39 m) under each roofline.
    */
-  seatPosition(seat:number){
+  /** Pass `out` on per-step paths (player/remote seat sync at 60Hz). */
+  seatPosition(seat:number,out=new THREE.Vector3()){
     const driver=seat===0;
     switch(this.spec.kind){
-      case 'bicycle': return new THREE.Vector3(0,.61,-.3);
-      case 'motorbike': return new THREE.Vector3(0,driver?.485:.555,driver?-.08:-.62);
-      case 'scooter': return new THREE.Vector3(0,driver?.44:.51,driver?-.05:-.6);
-      case 'sportbike': return new THREE.Vector3(0,driver?.52:.6,driver?-.18:-.68);
-      case 'dirtbike': return new THREE.Vector3(0,driver?.59:.65,driver?-.12:-.62);
-      case 'boat': return new THREE.Vector3(driver?-.42:.42,.9,-.55);
-      case 'sedan': return new THREE.Vector3(driver?-.42:.42,.0,.02);
-      case 'hatchback': return new THREE.Vector3(driver?-.42:.42,.05,.02);
-      case 'suv': return new THREE.Vector3(driver?-.44:.44,.26,.19);
-      case 'pickup': return new THREE.Vector3(driver?-.44:.44,.3,.42);
-      case 'sportscar': return new THREE.Vector3(driver?-.42:.42,-.12,-.14);
-      case 'supercar': return new THREE.Vector3(driver?-.42:.42,-.2,-.14);
-      case 'truck': return new THREE.Vector3(driver?-.46:.46,.68,1.15);
-      case 'delivery': return new THREE.Vector3(driver?-.46:.46,.58,.64);
+      case 'bicycle': return out.set(0,.61,-.3);
+      case 'motorbike': return out.set(0,driver?.485:.555,driver?-.08:-.62);
+      case 'scooter': return out.set(0,driver?.44:.51,driver?-.05:-.6);
+      case 'sportbike': return out.set(0,driver?.52:.6,driver?-.18:-.68);
+      case 'dirtbike': return out.set(0,driver?.59:.65,driver?-.12:-.62);
+      case 'boat': return out.set(driver?-.42:.42,.9,-.55);
+      case 'sedan': return out.set(driver?-.42:.42,.0,.02);
+      case 'hatchback': return out.set(driver?-.42:.42,.05,.02);
+      case 'suv': return out.set(driver?-.44:.44,.26,.19);
+      case 'pickup': return out.set(driver?-.44:.44,.3,.42);
+      case 'sportscar': return out.set(driver?-.42:.42,-.12,-.14);
+      case 'supercar': return out.set(driver?-.42:.42,-.2,-.14);
+      case 'truck': return out.set(driver?-.46:.46,.68,1.15);
+      case 'delivery': return out.set(driver?-.46:.46,.58,.64);
     }
+    return out.set(0,0,0);
   }
   private teardown(){
     this.ownGeos.forEach(g=>g.dispose()); this.ownGeos=[];
