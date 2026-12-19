@@ -179,8 +179,12 @@ const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">T
 const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;const input=(s:string)=>$(s) as HTMLInputElement;const select=(s:string)=>$(s) as HTMLSelectElement;
 // ---- KVC STUDIO intro / outro / credits ----
 // Lightweight by design: one overlay, CSS opacity/transform only (GPU
-// compositor), no canvas/video/particles, game loads behind it. Skippable
-// by click/key; can be turned off in Settings (localStorage veloura-intro).
+// compositor), no canvas/video/particles, game loads behind it. Shows on
+// EVERY start (unless the user turned it off in Settings, localStorage
+// veloura-intro='off'), but only after the menu has really rendered its
+// first frames — starting it during the heavy city build/render let lag
+// swallow the whole 3.4s before the user saw a frame of it. Skippable by
+// click/key, with no on-screen skip hint text.
 const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giới thiệu KVC STUDIO">
  <div class="intro-sky" aria-hidden="true"></div>
  <div class="intro-sun" aria-hidden="true"></div>
@@ -199,7 +203,7 @@ const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giớ
  <div class="intro-stage intro-b"><div class="intro-logo">VELOURA<span>AFTERLIGHT</span></div></div>
 </div>`);
 app.appendChild(introEl);
-let introTimers:number[]=[];
+let introRaf=0;
 // Original cinematic audio, synthesized live (no samples): piano-like
 // partials, a detuned string pad, a soft filtered whoosh and a light
 // shimmer, through a short generated reverb. A few dozen nodes for ~4s,
@@ -312,9 +316,14 @@ function cinematicSound(score:CinematicScore,kind:'intro'|'outro'){
 function introSound(){cinematicSound(INTRO_SCORE,'intro');}
 function outroSound(){cinematicSound(OUTRO_SCORE,'outro');}
 function hideIntro(){
- introTimers.forEach(t=>clearTimeout(t));introTimers=[];
- introEl.classList.add('hidden');introEl.classList.remove('play');
- removeEventListener('keydown',hideIntro,true);}
+ if(introRaf)cancelAnimationFrame(introRaf);introRaf=0;
+ introEl.classList.add('hidden');introEl.classList.remove('play','paused');
+ removeEventListener('keydown',hideIntro,true);
+ document.removeEventListener('visibilitychange',introVisibility);}
+function introVisibility(){
+ // Pause the CSS sequence with the clock while the tab is hidden, so the
+ // intro is never "played" to nobody and then gone.
+ introEl.classList.toggle('paused',document.hidden);}
 function showIntro(){
  hideIntro();
  introEl.classList.remove('hidden');
@@ -323,7 +332,21 @@ function showIntro(){
  introEl.classList.add('play');
  introSound();
  addEventListener('keydown',hideIntro,true);
- introTimers=[window.setTimeout(hideIntro,3400)];}
+ document.addEventListener('visibilitychange',introVisibility);
+ // Duration is accumulated *visible* rAF time, not a wall-clock timeout:
+ // a blocked main thread / hidden tab pauses the count instead of eating
+ // the intro. Frame gaps over 250ms (hitch, tab switch) are not counted.
+ let shownMs=0,lastTs=0;
+ const tick=(ts:number)=>{
+  if(introEl.classList.contains('hidden')){introRaf=0;return;}
+  if(lastTs&&!document.hidden){
+   const gap=ts-lastTs;
+   if(gap<=250)shownMs+=gap;
+   else introEl.classList.remove('paused');}
+  lastTs=ts;
+  if(shownMs>=3400){hideIntro();return;}
+  introRaf=requestAnimationFrame(tick);};
+ introRaf=requestAnimationFrame(tick);}
 introEl.addEventListener('click',hideIntro);
 // Full-screen cinematic outro / credits: one overlay, compositor-only
 // motion (opacity/transform on bars, glow, type and the canvas itself —
@@ -383,13 +406,21 @@ const introToggle=input('#introToggle');
 introToggle.checked=localStorage.getItem('veloura-intro')!=='off';
 introToggle.addEventListener('change',()=>{
  localStorage.setItem('veloura-intro',introToggle.checked?'on':'off');
- if(introToggle.checked)localStorage.removeItem('veloura-intro-seen');
- toast(introToggle.checked?'Intro sẽ hiện ở lần mở game tới.':'Đã tắt intro khi mở game.');});
-// Intro only at first start: never repeat on menu/refresh afterwards.
-// Manual replay stays available in Settings.
-if(introToggle.checked&&localStorage.getItem('veloura-intro-seen')!=='1'){
- localStorage.setItem('veloura-intro-seen','1');
- showIntro();
+ toast(introToggle.checked?'Intro sẽ hiện mỗi lần mở game.':'Đã tắt intro khi mở game.');});
+// Intro on every start (toggle on by default), after the menu's first
+// real frames so city build/shader compile cannot swallow it. The old
+// veloura-intro-seen flag no longer gates anything. Manual replay stays
+// available in Settings.
+if(introToggle.checked){
+ let waited=false;
+ const startWhenReady=()=>{
+  if(waited)return;
+  if(game.framesRendered>=2&&!document.hidden){waited=true;showIntro();return;}
+  requestAnimationFrame(startWhenReady);};
+ requestAnimationFrame(startWhenReady);
+ // Renderer never produced a frame (WebGL failure): the DOM intro must
+ // still appear instead of waiting forever.
+ setTimeout(()=>{if(!waited&&!document.hidden){waited=true;showIntro();}},8000);
 }
 // Outro: once per ending title, after the campaign finale completes.
 let outroShownFor='';

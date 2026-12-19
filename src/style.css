@@ -865,6 +865,11 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
  justify-content:center;opacity:0;pointer-events:none;will-change:opacity,transform}
 #intro.play .intro-a{animation:introFade 1.15s ease both}
 #intro.play .intro-b{animation:introFade 2.45s ease .95s both}
+/* Tab hidden / frame block: freeze the sequence with the rAF clock in
+   main.ts so the intro is never played to nobody and then gone. */
+#intro.paused .intro-a,#intro.paused .intro-b,#intro.paused .intro-bar,
+#intro.paused .intro-sky,#intro.paused .intro-sun,#intro.paused .intro-logo{
+ animation-play-state:paused}
 @keyframes introFade{0%{opacity:0;transform:translateY(8px)}
  18%{opacity:1;transform:none}82%{opacity:1}100%{opacity:0}}
 .intro-brand{font-size:clamp(22px,3.4vw,40px);letter-spacing:.42em;font-weight:600;
