@@ -886,8 +886,10 @@ button.danger{color:#e0a08c}
 button.danger:hover{color:#f0b49e;background:rgba(224,120,90,.1)}
 button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-color:transparent}
 
-/* Entry wait: immediate click feedback under the intro; remains only
-   while the world finishes building after the intro. */
+/* Entry wait: post-intro fallback only (no loading screen in the
+   normal flow). .minimal is the short-wait form — one quiet line and
+   a way back to the menu, no brand/progress; the full form appears
+   only on a long wait or an error. */
 #entryWait{position:fixed;inset:0;z-index:89;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:radial-gradient(120% 90% at 50% 42%,#16202a 0%,#0b0e11 62%);color:#e8e2d4}
 #entryWait.hidden{display:none}
 .entry-wait-brand{font-size:clamp(34px,6vw,72px);letter-spacing:.14em;font-weight:700;text-align:center}
@@ -899,6 +901,9 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
 #entryWaitActions.hidden{display:none}
 #entryWaitActions button{min-height:44px;padding:10px 22px;border-radius:8px;font:inherit;font-size:12.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;cursor:pointer;border:1px solid transparent;background:#e7e1d3;color:#1a1c1a}
 #entryWaitActions button.ghost{background:rgba(236,233,224,.05);color:#ece9e0;border-color:rgba(236,233,224,.2)}
+#entryWait.minimal{background:#0b0e11;gap:22px}
+#entryWait.minimal .entry-wait-brand,#entryWait.minimal .entry-wait-bar{display:none}
+#entryWait.minimal p{font-size:14px;letter-spacing:.04em;text-transform:none}
 #menu button:disabled{opacity:.55;cursor:wait;transform:none}
 
 /* KVC STUDIO intro: compositor-only opacity/transform, no heavy effects */

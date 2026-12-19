@@ -709,6 +709,10 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
 // cached geometry is never mutated and clones are disposed on teardown.
 const _lifeEuler = new THREE.Euler();
 const _lifeQuat = new THREE.Quaternion();
+// Temps for aimBone() (locomotion/air pose correction, no per-frame alloc).
+const _aimA = new THREE.Vector3(), _aimB = new THREE.Vector3();
+const _aimQ = new THREE.Quaternion(), _aimQ2 = new THREE.Quaternion();
+const _pitchDir = new THREE.Vector3();
 const sstep = (a: number, b: number, x: number) => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
@@ -1119,11 +1123,19 @@ const CLIP_MAP: Record<string, { clip: string; y?: number; z?: number }> = {
   photo: { clip: 'Take a picture' }, climb: { clip: 'Climb ladder up', y: -0.6 },
   crouch: { clip: 'Crouch idle' },
 };
+// Gait cadence vs ground speed. The mocap clips have fixed stride
+// geometry, so rate ∝ speed (the old speed/1.55, speed/4.1) gave a
+// 192 spm shuffle at walk-label 2.6 m/s and 312 spm at sprint 8.2.
+// Real gait lengthens stride and raises cadence only modestly; the
+// life layer amplifies thigh/arm swing to lengthen the stride, and
+// these rates keep cadence human: walk 1.8 -> ~121 spm, run 4.6 ->
+// ~168 spm, sprint 8.2 -> ~216 spm (measured, tests/loco-measure.mjs).
+const walkRate = (speed: number) => clamp(0.52 + speed * 0.3, 0.55, 1.34);
+const runRate = (speed: number) => clamp(0.62 + speed * 0.082, 0.72, 1.28);
 function clipRate(anim: string, speed: number): number {
   switch (anim) {
-    case 'walk': return clamp(speed / 1.55, 0.6, 1.6);
-    case 'run': return clamp(speed / 4.1, 0.72, 1.45);
-    case 'sprint': return clamp(speed / 3.9, 0.95, 1.8);
+    case 'walk': return walkRate(speed);
+    case 'run': case 'sprint': return runRate(speed);
     case 'carry': return clamp(speed / 1.3, 0.18, 1.5);
     case 'swim': return clamp(0.55 + speed * 0.22, 0.55, 1.5);
     case 'climb': return 0.9;
@@ -1188,6 +1200,12 @@ export class Character {
   private glbMode: 'loco' | 'clip' = 'clip';
   private locoW = { idle: 1, walk: 0, run: 0 };
   private gaitPhase = 0;
+  // Air-pose correction weight/time (jump/fall clips raise both arms
+  // straight forward — the 'cương thi' read; glbLifeLayer aims the
+  // arms/legs to a natural air pose while airW ramps in/out).
+  private airW = 0;
+  private airTime = 0;
+  private fallTime = 0;
   private prevYaw: number | null = null;
   private yawRate = 0;
   private prevSpeedSm = 0;
@@ -2001,7 +2019,7 @@ export class Character {
       }
       // Blend weights from speed alone (anim label lags the physics):
       // idle -> walk -> run with wide overlaps, no pop at thresholds.
-      const wRun = anim==='idle'?0:sstep(2.3, 3.8, speed);
+      const wRun = anim==='idle'?0:sstep(2.0, 3.3, speed);
       const wIdle = anim==='idle'?1:1 - sstep(0.12, 0.9, speed); // idle label wins over stale speed
       const wWalk = Math.max(0, 1 - wRun - wIdle);
       const sum = Math.max(1e-4, wIdle + wWalk + wRun);
@@ -2013,19 +2031,22 @@ export class Character {
       const walkA = this.actions.get('Walk');
       const runA = this.actions.get('Run');
       // Phase-sync run to walk so feet never double-step in the blend.
+      // Clip phase origins differ: left foot reaches max forward at
+      // walk phase 0.503 but run phase 0.619 (measured), so offset the
+      // run clip or the blend strides against itself.
       if (walkA && runA && this.locoW.walk > 0.02 && this.locoW.run > 0.02) {
         const wd = walkA.getClip().duration, rd = runA.getClip().duration;
-        runA.time = (walkA.time / wd) * rd;
+        runA.time = ((walkA.time / wd + 0.116) % 1) * rd;
       }
       if (idleA) { idleA.setEffectiveWeight(this.locoW.idle); idleA.setEffectiveTimeScale(1); }
       if (walkA) {
         walkA.setEffectiveWeight(this.locoW.walk);
-        walkA.setEffectiveTimeScale(clamp(speed / 1.55, 0.55, 1.7));
+        walkA.setEffectiveTimeScale(walkRate(speed));
         this.gaitPhase = (walkA.time / walkA.getClip().duration) % 1;
       }
       if (runA) {
         runA.setEffectiveWeight(this.locoW.run);
-        runA.setEffectiveTimeScale(clamp(speed / 4.1, 0.7, 1.85));
+        runA.setEffectiveTimeScale(runRate(speed));
         if (this.locoW.walk <= 0.02)
           this.gaitPhase = (runA.time / runA.getClip().duration) % 1;
       }
@@ -2064,7 +2085,7 @@ export class Character {
       this.glbRoot.position.z += (tz - this.glbRoot.position.z) * k;
     }
     this.mixer.update(dt);
-    this.glbLifeLayer(anim, speed);
+    this.glbLifeLayer(anim, speed, dt);
     // Hair secondary motion: tips trail speed, sway with gait, lag turns.
     const hairAmp = this.glbVariant === 'vy' ? 1.7 : 0.45;
     const swayX = (Math.sin(this.gaitPhase * Math.PI * 2) * 0.009
@@ -2084,8 +2105,67 @@ export class Character {
    * climbing keep the authored clip untouched. This is what stops idle
    * reading as a frozen mannequin: breathing, weight shift, head drift.
    */
-  private glbLifeLayer(anim: string, speed = 0) {
+  /** Current direction of bone->child in character-group space
+   * (forward +Z, left +X), written into _pitchDir. */
+  private boneDir(name: string, childName: string): boolean {
+    const bone = this.glbBones.get(name), child = this.glbBones.get(childName);
+    if (!bone || !child) return false;
+    bone.updateWorldMatrix(true, false); child.updateWorldMatrix(true, false);
+    bone.getWorldPosition(_aimA); child.getWorldPosition(_pitchDir);
+    _pitchDir.sub(_aimA);
+    if (_pitchDir.lengthSq() < 1e-8) return false;
+    _pitchDir.normalize();
+    this.group.getWorldQuaternion(_aimQ).invert();
+    _pitchDir.applyQuaternion(_aimQ);
+    return true;
+  }
+  /** Rotate a bone so bone->child points along (dx,dy,dz) in group
+   * space, blended by weight. Minimal-twist delta, so palm/knee
+   * orientation from the clip survives; only the limb direction is
+   * corrected. This is what fixes poses local Euler offsets cannot
+   * reach reliably (bone local axes are not world-aligned). */
+  private aimBone(name: string, childName: string,
+    dx: number, dy: number, dz: number, weight: number) {
+    if (weight <= 0.001 || !this.boneDir(name, childName)) return;
+    const bone = this.glbBones.get(name)!;
+    if (!bone.parent) return;
+    this.group.getWorldQuaternion(_aimQ);
+    _aimA.set(dx, dy, dz).normalize().applyQuaternion(_aimQ); // target, world
+    _aimB.copy(_pitchDir).applyQuaternion(_aimQ); // current, world
+    _aimQ2.setFromUnitVectors(_aimB, _aimA);
+    if (weight < 1) { _aimQ.identity().slerp(_aimQ2, weight); _aimQ2.copy(_aimQ); }
+    bone.getWorldQuaternion(_aimQ);
+    _aimQ2.multiply(_aimQ); // desired world quat
+    bone.parent.getWorldQuaternion(_aimQ).invert();
+    bone.quaternion.copy(_aimQ.multiply(_aimQ2));
+  }
+  /** Aim a limb segment by sagittal pitch: pitch = atan2(z,-y) of the
+   * segment (0 = straight down, + = forward). Target pitch is
+   * pitch*k + m; lateral (x) component is scaled by latScale.
+   * Returns the target pitch. */
+  private aimPitch(name: string, childName: string, k: number, m: number,
+    latScale: number, weight: number): number {
+    if (!this.boneDir(name, childName)) return 0;
+    const pitch = Math.atan2(_pitchDir.z, -_pitchDir.y);
+    const target = pitch * k + m;
+    const x = clamp(_pitchDir.x * latScale, -0.85, 0.85);
+    const s = Math.sqrt(Math.max(0.05, 1 - x * x));
+    this.aimBone(name, childName, x, -s * Math.cos(target), s * Math.sin(target), weight);
+    return target;
+  }
+  private glbLifeLayer(anim: string, speed = 0, dt = 0) {
     const t = this.clock;
+    // Air-pose weight: ramps in fast on jump/fall, decays on landing
+    // so the correction never pops against the clip crossfade.
+    if (anim === 'jump' || anim === 'fall') {
+      this.airTime += dt;
+      this.fallTime = anim === 'fall' ? this.fallTime + dt : 0;
+      this.airW += (1 - this.airW) * (1 - Math.exp(-dt * 15));
+    } else {
+      this.airTime = 0; this.fallTime = 0;
+      this.airW *= Math.exp(-dt * 11);
+      if (this.airW < 0.01) this.airW = 0;
+    }
     const fading = t < this.glbFadeUntil;
     const rot = (name: string, x: number, y: number, z: number) => {
       const b = this.glbBones.get(name);
@@ -2159,41 +2239,94 @@ export class Character {
         rot('RightForeArm', elbow * (1 - 0.35 * asym), -0.07 * asym, 0);
       }
       if (anim === 'walk' || anim === 'run' || anim === 'sprint') {
-        // Secondary motion synced to the actual gait clip phase (the
-        // old layer used an unrelated clock, so counter-sway fought
-        // the mocap instead of selling weight transfer).
-        const gp = this.gaitPhase * Math.PI * 2;
-        const sway = Math.sin(gp);
+        // Gait phase normalized to the legs: phi=0 at left-foot max
+        // forward (heel strike), 0.25 left mid-stance, 0.5 right
+        // strike. Clip origins measured: walk 0.503, run 0.619. The
+        // old layer keyed sway off raw clip phase, ~0.2 cycle away
+        // from the legs, so counter-sway fought the mocap.
+        const runW = this.locoW.run;
+        const phi = this.gaitPhase - (0.503 + 0.116 * runW);
+        const legL = Math.cos(phi * Math.PI * 2); // +1: left leg forward
+        const midL = Math.sin(phi * Math.PI * 2); // +1: left mid-stance
+        // Arms trail the legs slightly (shoulder girdle lag).
+        const armL = Math.cos((phi - 0.05) * Math.PI * 2);
         const effort = clamp(speed / 4.6, 0.25, 1.25);
+        const sprintK = sstep(5.5, 8.2, speed);
         // Wrist lag + pronation (palms turn in toward the thigh as the
         // arm swings through; flat palms-forward hands read stiff).
-        rot('LeftHand', sway * 0.1, 0.14 + sway * 0.05, sway * 0.03);
-        rot('RightHand', -sway * 0.1, -0.14 + sway * 0.05, -sway * 0.03);
-        // pelvis roll + spine counter-rotation + head stabilization
+        rot('LeftHand', -armL * 0.11, 0.14 - armL * 0.05, -armL * 0.03);
+        rot('RightHand', armL * 0.11, -0.14 - armL * 0.05, armL * 0.03);
+        // Pelvis yaw follows the leg swing, spine counter-rotates,
+        // pelvis rolls toward the stance leg, head stays level.
         // Forward lean grows with speed (walk upright, sprint pitched
         // into the run); the mocap torso alone stayed near-vertical at
         // every speed, which read as gliding upright at sprint.
-        const lean = clamp((speed - 1.4) * 0.022, 0, 0.15);
-        rot('Hips', lean * 0.35, sway * 0.04 * effort, Math.cos(gp) * 0.034 * effort);
-        rot('Spine', 0.02 * effort + lean * 0.4, -sway * 0.05 * effort, -Math.cos(gp) * 0.024 * effort);
-        rot('Spine2', 0.015 + 0.075 * effort + lean * 0.45, sway * 0.04 * effort, 0);
-        rot('Neck', -0.02 * effort, -sway * 0.02 * effort, Math.cos(gp) * 0.012 * effort);
+        const lean = clamp((speed - 1.6) * 0.028, 0, 0.2);
+        rot('Hips', lean * 0.35, -legL * 0.045 * effort, midL * 0.03 * effort);
+        rot('Spine', 0.02 * effort + lean * 0.4, legL * 0.05 * effort, -midL * 0.022 * effort);
+        rot('Spine2', 0.015 + 0.06 * effort + lean * 0.45, legL * 0.045 * effort, 0);
+        rot('Spine1', 0.012 * effort, legL * 0.03 * effort, 0);
+        rot('Neck', -0.02 * effort - lean * 0.2, -legL * 0.02 * effort, -midL * 0.012 * effort);
         // head counter-bob at twice stride freq sells weight transfer
-        rot('Head', -0.01 - 0.03 * effort + Math.sin(gp * 2) * 0.012 * effort,
-          -sway * 0.018 * effort, Math.cos(gp) * 0.01 * effort);
-        // arm swing amplification + elbow pump (mocap arms hang stiff);
-        // slight L/R asymmetry so the swing is not metronome-mirrored
-        rot('LeftArm', sway * 0.1 * effort, 0, 0.02);
-        rot('RightArm', -sway * 0.088 * effort, 0, -0.02);
-        // clavicles roll/swing with the arm swing over the mocap:
-        // locked shoulders were a core stiff read in walk/run
-        rot('LeftShoulder', sway * 0.055 * effort, sway * 0.03 * effort,
-          Math.cos(gp) * 0.035 * effort);
-        rot('RightShoulder', -sway * 0.055 * effort, -sway * 0.03 * effort,
-          Math.cos(gp) * 0.035 * effort);
-        rot('Spine1', 0.012 * effort, -sway * 0.03 * effort, 0);
-        rot('LeftForeArm', -0.06 * effort - Math.max(0, sway) * 0.1 * effort, 0, 0);
-        rot('RightForeArm', -0.055 * effort - Math.max(0, -sway) * 0.09 * effort, 0, 0);
+        rot('Head', -0.01 - 0.03 * effort - lean * 0.3
+          + Math.sin(phi * Math.PI * 4) * 0.012 * effort,
+          -legL * 0.018 * effort, -midL * 0.01 * effort);
+        // Clavicles swing with the arms: locked shoulders were a core
+        // stiff read in walk/run.
+        rot('LeftShoulder', -armL * 0.05 * effort, -armL * 0.03 * effort,
+          midL * 0.03 * effort);
+        rot('RightShoulder', armL * 0.05 * effort, armL * 0.03 * effort,
+          midL * 0.03 * effort);
+        // Arm swing by aim, not Euler offsets. Measured mocap: walk
+        // elbows near-locked (mean 164/154 deg) with the right arm
+        // barely swinging; run hands never pass behind the hips
+        // (handFwd min +0.09/-0.04 m, swing amp 0.33 m vs walk 0.61)
+        // — held in front of the belly, the stiff/zombie pump.
+        // Amplify upper-arm pitch around a speed-dependent centre and
+        // set elbow bend from gait phase (bend grows as the hand
+        // comes forward), with slight L/R asymmetry. Weight leaves
+        // some mocap micro-motion; airW suppresses it on landing.
+        const aimW = 0.88 * (1 - this.airW);
+        const armK = 1.06 + runW * (0.34 + sprintK * 0.1);
+        const armM = -0.05 + runW * 0.49 + sprintK * 0.08;
+        const bendBase = 0.34 + runW * 0.91 + sprintK * 0.08;
+        const bendSwing = 0.14 + runW * 0.28;
+        for (const [side, leg] of [[1, armL], [-1, -armL]] as const) {
+          const arm = side > 0 ? 'LeftArm' : 'RightArm';
+          const fore = side > 0 ? 'LeftForeArm' : 'RightForeArm';
+          const hand = side > 0 ? 'LeftHand' : 'RightHand';
+          const asym = side > 0 ? 1 : 0.94;
+          const upper = this.aimPitch(arm, fore, armK * asym,
+            armM - leg * 0.07 * (1 - runW * 0.5), side > 0 ? 0.95 : 0.82, aimW);
+          // Elbow opens as the hand swings back past the hip and
+          // closes as it drives forward — a fixed bend keeps the
+          // forearm pointing forward all cycle (hands never behind
+          // the hips, the held-in-front pump).
+          const bend = (bendBase - leg * bendSwing) * asym;
+          this.aimPitch(fore, hand, 0, upper + bend, 0.9, aimW);
+        }
+        // Leg stride lengthening by aim: cadence is now human (see
+        // walkRate/runRate), so the foot must travel further per step
+        // or it skates. Amplify thigh pitch (more forward knee-drive
+        // than backward extension at sprint), deepen swing knee bend,
+        // and never let the knee lock straight (walk measured 180).
+        const thighK = 1.08 + runW * (0.2 + sprintK * 0.22);
+        for (const side of [1, -1] as const) {
+          const up = side > 0 ? 'LeftUpLeg' : 'RightUpLeg';
+          const shin = side > 0 ? 'LeftLeg' : 'RightLeg';
+          const foot = side > 0 ? 'LeftFoot' : 'RightFoot';
+          let thighPitch = 0, shinPitch = 0;
+          if (this.boneDir(up, shin))
+            thighPitch = Math.atan2(_pitchDir.z, -_pitchDir.y);
+          if (this.boneDir(shin, foot))
+            shinPitch = Math.atan2(_pitchDir.z, -_pitchDir.y);
+          const k = thighPitch > 0 ? thighK + sprintK * 0.18 : thighK - sprintK * 0.08;
+          const thigh = this.aimPitch(up, shin, k, 0,
+            1 - runW * 0.16, 0.9 * (1 - this.airW));
+          const bend = clamp((thighPitch - shinPitch)
+            * (1.04 + runW * 0.14 + sprintK * 0.1), 0.09, 2.15);
+          this.aimPitch(shin, foot, 0, thigh - bend, 1, 0.9 * (1 - this.airW));
+        }
         // Legs: mocap retarget splays the feet (measured walk toe-out
         // L +10..23°, run stance 0.33m vs 0.22m hips — the 'chân bè'
         // read from behind). Adduct the hips slightly and counter-yaw
@@ -2203,7 +2336,7 @@ export class Character {
         // Walk clip carries the toe-out; run clip is already near
         // neutral, so scale by walk weight or run goes toe-in.
         const legFix = effort * (0.25 + 0.75 * this.locoW.walk);
-        const adduct = 0.034 * legFix;
+        const adduct = 0.034 * legFix + 0.018 * runW * effort;
         rot('LeftUpLeg', 0, 0.06 * legFix, -adduct);
         rot('RightUpLeg', 0, -0.06 * legFix, adduct);
         rot('LeftFoot', 0, 0.085 * legFix, 0);
@@ -2211,16 +2344,18 @@ export class Character {
         // Toe roll: toes bend at push-off, flatten at heel strike, in
         // anti-phase per foot — a rigid shoe through stance is the
         // glide read even when the ankle clip is right.
-        const toeL = Math.max(0, Math.sin(gp + 2.2)) * 0.34 * effort;
-        const toeR = Math.max(0, Math.sin(gp + Math.PI + 2.2)) * 0.34 * effort;
+        // Toe-off at phi~0.45 (left) / 0.95 (right).
+        const toeL = Math.pow(Math.max(0, Math.cos((phi - 0.45) * Math.PI * 2)), 2) * 0.34 * effort;
+        const toeR = Math.pow(Math.max(0, Math.cos((phi - 0.95) * Math.PI * 2)), 2) * 0.34 * effort;
         rot('LeftToeBase', -toeL, 0, 0);
         rot('RightToeBase', -toeR, 0, 0);
         const hips = this.glbBones.get('Hips');
         if (hips) {
-          hips.position.x += sway * 0.02 * effort; // weight over stance foot
-          // vertical double-bounce: lowest at double support, rise at
-          // mid-stance — flat pelvis height is the glide/stiff read
-          hips.position.y += (Math.abs(Math.sin(gp)) - 0.62) * 0.014 * effort;
+          hips.position.x += midL * 0.018 * effort; // weight over stance foot
+          // vertical double-bounce: lowest at double support (phi 0/.5),
+          // rise at mid-stance — flat pelvis height is the glide read.
+          // Small: the clip already bobs 5-8 cm, this only phase-aligns.
+          hips.position.y += -Math.cos(phi * Math.PI * 4) * 0.007 * effort;
         }
       }
       // Turn lean (into the turn, scaled by speed) + accel/decel pitch:
@@ -2248,6 +2383,89 @@ export class Character {
         rot('LeftHand', 0, 0.22, 0.08);
         rot('RightHand', 0, -0.22, -0.08);
         rot('Head', 0.015, Math.sin(t * 0.4) * 0.045, 0);
+      }
+    }
+    if (this.airW > 0.01) {
+      // Air pose (jump/fall). The mocap clips raise both arms straight
+      // forward at chest height, elbows near-locked, legs symmetric
+      // and splayed (measured handFwd +0.55 m, handUp +0.43 m, stance
+      // 0.50 m — the zombie jump), and the fall clip then drops the
+      // hips 0.3 m+ into a crumple while still airborne. Aim limbs to
+      // a natural air pose instead: arms down and opened to the
+      // sides with bent elbows, legs tucked staggered (front knee up,
+      // trail leg extended back), opening wider and reaching down
+      // for landing as fall progresses. Standing jumps tuck both
+      // legs and open the arms more. Blend by fallTime; airW ramps
+      // the whole correction in/out so nothing pops.
+      const w = 0.96 * this.airW;
+      const fallK = anim === 'fall' ? sstep(0.02, 0.38, this.fallTime) : 0;
+      const runK = sstep(0.8, 2.5, speed); // 0 standing, 1 running jump
+      const longK = anim === 'fall' ? sstep(0.7, 1.4, this.fallTime) : 0;
+      const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
+      // [upperPitch, upperOut, elbowBend, foreOut] per side (L, R)
+      const armPose = (side: number) => {
+        const asym = side > 0 ? 1 : 0.88;
+        const jump: [number, number, number, number] = [
+          lerp(-0.02, -0.18 * asym, runK), lerp(0.58, 0.42 * asym, runK),
+          0.68 * asym, 0.3 * asym];
+        const fall: [number, number, number, number] = [
+          -0.12, (0.78 + longK * 0.27) * asym, 0.62 * asym, 0.5 * asym];
+        return jump.map((v, i) => lerp(v, fall[i], fallK)) as
+          [number, number, number, number];
+      };
+      const wobble = longK * Math.sin(t * 6.1) * 0.13; // balance flail, long fall only
+      for (const side of [1, -1] as const) {
+        const [pitch, out, bend, foreOut] = armPose(side);
+        const p = pitch + (side > 0 ? wobble : -wobble);
+        const dir = (pt: number, o: number): [number, number, number] =>
+          [side * Math.sin(o), -Math.cos(o) * Math.cos(pt), Math.cos(o) * Math.sin(pt)];
+        this.aimBone(side > 0 ? 'LeftArm' : 'RightArm',
+          side > 0 ? 'LeftForeArm' : 'RightForeArm', ...dir(p, out), w);
+        this.aimBone(side > 0 ? 'LeftForeArm' : 'RightForeArm',
+          side > 0 ? 'LeftHand' : 'RightHand', ...dir(p + bend, foreOut), w);
+        rot(side > 0 ? 'LeftHand' : 'RightHand', -0.12, side * 0.18, 0);
+      }
+      // [thighPitch, kneeBend, thighOut] per side (L front, R trail)
+      const legPose = (side: number) => {
+        const scissor = longK * Math.sin(t * 5.2) * 0.22 * side;
+        const jump: [number, number, number] = side > 0
+          ? [lerp(0.45, 0.72, runK), lerp(1.05, 1.32, runK), 0.06]
+          : [lerp(0.36, -0.3, runK), lerp(0.9, 0.3, runK), 0.07];
+        const fall: [number, number, number] = side > 0
+          ? [0.2 + scissor, 0.42, 0.09] : [0.04 - scissor, 0.3, 0.09];
+        return jump.map((v, i) => lerp(v, fall[i], fallK)) as
+          [number, number, number];
+      };
+      for (const side of [1, -1] as const) {
+        const [pitch, bend, out] = legPose(side);
+        const dir = (pt: number, o: number): [number, number, number] =>
+          [side * Math.sin(o), -Math.cos(o) * Math.cos(pt), Math.cos(o) * Math.sin(pt)];
+        this.aimBone(side > 0 ? 'LeftUpLeg' : 'RightUpLeg',
+          side > 0 ? 'LeftLeg' : 'RightLeg', ...dir(pitch, out), w);
+        this.aimBone(side > 0 ? 'LeftLeg' : 'RightLeg',
+          side > 0 ? 'LeftFoot' : 'RightFoot', ...dir(pitch - bend, out * 0.7), w);
+        // toes point down in the air, flatten toward landing
+        rot(side > 0 ? 'LeftFoot' : 'RightFoot', 0.34 * (1 - fallK * 0.75), 0, 0);
+      }
+      // Torso: slight forward pitch on the jump, opening up in fall;
+      // head keeps looking where it is going.
+      const torsoPitch = lerp(0.07, 0.09, fallK) * this.airW;
+      rot('Spine', torsoPitch * 0.5, 0, 0);
+      rot('Spine2', torsoPitch * 0.6, 0, 0);
+      rot('Head', -torsoPitch * 0.7 + fallK * 0.06, 0, 0);
+      // Hips height: physics moves the group, so the pelvis must stay
+      // at standing height relative to it — cancel the clips' rise
+      // (jump) and crumple drop (fall) instead of floating/sinking.
+      const hips = this.glbBones.get('Hips');
+      if (hips) {
+        hips.updateWorldMatrix(true, false);
+        hips.getWorldPosition(_aimA);
+        this.group.getWorldPosition(_aimB);
+        const target = ((this.glbVariant === 'vy' ? 0.9 : 0.95)
+          + (anim === 'jump' ? 0.03 : 0)) * this.group.scale.y;
+        hips.position.y += clamp(target - (_aimA.y - _aimB.y), -0.12, 0.85)
+          * this.airW;
+        hips.position.z += clamp(-(_aimA.z - _aimB.z), -0.2, 0.2) * this.airW;
       }
     }
     if (!fading && (anim === 'idle' || anim === 'crouch')) {

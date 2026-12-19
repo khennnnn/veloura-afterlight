@@ -663,6 +663,9 @@ export function insideAnyCollider(x: number, z: number, radius: number,
   colliders: AabbLike[], y = 0): boolean {
   return colliders.some(c => {
     if (y > (c.y1 ?? Infinity)) return false;
+    // Elevated solids (bridge deck/rails, stair treads) carry y0: a body
+    // whose head (~1.7m over feet y) passes underneath is not blocked.
+    if (y + 1.7 <= (c.y0 ?? 0)) return false;
     if (c.r !== undefined) {
       const rr = c.r + radius - COLLIDER_EPS;
       return (x - c.x) ** 2 + (z - c.z) ** 2 < rr * rr;
@@ -680,7 +683,7 @@ export function insideAnyCollider(x: number, z: number, radius: number,
 }
 export function resolveColliderPocket(pos: { x: number; z: number }, radius: number,
   colliders: AabbLike[], y = 0): boolean {
-  const relevant = colliders.filter(c => !(y > (c.y1 ?? Infinity)));
+  const relevant = colliders.filter(c => !(y > (c.y1 ?? Infinity)) && !(y + 1.7 <= (c.y0 ?? 0)));
   if (!insideAnyCollider(pos.x, pos.z, radius, relevant, y)) return false;
   const ox = pos.x, oz = pos.z;
   for (let pass = 0; pass < 8; pass++) {

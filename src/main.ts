@@ -21,6 +21,11 @@ const menuBackdrop=document.getElementById('menuBackdrop')||el(
  `<div id="menuBackdrop" aria-hidden="true"><img class="menu-backdrop-art" src="${assetUrl('/assets/menu-backdrop.webp')}" alt=""/><div class="menu-backdrop-vignette"></div></div>`);
 if(!menuBackdrop.isConnected)app.appendChild(menuBackdrop);
 const game=new Game(app);(window as any).veloura=game;
+// Background preload from menu open: the world builds in small slices
+// behind the static backdrop (no 3D render/sim in menu, interaction
+// briefly holds slices), so entering needs no loading screen — the
+// entry click boosts the build to finish behind the intro instead.
+game.setBootBudget(2);
 // No crossfade: backdrop stays for the whole menu session.
 const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 // Bộ icon line nguyên bản vẽ tay cho VELOURA (stroke 24×24, không emoji, không icon font).
@@ -178,7 +183,9 @@ const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;cons
 // Lightweight by design: one overlay, CSS opacity/transform only (GPU
 // compositor), no canvas/video/particles. Shows when ENTERING the game
 // (solo / create room / join / recent room), every entry, before play
-// is revealed — never on web/menu open. Skippable by click/key, with
+// is revealed — never on web/menu open. There is no loading screen:
+// the world preloads behind the menu and finishes behind this intro.
+// Skippable by click/key, with
 // no on-screen skip hint text; can be turned off in Settings
 // (localStorage veloura-intro='off') and replayed manually there.
 const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giới thiệu KVC STUDIO">
@@ -323,19 +330,16 @@ function hideIntro(){
  removeEventListener('keydown',introKeySkip,true);
  document.removeEventListener('visibilitychange',introVisibility);
  const resolve=introDoneResolve;introDoneResolve=null;resolve?.();}
-/** Entry intro: resolves when the intro ends or is skipped. Pauses local
- *  simulation while it plays; an online connection started before this
- *  keeps connecting/receiving snapshots underneath, so the room and the
- *  save are never at risk. Only entry handlers call this — reconnect,
- *  pause/resume and returning to the menu never replay it. */
+/** Entry intro: resolves when the intro ends or is skipped. runEntry
+ *  owns the sim pause for the whole intro -> HUD sequence; the world
+ *  build and room connection finish behind the intro. Only entry
+ *  handlers call this — reconnect, pause/resume and returning to the
+ *  menu never replay it. */
 async function playEntryIntro(){
  if(localStorage.getItem('veloura-intro')==='off')return;
  if(!introEl.classList.contains('hidden'))return;
- const wasPaused=game.paused;
- game.paused=true;
  showIntro();
- await new Promise<void>(resolve=>{introDoneResolve=resolve;});
- game.paused=wasPaused;}
+ await new Promise<void>(resolve=>{introDoneResolve=resolve;});}
 let introHiddenSince=0,introHiddenMs=0;
 function introVisibility(){
  // Pause the CSS sequence with the clock while the tab is hidden, so the
@@ -589,98 +593,139 @@ function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');me
  if(lock)relock();}
 let entryBusy=false; // one entry (and one intro) at a time, double-click safe
 let entrySeq=0; // bumped on cancel so a stale entry can never clobber a new one
-// Immediate entry feedback: shown in the same click frame, under the
-// intro (z 89 < 90) so it is what remains if the world is still
-// building after the intro ends — never a silent dead menu.
+// No loading screen in the normal flow: the world preloads in the
+// background from menu open (static backdrop, small boot slices, no
+// 3D render/sim in menu), the entry click plays the 5.8s intro while
+// the build/room connection finishes behind it, then HUD/lobby.
+// entryWait is ONLY a post-intro fallback: minimal wait first, full
+// progress/retry screen only if the wait runs long or errors.
 const entryWait=el(`<div id="entryWait" class="hidden" role="status" aria-live="polite"><div class="entry-wait-brand">VELOURA<span>AFTERLIGHT</span></div><div class="entry-wait-bar"><i id="entryWaitBar"></i></div><p id="entryWaitText">Đang dựng Vịnh Dương…</p><div id="entryWaitActions" class="hidden"><button id="entryRetry">Thử lại</button><button id="entryBack" class="ghost">Về menu</button></div></div>`);
 app.appendChild(entryWait);
 const ENTRY_TIMEOUT_MS=240000;
 const ENTRY_STALL_MS=25000;
-let entryWaitDismissed=false;
+const ENTRY_FULL_WAIT_MS=15000; // post-intro wait longer than this -> full screen
+let entryPhase:'idle'|'intro'|'wait'|'done'|'error'='idle';
+const setEntryPhase=(phase:typeof entryPhase)=>{entryPhase=phase;app.dataset.entryPhase=phase;};
+setEntryPhase('idle');
 $('#entryRetry').addEventListener('click',()=>location.reload());
 $('#entryBack').addEventListener('click',()=>{
  // Cancel for real: the old handler only hid the overlay, leaving
  // entryBusy=true and every entry button disabled forever — the next
- // solo click then died silently on the menu (live P0).
- entrySeq++;entryBusy=false;entryWaitDismissed=true;
- entryWait.classList.add('hidden');hideIntro();setEntryButtons(null);});
+ // solo click then died silently on the menu (live P0). Also leave
+ // any half-entered online session so the menu is truly the menu.
+ entrySeq++;entryBusy=false;setEntryPhase('idle');
+ entryWait.classList.add('hidden');entryWait.classList.remove('minimal');
+ hideIntro();setEntryButtons(null);
+ if(game.playing||game.mode==='online')quitToMenu(false);
+ else game.paused=false;});
 function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  for(const id of ['#solo','#create','#join','#recent']){
   const b=$(id) as HTMLButtonElement;
   if(busyBtn){if(!b.dataset.label)b.dataset.label=b.innerHTML;b.disabled=true;}
   else{b.disabled=false;if(b.dataset.label){b.innerHTML=b.dataset.label;delete b.dataset.label;}}}
  if(busyBtn)(busyBtn as HTMLButtonElement).textContent=label;}
-/** Entry flow (solo/create/join): feedback + intro in the click frame,
- *  connection and world build run in parallel behind it. The old flow
- *  awaited whenWorldReady() BEFORE any feedback, so on a weak machine
- *  clicking looked like nothing happened for the whole boot. Bounded
- *  by a timeout with a visible error and buttons restored. */
-async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void){
- if(entryBusy){ // never a silent dead click: resurface the wait screen
-  entryWaitDismissed=false;entryWait.classList.remove('hidden');
-  toast('Đang vào Vịnh Dương, đợi một chút nhé.');return;}
- const seq=++entrySeq;entryBusy=true;entryWaitDismissed=false;
+/** Entry flow (solo/create/join/recent): click feedback + intro in
+ *  the click frame; world build (preloaded since menu open, boosted
+ *  now) and room connection finish behind the intro. No loading
+ *  screen unless the intro ends first: then a minimal wait, escalated
+ *  to the full progress screen only on a long wait or an error.
+ *  Bounded by a timeout with a visible error and buttons restored. */
+async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void,online=false){
+ if(entryBusy)return; // intro/wait overlay already on screen is the feedback
+ const seq=++entrySeq;entryBusy=true;setEntryPhase('intro');
  setEntryButtons(btn,label);
  const waitText=$('#entryWaitText') as HTMLElement;
  const waitBar=$('#entryWaitBar') as HTMLElement;
  const waitActions=$('#entryWaitActions') as HTMLElement;
- waitActions.classList.add('hidden');
- waitText.textContent=label+'…';
- entryWait.classList.remove('hidden');
- game.boostBoot();
- // Real progress (bar % + stage name) + stall watchdog: entry must
- // never sit on an unexplained spinner forever. If boot progress
- // stops advancing (or boot throws), say so and offer retry/menu
- // while still letting a slow-but-alive build finish underneath.
- let lastProgress=-1,lastProgressAt=performance.now();
- const progressTick=setInterval(()=>{
-  if(seq!==entrySeq){clearInterval(progressTick);return;}
-  if(!entryWaitDismissed)entryWait.classList.remove('hidden');
-  if(game.worldReady)return;
+ const retryBtn=$('#entryRetry') as HTMLElement;
+ const wasPaused=game.paused;game.paused=true; // sim frozen loading->intro->HUD
+ game.boostBoot(); // finish the background build at full throughput
+ const roomReady=()=>!online||(game.net.status==='connected'&&!!game.net.code);
+ const entryError=()=>game.bootError?'boot-failed: '+game.bootError
+  :online&&game.net.status==='error'
+   ?'room-failed: '+(game.net.lastError||game.netError||'Không kết nối được phòng.'):null;
+ // Watchdog: a terminal boot/room error interrupts the intro instead
+ // of making the player watch it out, and drives the fallback UI
+ // (minimal wait -> full progress screen on long wait/stall/error).
+ let waitSince=0,lastProgress=-1,lastProgressAt=performance.now();
+ const watchdog=setInterval(()=>{
+  if(seq!==entrySeq){clearInterval(watchdog);return;}
+  if(entryPhase==='intro'){
+   if(entryError())hideIntro(); // resolves the intro await below
+   return;}
+  if(entryPhase!=='wait')return;
   const pct=Math.round(Math.max(0,Math.min(1,game.bootProgress))*100);
   waitBar.style.width=pct+'%';
-  if(game.bootError){
-   waitText.textContent='Dựng thế giới gặp lỗi: '+game.bootError;
-   waitActions.classList.remove('hidden');return;}
   if(game.bootProgress>lastProgress+.001){
-   lastProgress=game.bootProgress;lastProgressAt=performance.now();
-   waitActions.classList.add('hidden');}
-  const stalled=performance.now()-lastProgressAt>ENTRY_STALL_MS;
-  waitText.textContent=stalled
-   ?'Dựng thế giới đang chậm bất thường ('+pct+'% — '+game.bootStageLabel+'). Bạn có thể đợi tiếp hoặc thử lại.'
-   :game.bootStageLabel+'… '+pct+'%';
-  waitActions.classList.toggle('hidden',!stalled);
+   lastProgress=game.bootProgress;lastProgressAt=performance.now();}
+  const stalled=!game.worldReady&&performance.now()-lastProgressAt>ENTRY_STALL_MS;
+  const full=performance.now()-waitSince>ENTRY_FULL_WAIT_MS||stalled;
+  entryWait.classList.toggle('minimal',!full);
+  retryBtn.classList.toggle('hidden',!full);
+  waitText.textContent=!game.worldReady
+   ?stalled
+    ?'Dựng thế giới đang chậm bất thường ('+pct+'% — '+game.bootStageLabel+'). Bạn có thể đợi tiếp hoặc thử lại.'
+    :full?game.bootStageLabel+'… '+pct+'%':'Đang vào Vịnh Dương…'
+   :full?'Đang kết nối phòng…':'Đang vào Vịnh Dương…';
  },150) as any;
+ const showFullWait=(text:string)=>{
+  setEntryPhase('error');
+  entryWait.classList.remove('hidden','minimal');
+  waitActions.classList.remove('hidden');retryBtn.classList.remove('hidden');
+  waitText.textContent=text;};
  try{
-  const introP=playEntryIntro();
   if(start()===false)throw new Error('join-rejected');
-  let timer=0;
-  const timeout=new Promise<never>((_,rej)=>{timer=setTimeout(()=>rej(new Error('entry-timeout')),ENTRY_TIMEOUT_MS) as any;});
-  try{await Promise.race([Promise.all([introP,game.whenWorldReady()]),timeout]);}
-  finally{clearTimeout(timer);}
-  if(seq!==entrySeq||entryWaitDismissed)return; // cancelled / back to menu
-  waitBar.style.width='100%';
+  const introP=playEntryIntro();
+  await introP;
+  if(seq!==entrySeq)return; // cancelled / back to menu
+  // Intro over: enter at once if the background work is done — the
+  // normal path never shows any wait screen at all.
+  if(!game.worldReady||!roomReady()){
+   const err=entryError();if(err)throw new Error(err);
+   setEntryPhase('wait');waitSince=performance.now();
+   lastProgress=game.bootProgress;lastProgressAt=performance.now();
+   entryWait.classList.add('minimal');
+   waitActions.classList.remove('hidden');retryBtn.classList.add('hidden');
+   waitText.textContent='Đang vào Vịnh Dương…';
+   entryWait.classList.remove('hidden');
+   let timer=0;
+   const timeout=new Promise<never>((_,rej)=>{timer=setTimeout(()=>rej(new Error('entry-timeout')),ENTRY_TIMEOUT_MS) as any;});
+   const roomP=online?new Promise<void>((resolve,reject)=>{
+    const tick=()=>{
+     if(seq!==entrySeq){resolve();return;}
+     if(roomReady()){resolve();return;}
+     const e=entryError();if(e){reject(new Error(e));return;}
+     setTimeout(tick,120);};
+    tick();}):Promise.resolve();
+   try{await Promise.race([Promise.all([game.whenWorldReady(),roomP]),timeout]);}
+   finally{clearTimeout(timer);}
+   if(seq!==entrySeq)return; // cancelled while waiting
+  }
+  entryWait.classList.add('hidden');entryWait.classList.remove('minimal');
+  setEntryPhase('done');
+  game.paused=wasPaused;
   finish();
  }catch(e:any){
   if(seq!==entrySeq)return;
   hideIntro();
-  if(e?.message==='entry-timeout'){
-   waitText.textContent='Dựng thế giới quá lâu trên máy này. Thử lại hoặc về menu nhé.';
-   waitActions.classList.remove('hidden');
-   entryWait.classList.remove('hidden');
+  const msg=String(e?.message||'');
+  if(msg==='join-rejected'){ // toast already shown; stay on the menu
+   setEntryPhase('idle');game.paused=wasPaused;}
+  else if(msg==='entry-timeout'){
+   showFullWait('Dựng thế giới quá lâu trên máy này. Thử lại hoặc về menu nhé.');
    toast('Dựng thế giới quá lâu. Bấm Thử lại để tải lại trang.');}
-  else if(String(e?.message||'').startsWith('boot-failed')){
-   waitText.textContent='Dựng thế giới gặp lỗi: '+game.bootError;
-   waitActions.classList.remove('hidden');
-   entryWait.classList.remove('hidden');}
-  else if(e?.message!=='join-rejected')toast('Không vào được game: '+(e?.message||'lỗi không rõ')+'. Thử lại nhé.');
+  else if(msg.startsWith('boot-failed')){
+   showFullWait('Dựng thế giới gặp lỗi: '+game.bootError);
+   toast('Dựng thế giới gặp lỗi. Bấm Thử lại để tải lại trang.');}
+  else if(msg.startsWith('room-failed')){
+   showFullWait(msg.slice('room-failed: '.length)+' Thử lại hoặc về menu nhé.');
+   toast('Chưa vào được phòng. Kiểm tra mã/mạng rồi thử lại.');}
+  else{
+   showFullWait('Không vào được game: '+(msg||'lỗi không rõ')+'. Thử lại hoặc về menu nhé.');
+   toast('Không vào được game: '+(msg||'lỗi không rõ')+'. Thử lại nhé.');}
  }finally{
-  clearInterval(progressTick);
-  if(seq===entrySeq){
-   if(!game.bootError&&entryWaitDismissed===false)entryWait.classList.add('hidden');
-   if(game.worldReady)entryWait.classList.add('hidden');
-   setEntryButtons(null);
-   entryBusy=false;}}}
+  clearInterval(watchdog);
+  if(seq===entrySeq){setEntryButtons(null);entryBusy=false;}}}
 $('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;
  try{identity();}catch{/* name/avatar save must never block entry */}
  void runEntry($('#solo'),'Đang vào Vịnh Dương',()=>{},()=>{game.startSolo();enterGame(true);});});
@@ -691,14 +736,14 @@ $('#create').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())retu
   // Connect immediately, intro over it: the room is never delayed or
   // lost behind the intro or the world build.
   game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);},
-  ()=>{enterGame();showLobby();});});
+  ()=>{enterGame();showLobby();},true);});
 $('#join').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
  input('#joinCode').value=code;const id=identity();
  void runEntry($('#join'),'Đang tham gia phòng '+code,()=>{
   if(!game.net.join(code,id.name,id.avatar,game.appearance)){toast('Chưa tham gia được phòng '+code+'. Kiểm tra mã/mạng rồi thử lại.');return false;}
   game.startOnline();},
-  ()=>{enterGame();showLobby();});});
+  ()=>{enterGame();showLobby();},true);});
 $('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
 function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');lobbySig='';renderLobby();}
