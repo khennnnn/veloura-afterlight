@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { assetUrl } from '../core/assetVersion';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+// GLTFLoader + MeshoptDecoder + SkeletonUtils are imported lazily in
+// loadCharAsset: the GLB itself already loads async behind the procedural
+// fallback, so their parse cost must not sit in the menu-boot bundle.
 import type { Appearance } from '../../shared/protocol';
 import { AnimationStateMachine } from '../core/systems';
 
@@ -1039,19 +1039,27 @@ interface Pose {
   shinLX: number; shinRX: number; footLX: number; footRX: number; footLY: number; footRY: number;
   breath: number;
 }
-function restPose(): Pose {
-  return {
-    bodyX: 0, bodyY: 0, bodyRX: 0, bodyRY: 0, bodyRZ: 0,
-    hipsRY: 0, hipsRZ: 0, chestRX: 0.015, chestRY: 0, chestRZ: 0,
-    headRX: 0, headRY: 0, headRZ: 0,
-    armLX: 0.03, armLY: 0.14, armLZ: -0.125, armRX: 0.03, armRY: -0.14, armRZ: 0.125,
-    foreLX: -0.24, foreLZ: 0.03, foreRX: -0.21, foreRZ: -0.03,
-    handLX: -0.05, handLY: 0, handLZ: 0, handRX: -0.05, handRY: 0, handRZ: 0,
-    legLX: 0, legLZ: -0.025, legRX: 0, legRZ: 0.025,
-    shinLX: 0.03, shinRX: 0.03, footLX: 0, footRX: 0, footLY: -0.05, footRY: 0.05,
-    breath: 0,
-  };
-}
+const REST_POSE: Pose = {
+  bodyX: 0, bodyY: 0, bodyRX: 0, bodyRY: 0, bodyRZ: 0,
+  hipsRY: 0, hipsRZ: 0, chestRX: 0.015, chestRY: 0, chestRZ: 0,
+  headRX: 0, headRY: 0, headRZ: 0,
+  armLX: 0.03, armLY: 0.14, armLZ: -0.125, armRX: 0.03, armRY: -0.14, armRZ: 0.125,
+  foreLX: -0.24, foreLZ: 0.03, foreRX: -0.21, foreRZ: -0.03,
+  handLX: -0.05, handLY: 0, handLZ: 0, handRX: -0.05, handRY: 0, handRZ: 0,
+  legLX: 0, legLZ: -0.025, legRX: 0, legRZ: 0.025,
+  shinLX: 0.03, shinRX: 0.03, footLX: 0, footRX: 0, footLY: -0.05, footRY: 0.05,
+  breath: 0,
+};
+function restPose(): Pose { return { ...REST_POSE }; }
+// Damping rate per pose key (moving, still), precomputed once: the
+// per-update loop used to Object.keys() the target pose and run four
+// regexes per key (~42 keys) every frame on the procedural path.
+const POSE_DAMP: [string, number, number][] = Object.keys(REST_POSE).map(key =>
+  key === 'breath' ? [key, 30, 30]
+  : /^(leg|shin|foot|bodyY)/.test(key) ? [key, 58, 16]
+  : /^(arm|fore|hand)/.test(key) ? [key, 42, 14]
+  : /^head/.test(key) ? [key, 16, 16]
+  : [key, 30, 11]);
 
 // Head profile (head-local: chin ~0.02, crown ~0.26, pivot at skull base).
 const HEAD_RINGS: Ring[] = [
@@ -1089,17 +1097,27 @@ type CharVariant = 'minh' | 'vy';
 function variantFor(a: Appearance): CharVariant {
   return a.hairStyle === 2 || a.hairStyle === 4 ? 'vy' : 'minh';
 }
-interface CharAsset { scene: THREE.Group; animations: THREE.AnimationClip[] }
+interface CharAsset {
+  scene: THREE.Group; animations: THREE.AnimationClip[];
+  clone: (source: THREE.Object3D) => THREE.Object3D;
+}
 const assetCache = new Map<string, Promise<CharAsset>>();
 function loadCharAsset(variant: CharVariant, lod = false): Promise<CharAsset> {
   const key = lod ? `${variant}-lod` : variant;
   let hit = assetCache.get(key);
   if (!hit) {
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
     const base = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
-    hit = loader.loadAsync(assetUrl(`${base}assets/character/${key}.glb`))
-      .then(g => ({ scene: g.scene as THREE.Group, animations: g.animations }));
+    hit = (async () => {
+      const [{ GLTFLoader }, { MeshoptDecoder }, { clone }] = await Promise.all([
+        import('three/examples/jsm/loaders/GLTFLoader.js'),
+        import('three/examples/jsm/libs/meshopt_decoder.module.js'),
+        import('three/examples/jsm/utils/SkeletonUtils.js'),
+      ]);
+      const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      const g = await loader.loadAsync(assetUrl(`${base}assets/character/${key}.glb`));
+      return { scene: g.scene as THREE.Group, animations: g.animations, clone };
+    })();
     // A failed load must not poison the cache for the next character.
     hit.catch(() => assetCache.delete(key));
     assetCache.set(key, hit);
@@ -1127,11 +1145,17 @@ const CLIP_MAP: Record<string, { clip: string; y?: number; z?: number }> = {
 // geometry, so rate ∝ speed (the old speed/1.55, speed/4.1) gave a
 // 192 spm shuffle at walk-label 2.6 m/s and 312 spm at sprint 8.2.
 // Real gait lengthens stride and raises cadence only modestly; the
-// life layer amplifies thigh/arm swing to lengthen the stride, and
-// these rates keep cadence human: walk 1.8 -> ~121 spm, run 4.6 ->
-// ~168 spm, sprint 8.2 -> ~216 spm (measured, tests/loco-measure.mjs).
-const walkRate = (speed: number) => clamp(0.52 + speed * 0.3, 0.55, 1.34);
-const runRate = (speed: number) => clamp(0.62 + speed * 0.082, 0.72, 1.28);
+// life layer amplifies thigh/arm swing to lengthen the stride. The
+// previous rates (walk 122 / run 168 / sprint 216 spm) left the
+// stance foot skating forward at 15-32% of ground speed (skate p50
+// 0.85/0.82/0.72, tests/loco-measure.mjs) — the glide read. These
+// rates trade a little cadence for foot lock: walk 1.8 -> ~128 spm,
+// run 4.6 -> ~189 spm, sprint 8.2 -> ~254 spm (step ~0.84/1.46/
+// 1.93 m, all human for those speeds), with the thigh aim below
+// lengthening stride the rest of the way. Measured after: skate p50
+// walk 0.97/0.91, run 1.00/0.96, sprint 0.96/0.86.
+const walkRate = (speed: number) => clamp(0.58 + speed * 0.3, 0.6, 1.32);
+const runRate = (speed: number) => clamp(0.63 + speed * 0.107, 0.75, 1.52);
 function clipRate(anim: string, speed: number): number {
   switch (anim) {
     case 'walk': return walkRate(speed);
@@ -1164,6 +1188,7 @@ export class Character {
   private footL = new THREE.Group(); private footR = new THREE.Group();
   private eyeL: THREE.Mesh | null = null; private eyeR: THREE.Mesh | null = null;
   private pose: Pose = restPose();
+  private poseTarget: Pose = restPose(); // reused target, reset per update
   private clock = Math.random() * 10;
   private charName = '';
   private materials: THREE.Material[] = [];
@@ -1206,6 +1231,12 @@ export class Character {
   private airW = 0;
   private airTime = 0;
   private fallTime = 0;
+  // Landing absorption: dip timer/amp set on air->ground transition,
+  // scaled by how long the fall lasted (a hop barely dips, a long
+  // fall crouches). Without it the body snapped from fall pose to
+  // full-height gait in one crossfade — feet planted, no weight.
+  private landT = 1;
+  private landAmp = 0;
   private prevYaw: number | null = null;
   private yawRate = 0;
   private prevSpeedSm = 0;
@@ -1216,6 +1247,7 @@ export class Character {
   private accessoryMats: THREE.Material[] = [];
   private accessoryDetailStart = -1;
   private loadToken = 0;
+  private assetRetries = 0;
   private glbLod = false;
   private glbOnly = false;
   private forcedLod = false;
@@ -1463,10 +1495,22 @@ export class Character {
     this.glbState = 'loading';
     loadCharAsset(variant, this.glbLod).then(asset => {
       if (this.disposed || token !== this.loadToken) return;
+      this.assetRetries = 0;
       this.attachAsset(asset, variant);
     }).catch(() => {
       if (this.disposed || token !== this.loadToken) return;
       this.glbState = 'error'; // procedural fallback stays on screen
+      // A transient failure (offline during menu preload, server restart
+      // mid-deploy) used to pin the procedural fallback for the whole
+      // session. Retry a few times with backoff; the asset cache already
+      // evicted the failed promise, so this is a real refetch.
+      if (this.assetRetries < 3) {
+        this.assetRetries++;
+        setTimeout(() => {
+          if (!this.disposed && token === this.loadToken && this.glbState === 'error')
+            this.beginAssetLoad();
+        }, 5000 * this.assetRetries);
+      }
     });
   }
   /** Distance LOD: hero GLB near, simplified GLB past 24 m (hysteresis
@@ -1496,7 +1540,7 @@ export class Character {
     }).catch(() => { this.lodSwitching = false; });
   }
   private attachAsset(asset: CharAsset, variant: CharVariant) {
-    const root = cloneSkinned(asset.scene) as THREE.Group;
+    const root = asset.clone(asset.scene) as THREE.Group;
     root.userData.sharedAsset = true;
     this.glbRoot = root;
     this.glbVariant = variant;
@@ -1552,6 +1596,11 @@ export class Character {
     this.nameTag.position.y = variant === 'vy' ? 1.88 : 1.94;
     this.applyGlbAppearance();
     this.buildGlbAccessories();
+    // Trim small casters on EVERY attach (initial load, LOD switch,
+    // variant change): Game's one-shot trim flag never re-ran after a
+    // preset LOD swap, so Medium inherited 18 caster meshes / ~53k
+    // shadow triangles from fingers/seams/accessories.
+    this.trimShadowCasters(4000);
     this.currentClip = '';
     this.updateGlb(0, this.lastAnim, this.lastSpeed, true);
   }
@@ -1566,13 +1615,15 @@ export class Character {
         clamp(c.g / Math.max(b.g, 1e-4), lo, hi),
         clamp(c.b / Math.max(b.b, 1e-4), lo, hi));
     };
-    // The skin atlas is already a warm tan; the stock factor multiplies a
-    // second saturated orange over it. Desaturate + rebalance toward blue
-    // so the result reads as skin, not spray tan, at any chosen tone.
+    // r14 screenshot gate: the old 0.62 desaturate + 1.2 blue gain washed
+    // the warm stock factor (0.888,0.672,0.451) to near-grey dddadc, so
+    // face/hands rendered statue-white next to tan NPCs at the default
+    // #c98d64 tone. The atlas is pale, not a second saturated orange, so
+    // only a light rebalance is needed to keep chroma at any chosen tone.
     const skinCorrect = (c: THREE.Color) => {
       const lum = c.r * 0.35 + c.g * 0.45 + c.b * 0.2;
-      c.lerp(new THREE.Color(lum, lum, lum), 0.62);
-      c.r *= 0.95; c.g *= 1.03; c.b *= 1.2;
+      c.lerp(new THREE.Color(lum, lum, lum), 0.15);
+      c.r *= 1.0; c.g *= 1.0; c.b *= 1.05;
       return c.multiplyScalar(0.98);
     };
     for (const m of this.glbMats) {
@@ -1885,6 +1936,35 @@ export class Character {
       ], { seg: 28, exp: 2.3, capTop: true, uvRep: 2.4 }), straw);
       crown.castShadow = true;
       head.add(crown);
+    } else if (head && a.hat === 3) {
+      // Beanie (wardrobe 'Mũ len'): ribbed knit dome + folded band. This
+      // used to ship as hat:2 and render as the straw hat.
+      const knit = M(mat('#4a5568', 0.98, { tex: 'weave', repeat: 5 }));
+      const knitDark = M(mat('#39424f', 0.98, { tex: 'weave', repeat: 5 }));
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.62), knit);
+      dome.scale.set(0.112, 0.118, 0.12);
+      put(head, dome, [0, 0.088, -0.012], [-0.04, 0, 0], true);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(1, 1.02, 0.038, 28), knitDark);
+      band.scale.set(0.111, 1, 0.119);
+      put(head, band, [0, 0.06, -0.012], [-0.04, 0, 0], true);
+      for (let i = -3; i <= 3; i++)
+        this.detail(seam(head, [[i * 0.028, 0.042, 0.1 - Math.abs(i) * 0.012],
+          [i * 0.03, 0.078, 0.102 - Math.abs(i) * 0.013]], 0.0016, knit));
+    } else if (head && a.hat === 4) {
+      // Helmet (wardrobe 'Mũ bảo hiểm'): hard shell + rim + chin strap.
+      // This used to ship as hat:3, which no renderer branch drew.
+      const shellM = M(mat('#b8402f', 0.32, { metal: 0.08 }));
+      const trimM = M(mat('#26262a', 0.7));
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.6), shellM);
+      dome.scale.set(0.124, 0.13, 0.132);
+      put(head, dome, [0, 0.092, -0.014], [-0.05, 0, 0], true);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(1, 1.01, 0.016, 32), trimM);
+      rim.scale.set(0.125, 1, 0.133);
+      put(head, rim, [0, 0.068, -0.014], [-0.05, 0, 0], true);
+      rbox(head, [0.09, 0.008, 0.045], 0.003, trimM, [0, 0.072, 0.128], [0.16, 0, 0], true);
+      for (const sd of [-1, 1])
+        seam(head, [[sd * 0.112, 0.062, -0.01], [sd * 0.082, -0.03, 0.028],
+          [sd * 0.02, -0.078, 0.045]], 0.004, trimM);
     }
     // The male asset has no eyelash mesh, so a thin upper-lash seam
     // still defines his eye opening; the female asset ships real lashes.
@@ -1968,7 +2048,24 @@ export class Character {
         this.buildBackpack(a.backpack, M(mat('#9aa0a4', 0.38, { metal: 0.75, desat: 0 })), M, spine);
       }
     }
-    if (a.accessory > 0) {
+    if (head && a.accessory === 2) {
+      // Cloth mask (wardrobe 'Khẩu trang'): pleated panel + ear loops.
+      // accessory:2 used to fall into the watch branch below.
+      const maskM = M(mat('#7fa3a8', 0.95, { tex: 'weave', repeat: 3 }));
+      const maskDark = M(mat('#64868c', 0.95, { tex: 'weave', repeat: 3 }));
+      // z must clear the nose/cheeks (glasses sit at z 0.099); the first
+      // cut at z 0.084 was sunk inside the face and invisible in shots.
+      rbox(head, [0.088, 0.064, 0.014], 0.008, maskM, [0, -0.02, 0.112], [0.16, 0, 0], true);
+      for (const sd of [-1, 1]) {
+        rbox(head, [0.045, 0.058, 0.01], 0.006, maskM,
+          [sd * 0.055, -0.016, 0.084], [0.1, sd * 0.62, 0], true);
+        seam(head, [[sd * 0.072, 0.004, 0.058], [sd * 0.084, 0.03, -0.005],
+          [sd * 0.074, -0.032, 0.042]], 0.0018, maskDark);
+      }
+      for (const py of [-0.006, -0.024])
+        rbox(head, [0.08, 0.0035, 0.004], 0.0015, maskDark, [0, py, 0.121], [0.16, 0, 0]);
+    }
+    if (a.accessory === 1) {
       const wrist = holder('LeftHand', [0, -0.03, 0]);
       if (wrist) {
         const band = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 10, 24),
@@ -1982,10 +2079,18 @@ export class Character {
         wrist.add(face);
       }
     }
+    this.trimShadowCasters(4000); // rebuilt accessories must not re-add small casters
   }
   private updateGlb(dt: number, anim: string, speed: number, snap = false) {
     if (!this.mixer || !this.glbRoot) return;
     const spec = CLIP_MAP[anim] ?? CLIP_MAP.idle;
+    // Air -> ground: start the landing dip (fallTime still holds the
+    // finished fall's duration; the life layer resets it below).
+    if (!snap && (this.prevAnim === 'jump' || this.prevAnim === 'fall')
+      && anim !== 'jump' && anim !== 'fall') {
+      this.landT = 0;
+      this.landAmp = clamp(0.3 + this.fallTime * 1.1, 0.3, 1);
+    }
     const loco = anim === 'idle' || anim === 'walk' || anim === 'run'
       || anim === 'sprint';
     // Turn rate + acceleration for lean (group yaw is set by the game
@@ -2086,6 +2191,23 @@ export class Character {
     }
     this.mixer.update(dt);
     this.glbLifeLayer(anim, speed, dt);
+    if (this.landT < 1) {
+      // Landing absorption over ~0.3 s: root drops, knees/spine give,
+      // then recover. Feet stay planted (root drop is small vs the
+      // knee bend), so the weight reads without foot penetration.
+      this.landT = Math.min(1, this.landT + dt / 0.3);
+      const dip = Math.sin(this.landT * Math.PI) * this.landAmp;
+      this.glbRoot.position.y -= dip * 0.05;
+      const bend = (name: string, x: number) => {
+        const b = this.glbBones.get(name);
+        if (!b) return;
+        _lifeEuler.set(x, 0, 0);
+        b.quaternion.multiply(_lifeQuat.setFromEuler(_lifeEuler));
+      };
+      bend('LeftLeg', dip * 0.34); bend('RightLeg', dip * 0.3);
+      bend('LeftUpLeg', -dip * 0.2); bend('RightUpLeg', -dip * 0.18);
+      bend('Spine', dip * 0.1); bend('Head', -dip * 0.06);
+    }
     // Hair secondary motion: tips trail speed, sway with gait, lag turns.
     const hairAmp = this.glbVariant === 'vy' ? 1.7 : 0.45;
     const swayX = (Math.sin(this.gaitPhase * Math.PI * 2) * 0.009
@@ -2310,7 +2432,7 @@ export class Character {
         // or it skates. Amplify thigh pitch (more forward knee-drive
         // than backward extension at sprint), deepen swing knee bend,
         // and never let the knee lock straight (walk measured 180).
-        const thighK = 1.08 + runW * (0.2 + sprintK * 0.22);
+        const thighK = 1.12 + runW * (0.28 + sprintK * 0.3);
         for (const side of [1, -1] as const) {
           const up = side > 0 ? 'LeftUpLeg' : 'RightUpLeg';
           const shin = side > 0 ? 'LeftLeg' : 'RightLeg';
@@ -3338,6 +3460,30 @@ export class Character {
         { y: 0.236, rx: 0.086, rz: 0.092, cz: -0.008 }, { y: 0.262, rx: 0.0845, rz: 0.0905, cz: -0.008 },
       ], { seg: 28, exp: 2.3, uvRep: 2.4 }), M(mat('#6e4a3a', 0.9, { tex: 'weave', repeat: 3 })));
       this.head.add(band);
+    } else if (a.hat === 3) {
+      const knit = M(mat('#4a5568', 0.98, { tex: 'weave', repeat: 5 }));
+      const knitDark = M(mat('#39424f', 0.98, { tex: 'weave', repeat: 5 }));
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.62), knit);
+      dome.scale.set(0.088, 0.096, 0.096);
+      put(this.head, dome, [0, 0.202, -0.01], [-0.04, 0, 0], true);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(1, 1.02, 0.034, 28), knitDark);
+      band.scale.set(0.087, 1, 0.095);
+      put(this.head, band, [0, 0.178, -0.01], [-0.04, 0, 0], true);
+    } else if (a.hat === 4) {
+      const shellM = M(mat('#b8402f', 0.32, { metal: 0.08 }));
+      const trimM = M(mat('#26262a', 0.7));
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.6), shellM);
+      dome.scale.set(0.097, 0.104, 0.105);
+      put(this.head, dome, [0, 0.206, -0.012], [-0.05, 0, 0], true);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(1, 1.01, 0.014, 32), trimM);
+      rim.scale.set(0.098, 1, 0.106);
+      put(this.head, rim, [0, 0.184, -0.012], [-0.05, 0, 0], true);
+      rbox(this.head, [0.072, 0.007, 0.038], 0.003, trimM, [0, 0.186, 0.1], [0.16, 0, 0], true);
+      for (const sd of [-1, 1])
+        seam(this.head, [[sd * 0.088, 0.18, -0.008], [sd * 0.062, 0.09, 0.032],
+          [sd * 0.016, 0.03, 0.045]], 0.0035, trimM);
     }
 
     if (a.glasses > 0) {
@@ -3361,6 +3507,20 @@ export class Character {
     }
 
     if (a.backpack > 0) this.buildBackpack(a.backpack, metal, M);
+
+    if (a.accessory === 2) {
+      const maskM = M(mat('#7fa3a8', 0.95, { tex: 'weave', repeat: 3 }));
+      const maskDark = M(mat('#64868c', 0.95, { tex: 'weave', repeat: 3 }));
+      rbox(this.head, [0.084, 0.06, 0.013], 0.008, maskM, [0, 0.074, 0.074], [0.16, 0, 0], true);
+      for (const sd of [-1, 1]) {
+        rbox(this.head, [0.042, 0.054, 0.01], 0.006, maskM,
+          [sd * 0.052, 0.078, 0.056], [0.1, sd * 0.62, 0], true);
+        seam(this.head, [[sd * 0.066, 0.098, 0.04], [sd * 0.07, 0.122, -0.005],
+          [sd * 0.066, 0.06, 0.032]], 0.0018, maskDark);
+      }
+      for (const py of [0.088, 0.07])
+        rbox(this.head, [0.076, 0.0035, 0.004], 0.0015, maskDark, [0, py, 0.082], [0.16, 0, 0]);
+    }
 
     if (a.accessory === 1) {
       const strapM = M(mat('#33302c', 0.85, { tex: 'weave', repeat: 2 }));
@@ -3549,9 +3709,17 @@ export class Character {
     }
     // Same GLB variant: retint + rebuild accessories in place, no reload.
     if (this.glbRoot && variantFor(a) === this.glbVariant) {
+      const prev = this.appearance;
       this.appearance = { ...a };
       this.applyGlbAppearance();
-      this.buildGlbAccessories();
+      // Colour-picker drags fire 'input' dozens of times a second; when
+      // only colours changed the accessory geometry is identical, so
+      // disposing/rebuilding it per tick was pure hitch on weak machines.
+      if (prev.hairStyle !== a.hairStyle || (a.hairStyle === 4 && prev.hair !== a.hair)
+        || prev.hat !== a.hat
+        || prev.glasses !== a.glasses || prev.backpack !== a.backpack
+        || prev.accessory !== a.accessory)
+        this.buildGlbAccessories();
       return;
     }
     const pos = this.group.position.clone(), rot = this.group.rotation.y;
@@ -3574,6 +3742,7 @@ export class Character {
     this.group.position.copy(pos);
     this.group.rotation.y = rot;
     this.disposed = false;
+    this.assetRetries = 0; // fresh appearance = fresh retry budget
     this.beginAssetLoad();
   }
   private disposeProcedural() {
@@ -3609,9 +3778,14 @@ export class Character {
     dt = Math.min(dt, 0.05);
     this.lastAnim = anim; this.lastSpeed = speed;
     this.fsm.set(anim);
-    this.fsm.update(dt);
+    this.fsm.tick(dt);
     this.clock += dt;
-    if (this.glbOnly) { this.updateGlb(dt, anim, speed); return; }
+    // GLB on screen (hero slot, or player/remote after asset load): the
+    // procedural body is hidden, so computing its pose every frame —
+    // restPose allocation, Object.keys + regex damping over ~40 keys,
+    // applyPose rotations, eye blink — was pure CPU/GC churn. The GLB
+    // path (mixer + life layer + morph blink) is self-contained.
+    if (this.glbOnly || this.glbState === 'glb') { this.updateGlb(dt, anim, speed); return; }
     const t = this.clock;
     const moving = anim === 'walk' || anim === 'run' || anim === 'sprint';
     const effort = anim === 'sprint' ? 1 : anim === 'run' ? 0.72 : anim === 'walk' ? 0.42 : 0;
@@ -3628,7 +3802,8 @@ export class Character {
       this.phase += dt * 1.4;
     }
     const p = this.phase;
-    const pose = restPose();
+    const pose = this.poseTarget;
+    Object.assign(pose, REST_POSE);
 
     const breathRate = moving ? 2.6 : 1.5;
     pose.breath = Math.sin(t * breathRate) * (moving ? 0.45 : 1);
@@ -3783,13 +3958,15 @@ export class Character {
     // reads as foot-skate), head/chest trailing slightly sells weight.
     const cur = this.pose as unknown as Record<string, number>;
     const tgt = pose as unknown as Record<string, number>;
-    for (const key of Object.keys(tgt)) {
-      const rate = key === 'breath' ? 30
-        : /^(leg|shin|foot|bodyY)/.test(key) ? (moving ? 58 : 16)
-        : /^(arm|fore|hand)/.test(key) ? (moving ? 42 : 14)
-        : /^head/.test(key) ? 16
-        : moving ? 30 : 11;
-      cur[key] += (tgt[key] - cur[key]) * (1 - Math.exp(-dt * rate));
+    // One exp() per distinct rate, not per key.
+    const f = (rate: number) => 1 - Math.exp(-dt * rate);
+    const f58 = f(58), f42 = f(42), f30 = f(30), f16 = f(16), f14 = f(14), f11 = f(11);
+    for (let i = 0; i < POSE_DAMP.length; i++) {
+      const [key, rateMoving, rateStill] = POSE_DAMP[i];
+      const rate = moving ? rateMoving : rateStill;
+      const k = rate === 58 ? f58 : rate === 42 ? f42 : rate === 30 ? f30
+        : rate === 16 ? f16 : rate === 14 ? f14 : f11;
+      cur[key] += (tgt[key] - cur[key]) * k;
     }
     this.applyPose(this.pose);
     this.updateGlb(dt, anim, speed);

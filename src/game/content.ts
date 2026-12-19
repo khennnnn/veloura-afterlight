@@ -208,8 +208,14 @@ function playOf(id: string, mechanicType: MechanicType, anchorX: number, anchorZ
       accuracyWeight: opts.accuracyWeight ?? 0.3,
       damagePenalty: opts.damagePenalty ?? 60,
       combo: opts.combo ?? false,
+      // Hạng S phải đạt được thật: trần là điểm hoàn hảo (chính xác 1,
+      // không va chạm) khi xong ở nửa parSec. Par ngắn (c2m1: 85s) với
+      // mốc 1.6*base cũ cho S cao hơn cả điểm tối đa ở 0 giây.
       grades: [
-        { grade: 'S', min: Math.round(base * 1.6) }, { grade: 'A', min: Math.round(base * 1.3) },
+        { grade: 'S', min: Math.max(Math.round(base * 1.3) + 1,
+          Math.min(Math.round(base * 1.6),
+            Math.round(base + parSec * 2 + base * (opts.accuracyWeight ?? 0.3)))) },
+        { grade: 'A', min: Math.round(base * 1.3) },
         { grade: 'B', min: Math.round(base * 1.05) }, { grade: 'C', min: 0 },
       ],
     },
@@ -257,7 +263,7 @@ const M = (chapter: number, n: number, title: string, objective: string, x: numb
 
 export const CAMPAIGN: MissionDef[] = [
   // Chương 1 — Mới đến Vịnh Dương
-  M(1, 1, 'Hai người xa lạ', 'Gặp nhau ở quảng trường Ánh Dương', 0, 30, 'di chuyển', 'Cô Ba',
+  M(1, 1, 'Hai người xa lạ', 'Đi một vòng quanh đài phun nước ở quảng trường Ánh Dương', 0, 30, 'di chuyển', 'Cô Ba',
     'Hai đứa mới tới thành phố hả? Ăn sáng rồi cô chỉ chỗ thuê phòng.', 'meet',
     [['reach', 'Đến đài phun nước quảng trường', 0, 0, { radius: 6 }],
      ['talk', 'Chào cô Ba ở quán ăn sáng', 6, 4],
@@ -476,7 +482,7 @@ export const CAMPAIGN: MissionDef[] = [
     [['talk', 'Nghe ý kiến chị Lan, ông Phát và cô Ba', 0, 0, { count: 3, radius: 14 }],
      ['choice', 'Chọn: giữ chợ cũ sửa dần, hay xây khu mới có chỗ cho tiểu thương cũ', 0, 6],
      ['talk', 'Nói quyết định trước bà con chợ', 4, 4]],
-    { difficulty: 1, parSec: 420, params: { choiceKey: 'oldTown', options: 'preserve-market|rebuild-with-stalls', consequence: 'khu-pho-cu-thay-doi-theo-lua-chon' },
+    { difficulty: 1, parSec: 420, params: { choiceKey: 'oldTown', options: 'preserve-market|rebuild', consequence: 'khu-pho-cu-thay-doi-theo-lua-chon' },
       fail: [{ condition: 'Không có lựa chọn sai; chưa nghe đủ 3 ý kiến thì chưa được chọn', message: 'Nghe bà con nói đã rồi hãy quyết.', retry: 'stage', penaltyPct: 0 }] }),
   M(6, 5, 'Lễ hội Vịnh Dương', 'Dự lễ hội ở quảng trường', 0, 30, 'sự kiện', 'Cô Ba',
     'Hai đứa giờ là người Vịnh Dương rồi.', 'festival',
@@ -484,7 +490,7 @@ export const CAMPAIGN: MissionDef[] = [
      ['timing', 'Vỗ nhịp cùng ban nhạc lễ hội', 0, 4, { count: 16 }],
      ['photo', 'Chụp ảnh cả phố dưới pháo hoa giấy', -6, 8, { windowSec: 60 }]],
     { difficulty: 2, limitSec: 600, parSec: 480, combo: true, coop: 'duo-recommended', params: { activities: 3, comboWindowSec: 150 } }),
-  M(6, 6, 'Hậu cốt truyện', 'Về nhà và bắt đầu cuộc sống mới', -22, 48, 'free roam', 'Cô Ba',
+  M(6, 6, 'Hậu truyện', 'Về nhà và bắt đầu cuộc sống mới', -22, 48, 'free roam', 'Cô Ba',
     'Thành phố còn nhiều chuyện chờ hai đứa khám phá.', 'free-roam',
     [['reach', 'Về nhà của hai đứa', 0, 0, { radius: 5 }],
      ['interact', 'Đặt kỷ vật hành trình lên kệ', 2, 2, { holdSec: 3 }],
@@ -580,7 +586,7 @@ const JOB_TIERS: Record<string, TierRow[]> = {
     ['Câu bình ắc quy', 'Xe hết bình ở bãi đỗ, câu bình đúng cực', 'tow-rescue', 'xe hết bình', 240, 'solo-ok', { task: 'cau-binh', polarityMatters: true }],
     ['Kéo xe khỏi bãi cát', 'Xe lún cát ven biển, kéo thẳng không làm lật xe', 'tow-rescue', 'xe lún cát', 420, 'duo-recommended', { surface: 'cat', towAngleMaxDeg: 20 }],
     ['Xe hỏng trên đèo', 'Kéo xe xuống đèo, người sau giữ phanh theo nhịp người trước', 'tow-rescue', 'xe hỏng trên đèo', 600, { mode: 'asymmetric', roles: ['Xe kéo giữ tốc độ đều', 'Ngồi xe hỏng giữ phanh và lái theo'], note: 'Hai xe phải giữ dây căng vừa phải, chùng là giật.' }, { downhill: true }],
-    ['Cứu hộ đêm bão', 'Hai xe mắc kẹt hai nơi, chia nhau đi cứu trước khi nước lên', 'rescue-escort', 'hai xe mắc kẹt', 600, { mode: 'duo-required', syncWindowSec: 120, note: 'Mỗi người một xe, hai xe phải được cứu trong cùng cửa sổ 2 phút trước khi nước lên; giữ liên lạc qua voice.' }, { vehicles: 2, risingWater: true }],
+    ['Cứu hộ đêm bão', 'Hai xe mắc kẹt hai nơi, chia nhau đi cứu trước khi nước lên', 'rescue-escort', 'hai xe mắc kẹt', 600, { mode: 'duo-required', syncWindowSec: 120, note: 'Mỗi người một xe, hai xe phải được cứu trong cùng cửa sổ 2 phút trước khi nước lên; giữ liên lạc qua mic.' }, { vehicles: 2, risingWater: true }],
     ['Đoàn xe lễ hội', 'Dẫn đoàn xe cổ diễu hành, xe nào trục trặc xử lý ngay tại chỗ', 'escort', 'đoàn xe cổ', 720, 'duo-recommended', { convoy: true, randomBreakdowns: 2 }],
   ],
   photo: [
@@ -641,7 +647,7 @@ const JOB_ROWS: [id: string, name: string, desc: string, x: number, z: number, r
   ['photo', 'Nhiếp ảnh', 'Chụp địa điểm theo ánh sáng/thời tiết', 218, 168, 440, 'Bố cục'],
   ['tour', 'Hướng dẫn du lịch', 'Dẫn khách qua 6 khu, kể chuyện thành phố', 0, 30, 500, 'Thuyết minh'],
   ['fishing', 'Câu cá', 'Câu ở cầu tàu, cá theo giờ/thời tiết', 238, 176, 390, 'Kiên nhẫn'],
-  ['transport', 'Vận chuyển cảng', 'Chở container, xếp hàng, tránh kẹt xe', 205, -52, 620, 'Logistics'],
+  ['transport', 'Vận chuyển cảng', 'Chở container, xếp hàng, tránh kẹt xe', 205, -52, 620, 'Điều phối'],
   ['farm', 'Chăm sóc nông trại', 'Tưới vườn, thu hoạch, đưa nông sản ra chợ', -248, 150, 430, 'Nông nghiệp'],
   ['lost', 'Tìm đồ thất lạc', 'Lần theo manh mối, hỏi NPC, trả đồ', -185, 48, 460, 'Quan sát'],
 ];
@@ -651,7 +657,7 @@ export const JOBS: JobDef[] = JOB_ROWS.map(([id, name, desc, x, z, reward, skill
   const first = JOB_TIERS[id][0];
   return {
     id, name, desc, x, z, reward, skill,
-    play: playOf(`job-${id}`, base.mechanic, x, z, reward, base.stages(first[3], 0),
+    play: playOf(id, base.mechanic, x, z, reward, base.stages(first[3], 0),
       { difficulty: 2, parSec: 300, params: { skill, tiers: 6 } }),
   };
 });
@@ -791,7 +797,7 @@ const EVENT_ROWS: EventRow[] = [
   ['Hội chợ việc làm', 'job-shift', 'Phụ ban tổ chức hướng dẫn người tìm việc tới đúng gian hàng', 'hội chợ việc làm', 'sáng', 'duo-recommended', 600, { booths: 4 }],
   ['Trồng cây', 'coop-build', 'Trồng hàng cây mới ven biển, đào hố, đặt cây, tưới nước đúng thứ tự', 'hàng cây ven biển', 'sáng', 'duo-recommended', 720, { trees: 6 }],
   ['Sơn lại tường hẻm', 'coop-build', 'Sơn bức tường hẻm theo mẫu tranh, hai người sơn hai nửa khớp màu ở giữa', 'bức tường hẻm', 'mọi lúc', { mode: 'asymmetric', roles: ['Sơn nửa trái bức tường theo mẫu', 'Sơn nửa phải, khớp màu ở đường giữa'], note: 'Hai nửa phải khớp màu và nét ở giữa tường.' }, 720, { muralHalves: 2 }],
-  ['Đêm acoustic', 'rhythm', 'Quán cà phê tổ chức đêm acoustic, đệm nhịp cùng nghệ sĩ', 'đêm acoustic', 'đêm', 'duo-recommended', 360, { notes: 24 }],
+  ['Đêm nhạc mộc', 'rhythm', 'Quán cà phê tổ chức đêm nhạc mộc, đệm nhịp cùng nghệ sĩ', 'đêm nhạc mộc', 'đêm', 'duo-recommended', 360, { notes: 24 }],
   ['Bóng đá bãi biển', 'football-1v1', 'Đá bóng bãi biển 1v1, cát lún làm bóng đi chậm hơn', 'trận bóng bãi biển', 'mọi lúc', 'versus', 360, { surface: 'cat', targetGoals: 5 }],
   ['Cầu lông công viên', 'badminton-rally', 'Đánh cầu lông ở công viên, gió nhẹ làm cầu lệch hướng', 'trận cầu lông', 'mọi lúc', 'versus', 360, { wind: true, targetPoints: 11 }],
   ['Săn kho báu nhỏ', 'treasure-hunt', 'Bản đồ kho báu của bọn trẻ trong phố, lần theo 3 dấu phấn', 'kho báu của bọn trẻ', 'mọi lúc', 'duo-recommended', 600, { clues: 3 }],
@@ -804,7 +810,15 @@ const EVENT_ROWS: EventRow[] = [
 
 // Công thức tọa độ đặt event-17/47 giữa kênh An Bình; dời về biển chỉ đường
 // ven đường (-218,172 trong city.ts) và đường dẫn lên cầu nhỏ (-220,166).
-const EVENT_ANCHOR_OVERRIDE: Record<number, [number, number]> = { 17: [-218, 174], 47: [-220, 166] };
+// Các event gắn với địa điểm cụ thể cũng phải neo đúng nơi của chúng, không
+// theo vòng district của công thức: thuyền/câu cá ở bến-cầu tàu, cứu hộ đèo
+// trên đèo, bóng đá/dọn rác ở bãi biển Vịnh Lam, học sinh/chợ đêm/chụp cưới
+// ở khu dân cư-chợ (công thức từng đặt chúng trên đèo/Phố Cũ sai ngữ cảnh).
+const EVENT_ANCHOR_OVERRIDE: Record<number, [number, number]> = {
+  9: [-190, 205], 12: [238, 176], 17: [-218, 174], 21: [-185, 48],
+  23: [218, 150], 27: [34, 12], 33: [92, 58], 35: [28, -242],
+  37: [238, 176], 42: [218, 168], 47: [-220, 166],
+};
 
 export const WORLD_EVENTS: WorldEventDef[] = EVENT_ROWS.map(
   ([title, mechanic, objective, noun, condition, coop, limitSec, params], i) => {
@@ -857,20 +871,20 @@ type ActivityRow = [name: string, mechanic: MechanicType, rules: string, coop: C
 
 const ACTIVITY_ROWS: ActivityRow[] = [
   ['Trốn tìm thành phố', 'hide-seek',
-    'Người trốn có 30 giây chuẩn bị trong bán kính 120m quanh quảng trường; người tìm không nhận vị trí người trốn từ server trong lúc chuẩn bị. Tìm thấy trong 5 phút thì người tìm thắng, hết giờ người trốn thắng. Xong đổi vai.',
-    'versus', 330, { prepSec: 30, hideRadiusM: 120, seekSec: 300, hiderPositionHidden: true },
+    'Người trốn có 30 giây chuẩn bị; người tìm không nhận vị trí người trốn từ máy chủ, chỉ thấy khi tới gần. Bắt được trong 120 giây tìm thì người tìm thắng, hết giờ người trốn thắng. Xong đổi vai. Chơi một mình: tìm 3 NPC quanh quảng trường trong 180 giây.',
+    'versus', 330, { prepSec: 30, seekSec: 120, hiderPositionHidden: true },
     [['wait', 'Người trốn tản ra tìm chỗ nấp, người tìm đứng yên ở đài phun nước', 0, 0, { holdSec: 30 }],
      ['search', 'Người tìm lần theo tiếng động và dấu vết trong bán kính quy định', 20, 14, { radius: 30 }],
      ['interact', 'Chạm được người trốn là thắng; hết giờ thì đổi vai', 0, 0, { radius: 3 }]]],
   ['Đuổi bắt xe', 'chase',
-    'Một người chạy xe máy trốn, một người đuổi theo; đuổi kịp và giữ khoảng cách dưới 5m trong 3 giây là bắt được. Ra khỏi khu vực quy định coi như thua.',
+    'Một người chạy xe máy trốn, một người đuổi theo; đuổi kịp và giữ khoảng cách dưới 5 m trong 3 giây là bắt được. Ra khỏi khu vực quy định coi như thua.',
     'versus', 300, { catchDistanceM: 5, catchHoldSec: 3, arenaRadiusM: 220 },
     [['drive-through', 'Xe trốn xuất phát trước 5 giây', 0, 0, { radius: 7 }],
      ['drive-through', 'Xe đuổi bám theo qua các phố, không tông thẳng vào xe bạn', 30, 20, { radius: 12 }],
      ['hold', 'Giữ khoảng cách bắt trong 3 giây liên tục', 0, 0, { holdSec: 3, radius: 5 }]]],
   ['Đua checkpoint', 'checkpoint-race',
-    'Đua qua 10 checkpoint ven biển theo thứ tự; bỏ sót mốc phải quay lại. Va chạm mạnh cộng 5 giây phạt.',
-    'versus', 300, { checkpoints: 10, collisionTimePenaltySec: 5 },
+    'Đua qua các checkpoint ven biển theo thứ tự, về đích trước đối thủ Vy; bỏ sót mốc phải quay lại. Va chạm mạnh cộng 5 giây phạt.',
+    'versus', 300, { checkpoints: 5, collisionTimePenaltySec: 5 },
     [['drive-through', 'Xuất phát cùng lúc khi đèn xanh', 0, 0, { radius: 8 }],
      ['drive-through', 'Qua 10 checkpoint ven biển theo thứ tự', 16, -40, { count: 10, radius: 10 }],
      ['reach', 'Về đích ở bãi đỗ cầu tàu', -12, -62, { radius: 8 }]]],
@@ -881,7 +895,7 @@ const ACTIVITY_ROWS: ActivityRow[] = [
      ['drive-through', 'Đoạn sương mù giữ tốc độ dưới giới hạn', 14, -14, { radius: 10 }],
      ['park', 'Đỗ gọn ở bãi ngắm cảnh trên đỉnh', 0, 0, { radius: 4 }]]],
   ['Drift', 'drift-score',
-    'Drift quanh bãi đỗ trung tâm thương mại; giữ góc trượt và chuỗi combo càng dài điểm càng cao, chạm chướng ngại là đứt combo.',
+    'Drift qua các cổng quanh bãi đỗ: giữ Space + đánh lái ở tốc độ cao; chuỗi drift liên tục càng dài điểm càng cao, chạm chướng ngại hoặc lái thẳng quá 4 giây là đứt chuỗi.',
     'versus', 180, { comboWindowSec: 4, minDriftAngleDeg: 25 },
     [['score', 'Drift qua các cổng điểm quanh bãi đỗ', 0, 0, { count: 8, radius: 14 }],
      ['score', 'Vòng cuối nhân đôi điểm nếu combo chưa đứt', 6, 6, { radius: 12 }]]],
@@ -891,13 +905,13 @@ const ACTIVITY_ROWS: ActivityRow[] = [
     [['reach', 'Lấy xe ở đầu bãi đỗ', -12, 0, { radius: 5 }],
      ['park', 'Đỗ vào ô hẹp, không chạm vạch và xe bên cạnh', 0, 0, { radius: 3 }]]],
   ['Parkour', 'parkour',
-    'Chạy nhảy qua mái hiên và giàn giáo Phố Cũ tới điểm cuối; ngã xuống đất phải quay lại mốc gần nhất.',
-    'versus', 300, { checkpoints: 7, fallRespawn: 'checkpoint' },
+    'Chạy qua các cổng hẻm Phố Cũ và nhảy qua từng cổng bằng Space; chạy bộ qua cổng không tính.',
+    'versus', 300, { checkpoints: 5, jumpGate: true },
     [['reach', 'Xuất phát ở đầu hẻm, leo lên mái hiên đầu tiên', 0, 0, { radius: 4 }],
      ['reach', 'Qua 7 mốc trên mái và giàn giáo', 18, 12, { count: 7, radius: 4 }],
      ['reach', 'Nhảy xuống điểm đích ở sân chợ', 34, 22, { radius: 5 }]]],
   ['Câu cá', 'fishing-timing',
-    'Câu ở cầu tàu trong 5 phút; giật cần đúng lúc phao chìm. Tính tổng cân nặng, cá hiếm nhân đôi điểm.',
+    'Câu 3 con cá ở cầu tàu; giật cần đúng lúc phao chìm rồi giữ lực căng trong vùng xanh. Cá hiếm nhân đôi điểm, cá thoát 3 lần là thua.',
     'versus', 300, { rareFishDouble: true, biteWindowSec: 1.2 },
     [['interact', 'Chọn mồi và quăng câu', 0, 0, { radius: 5 }],
      ['timing', 'Giật cần đúng nhịp phao chìm, câu càng nhiều càng tốt', 2, 4, { windowSec: 1.2 }]]],
@@ -914,7 +928,7 @@ const ACTIVITY_ROWS: ActivityRow[] = [
     'versus', 420, { targetPoints: 11, windShifts: true },
     [['score', 'Thi đấu tới 11 điểm, thắng cách biệt 2 điểm', 0, 0, { count: 11, radius: 10 }]]],
   ['Săn kho báu', 'treasure-hunt',
-    'Mỗi người nhận một nửa bản đồ; ghép manh mối qua voice để tìm 3 dấu X rồi đào kho báu chung.',
+    'Mỗi người nhận một nửa bản đồ; ghép manh mối qua mic để tìm 3 dấu X rồi đào kho báu chung.',
     { mode: 'asymmetric', roles: ['Giữ nửa bản đồ phía bắc', 'Giữ nửa bản đồ phía nam'], note: 'Không ai thấy toàn bộ manh mối, phải đọc cho nhau nghe.' },
     900, { clues: 3, splitMap: true },
     [['search', 'Tìm dấu X đầu tiên theo nửa bản đồ của mình', -10, 8, { radius: 9 }],
@@ -926,7 +940,7 @@ const ACTIVITY_ROWS: ActivityRow[] = [
     [['search', 'Xem ảnh và khoanh vùng đoán trên bản đồ', 0, 0, { radius: 8 }],
      ['photo', 'Tới nơi đoán, chụp lại cùng góc với ảnh mẫu', 20, 14, { radius: 8 }]]],
   ['Thi chụp ảnh', 'photo-frame',
-    'Cùng một chủ đề, hai người chụp trong 5 phút; chấm bố cục, ánh sáng và khoảnh khắc. Ảnh mờ hoặc dính người qua đường bị trừ.',
+    'Chụp 2 góc đẹp nhất thành phố; điểm theo bố cục, ánh sáng, khoảng cách và đồng đội trong khung. Chủ thể bị che, lệch khung hoặc chụp lúc đang nhảy sẽ không tính.',
     'versus', 300, { judged: true, minCompositionScore: 0.6 },
     [['reach', 'Nhận chủ đề chụp ở quảng trường', 0, 0, { radius: 6 }],
      ['photo', 'Chụp tấm ưng ý nhất trong thời gian quy định', 14, 10, { windowSec: 300 }]]],
@@ -948,7 +962,7 @@ const ACTIVITY_ROWS: ActivityRow[] = [
      ['drive-through', 'Luồn qua 12 cọc tiêu không chạm', 22, 14, { count: 12, radius: 5 }],
      ['park', 'Dừng đúng vạch đích', 38, 22, { radius: 3 }]]],
   ['Mê cung Phố Cũ', 'maze',
-    'Vào mê cung hẻm Phố Cũ tìm lối ra phía chợ; một người ở ngoài nhìn bản đồ chỉ đường qua voice.',
+    'Vào mê cung hẻm Phố Cũ tìm lối ra phía chợ; một người ở ngoài nhìn bản đồ chỉ đường qua mic.',
     { mode: 'asymmetric', roles: ['Người trong mê cung', 'Người ngoài giữ bản đồ chỉ đường'], note: 'Người trong mê cung không thấy bản đồ.' },
     600, { navigatorHasMap: true },
     [['reach', 'Vào đầu hẻm mê cung', 0, 0, { radius: 4 }],
@@ -1049,6 +1063,10 @@ export type FurnitureDef = {
   w: number; d: number; cat: string; desc: string;
   levelReq: number; category: string; size: { w: number; d: number };
   colors: { name: string; hex: string }[]; wall?: boolean; flat?: boolean; solid?: boolean;
+  /** Footprint centre offset along local +z (pc chair / piano stool
+   *  sit in front of the body; centred footprint let them clip walls
+   *  and the player walk through them). d covers body+seat. */
+  oz?: number;
 };
 // Tên hiển thị giữ đúng 10 món cũ (save cũ lưu theo tên) + 6 món mới.
 const FURNITURE_ROWS: Omit<FurnitureDef, 'levelReq' | 'category' | 'size'>[] = [
@@ -1068,7 +1086,7 @@ const FURNITURE_ROWS: Omit<FurnitureDef, 'levelReq' | 'category' | 'size'>[] = [
     colors: [{ name: 'Chậu đất', hex: '#9a5a44' }, { name: 'Chậu trắng', hex: '#e6e2d8' }, { name: 'Chậu xanh', hex: '#3f5a4a' }] },
   { id: 'shelf', name: 'Kệ trưng bày', price: 1500, level: 2, w: 1.4, d: 0.45, cat: 'Lưu trữ', desc: 'Kệ ba tầng để sách, cúp và kỷ vật.', solid: true,
     colors: [{ name: 'Gỗ sáng', hex: '#a87a52' }, { name: 'Đen mờ', hex: '#2d3438' }, { name: 'Trắng', hex: '#e6e2d8' }] },
-  { id: 'pc', name: 'Máy tính', price: 6500, level: 3, w: 1.5, d: 0.8, cat: 'Làm việc', desc: 'Bàn máy tính hai màn hình, ghế gaming và đèn LED.', solid: true,
+  { id: 'pc', name: 'Máy tính', price: 6500, level: 3, w: 1.5, d: 1.7, oz: 0.45, cat: 'Làm việc', desc: 'Bàn máy tính hai màn hình, ghế gaming và đèn LED.', solid: true,
     colors: [{ name: 'Đen LED', hex: '#2d3438' }, { name: 'Trắng LED', hex: '#e6e2d8' }, { name: 'Xanh LED', hex: '#26384f' }] },
   { id: 'wardrobe', name: 'Tủ quần áo', price: 2800, level: 2, w: 1.6, d: 0.65, cat: 'Phòng ngủ', desc: 'Tủ hai cánh có gương và ngăn kéo dưới.', solid: true,
     colors: [{ name: 'Gỗ sáng', hex: '#b98f68' }, { name: 'Gỗ tối', hex: '#5d4630' }, { name: 'Xanh xám', hex: '#5a6b72' }] },
@@ -1076,7 +1094,7 @@ const FURNITURE_ROWS: Omit<FurnitureDef, 'levelReq' | 'category' | 'size'>[] = [
     colors: [{ name: 'Đỏ hoa văn', hex: '#8a4632' }, { name: 'Xanh hoa văn', hex: '#315d6b' }, { name: 'Kem hoa văn', hex: '#c2b498' }] },
   { id: 'tv', name: 'Tivi', price: 5200, level: 3, w: 1.7, d: 0.5, cat: 'Phòng khách', desc: 'Tivi màn hình lớn trên kệ thấp, loa soundbar.', solid: true,
     colors: [{ name: 'Kệ đen', hex: '#2d3438' }, { name: 'Kệ gỗ', hex: '#7a5638' }, { name: 'Kệ trắng', hex: '#e6e2d8' }] },
-  { id: 'piano', name: 'Đàn piano', price: 12000, level: 5, w: 1.5, d: 1.4, cat: 'Trang trí', desc: 'Piano cơ bóng loáng kèm ghế đệm tròn.', solid: true,
+  { id: 'piano', name: 'Đàn piano', price: 12000, level: 5, w: 1.5, d: 2.1, oz: 0.35, cat: 'Trang trí', desc: 'Piano cơ bóng loáng kèm ghế đệm tròn.', solid: true,
     colors: [{ name: 'Đen bóng', hex: '#1c1e20' }, { name: 'Trắng bóng', hex: '#f0ece2' }, { name: 'Nâu bóng', hex: '#4a3226' }] },
   { id: 'aquarium', name: 'Bể cá', price: 4200, level: 4, w: 1.4, d: 0.55, cat: 'Trang trí', desc: 'Bể cá thủy sinh có đèn, san hô và cá bơi thật.', solid: true,
     colors: [{ name: 'Chân đen', hex: '#2d3438' }, { name: 'Chân gỗ', hex: '#7a5638' }, { name: 'Chân trắng', hex: '#e6e2d8' }] },
@@ -1108,7 +1126,7 @@ export const CONTENT_STATS = {
 export function validateContent(): string[] {
   const issues: string[] = [];
   const all: { id: string; reward: number; play: PlayDef }[] = [
-    ...CAMPAIGN, ...SIDE_MISSIONS, ...WORLD_EVENTS, ...MINIGAMES,
+    ...CAMPAIGN, ...JOBS, ...SIDE_MISSIONS, ...WORLD_EVENTS, ...MINIGAMES,
   ];
   const ids = new Set<string>(); const keys = new Set<string>();
   for (const item of all) {
@@ -1118,32 +1136,106 @@ export function validateContent(): string[] {
     keys.add(item.play.reward.key);
     if (item.play.reward.key !== `reward:${item.id}:first`) issues.push(`khóa thưởng sai quy ước: ${item.id}`);
     if (item.play.reward.money !== item.reward) issues.push(`thưởng lệch trường cũ: ${item.id}`);
+    if (!Number.isInteger(item.reward) || item.reward <= 0) issues.push(`thưởng không dương: ${item.id}`);
+    if (!(item.play.reward.xp > 0)) issues.push(`XP không dương: ${item.id}`);
+    if (item.play.reward.firstClearBonus !== Math.round(item.reward * 0.25))
+      issues.push(`thưởng lần đầu lệch 25%: ${item.id}`);
+    if (item.play.reward.repeatPct < 0 || item.play.reward.repeatPct > 100)
+      issues.push(`repeatPct ngoài 0..100: ${item.id}`);
+    if (item.play.reward.claimOnce && item.play.reward.repeatPct !== 0)
+      issues.push(`claimOnce mà chơi lại vẫn có thưởng: ${item.id}`);
+    if (item.play.difficulty < 1 || item.play.difficulty > 5)
+      issues.push(`độ khó ngoài 1..5: ${item.id}`);
+    const grades = item.play.score.grades;
+    if (grades.length !== 4 || !(grades[0].min > grades[1].min && grades[1].min > grades[2].min
+      && grades[2].min > grades[3].min && grades[3].min === 0))
+      issues.push(`thang hạng không giảm dần S>A>B>C=0: ${item.id}`);
+    else {
+      // Hạng phải đạt được theo chính scoreFor: S ở nửa par hoàn hảo,
+      // A ở đúng par hoàn hảo — mốc cao hơn là hạng không bao giờ tới.
+      if (grades[0].min > scoreFor(item.play, item.play.timer.parSec / 2, 1, 0))
+        issues.push(`hạng S không đạt được: ${item.id}`);
+      if (grades[1].min > scoreFor(item.play, item.play.timer.parSec, 1, 0))
+        issues.push(`hạng A không đạt được: ${item.id}`);
+    }
+    if (item.play.fail.some(f => f.penaltyPct < 0 || f.penaltyPct > 100))
+      issues.push(`phạt thua ngoài 0..100%: ${item.id}`);
     if (!item.play.stages.length) issues.push(`không có chặng: ${item.id}`);
     if (!item.play.fail.length) issues.push(`không có điều kiện thua: ${item.id}`);
-    if (item.play.fail.some(f => !f.message.trim())) issues.push(`điều kiện thua thiếu message: ${item.id}`);
+    if (item.play.fail.some(f => !f.message.trim())) issues.push(`điều kiện thua thiếu thông báo: ${item.id}`);
     if (item.play.coop.mode === 'asymmetric' &&
       (!item.play.coop.roles || item.play.coop.roles.length !== 2 || item.play.coop.roles.some(r => !r.trim())))
-      issues.push(`asymmetric thiếu 2 roles: ${item.id}`);
+      issues.push(`chế độ hai vai khác nhau thiếu 2 vai: ${item.id}`);
     if (item.play.coop.mode === 'duo-required' && !item.play.coop.bothAtTarget && !item.play.coop.syncWindowSec)
-      issues.push(`duo-required thiếu cổng ép 2 người: ${item.id}`);
+      issues.push(`chế độ bắt buộc hai người thiếu cổng ép 2 người: ${item.id}`);
     const stageIds = new Set(item.play.stages.map(s => s.id));
     if (stageIds.size !== item.play.stages.length) issues.push(`trùng id chặng: ${item.id}`);
     for (const s of item.play.stages) {
       if (!Number.isFinite(s.x) || !Number.isFinite(s.z)) issues.push(`tọa độ chặng lỗi: ${item.id}/${s.id}`);
       if (!s.label.trim()) issues.push(`chặng không nhãn: ${item.id}/${s.id}`);
+      if (!(s.radius > 0)) issues.push(`bán kính chặng không dương: ${item.id}/${s.id}`);
+      if (s.count !== undefined && (!Number.isInteger(s.count) || s.count < 1))
+        issues.push(`số lượng chặng không hợp lệ: ${item.id}/${s.id}`);
+      if (s.holdSec !== undefined && !(s.holdSec > 0)) issues.push(`holdSec không dương: ${item.id}/${s.id}`);
+      if (s.windowSec !== undefined && !(s.windowSec > 0)) issues.push(`windowSec không dương: ${item.id}/${s.id}`);
     }
-    if (item.play.timer.limitSec !== null && item.play.timer.limitSec <= 0)
+    if (!(item.play.timer.parSec > 0)) issues.push(`parSec không dương: ${item.id}`);
+    if (item.play.timer.warnAtSec > item.play.timer.parSec)
+      issues.push(`cảnh báo giờ muộn hơn mốc par: ${item.id}`);
+    if (item.play.timer.limitSec !== null &&
+      (item.play.timer.limitSec <= 0 || item.play.timer.limitSec < item.play.timer.parSec))
       issues.push(`giới hạn giờ không hợp lệ: ${item.id}`);
-    if (item.play.retry.checkpointStage >= item.play.stages.length)
+    if (item.play.retry.checkpointStage < 0 ||
+      item.play.retry.checkpointStage >= item.play.stages.length)
       issues.push(`checkpoint vượt số chặng: ${item.id}`);
   }
-  if (CAMPAIGN.length !== 36) issues.push(`campaign phải 36 mission, đang ${CAMPAIGN.length}`);
+  if (CAMPAIGN.length !== 36) issues.push(`cốt truyện chính phải 36 nhiệm vụ, đang ${CAMPAIGN.length}`);
   if (SIDE_MISSIONS.length !== 60) issues.push(`việc phụ phải 60, đang ${SIDE_MISSIONS.length}`);
   if (WORLD_EVENTS.length !== 50) issues.push(`sự kiện phải 50, đang ${WORLD_EVENTS.length}`);
   if (MINIGAMES.length !== 20) issues.push(`hoạt động phải 20, đang ${MINIGAMES.length}`);
   for (const job of JOBS) {
-    const tiers = SIDE_MISSIONS.filter(s => s.job === job.id);
+    const tiers = SIDE_MISSIONS.filter(s => s.job === job.id)
+      .sort((a, b) => a.tier - b.tier);
     if (tiers.length !== 6) issues.push(`nghề ${job.id} phải có 6 việc, đang ${tiers.length}`);
+    tiers.forEach((t, i) => {
+      if (t.tier !== i + 1) issues.push(`tier nghề ${job.id} không liên tục: ${t.id}`);
+      if (i > 0 && t.reward <= tiers[i - 1].reward)
+        issues.push(`thưởng tier không tăng: ${t.id}`);
+      if (i > 0 && t.play.reward.xp <= tiers[i - 1].play.reward.xp)
+        issues.push(`XP tier không tăng: ${t.id}`);
+      if (i > 0 && t.play.difficulty < tiers[i - 1].play.difficulty)
+        issues.push(`độ khó tier giảm: ${t.id}`);
+    });
+    if (tiers.length && job.reward !== tiers[0].reward)
+      issues.push(`thưởng nghề lệch tier 1: ${job.id}`);
+  }
+  // Nhà ở / nội thất: giá, thuê, cấp mở khóa và trường alias phải khớp nhau.
+  const homeIds = new Set<string>();
+  for (const h of HOMES) {
+    if (homeIds.has(h.id)) issues.push(`trùng id nhà: ${h.id}`);
+    homeIds.add(h.id);
+    if (h.price < 0 || h.rent < 0 || (h.price > 0 && h.rent !== Math.round(h.price * 0.1)))
+      issues.push(`giá/thuê nhà không hợp lệ: ${h.id}`);
+    if (h.level < 1 || h.levelReq !== h.level || h.furnitureSlots !== h.slots || h.slots < 1)
+      issues.push(`cấp/slot nhà lệch: ${h.id}`);
+    if (!(h.w > 0 && h.d > 0)) issues.push(`kích thước nhà không dương: ${h.id}`);
+    for (const hex of Object.values(h.palette))
+      if (!/^#[0-9a-f]{6}$/i.test(hex)) issues.push(`màu nhà lỗi: ${h.id}`);
+  }
+  const furnitureIds = new Set<string>();
+  for (const f of FURNITURE) {
+    if (furnitureIds.has(f.id)) issues.push(`trùng id nội thất: ${f.id}`);
+    furnitureIds.add(f.id);
+    if (!(f.price > 0) || f.level < 1 || f.levelReq !== f.level
+      || f.category !== f.cat || f.size.w !== f.w || f.size.d !== f.d)
+      issues.push(`giá/cấp/alias nội thất lệch: ${f.id}`);
+    if (!(f.w > 0 && f.d > 0)) issues.push(`kích thước nội thất không dương: ${f.id}`);
+    if ([f.wall, f.flat, f.solid].filter(Boolean).length !== 1)
+      issues.push(`nội thất phải đúng một loại wall/flat/solid: ${f.id}`);
+    if (f.oz !== undefined && Math.abs(f.oz) >= f.d / 2)
+      issues.push(`oz nội thất ngoài footprint: ${f.id}`);
+    for (const c of f.colors)
+      if (!/^#[0-9a-f]{6}$/i.test(c.hex)) issues.push(`màu nội thất lỗi: ${f.id}`);
   }
   return issues;
 }

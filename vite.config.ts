@@ -24,7 +24,20 @@ const ASSET_VERSION = assetVersion();
 export default defineConfig({
   base: process.env.VITE_BASE || './',
   server: { proxy: { '/ws': { target: 'ws://localhost:8787', ws: true } } },
-  build: { target: 'es2022', chunkSizeWarningLimit: 1600 },
+  build: {
+    target: 'es2022', chunkSizeWarningLimit: 1600,
+    rollupOptions: { output: { manualChunks(id: string) {
+      // Three.js core + always-used addons in a stable vendor chunk: its
+      // content hash survives game-only deploys, so returning players keep
+      // it in the immutable cache and only re-download the game chunk.
+      // Lazily imported addons (post chain, GLTF/RGBE loaders, meshopt,
+      // SkeletonUtils) stay OUT of the vendor chunk — folding them in
+      // would force their parse at menu boot and defeat the lazy imports.
+      if (!id.includes('node_modules/three/')) return undefined;
+      if (/postprocessing|loaders\/|meshopt_decoder|SkeletonUtils/.test(id)) return undefined;
+      return 'three';
+    } } },
+  },
   define: { __ASSET_VERSION__: JSON.stringify(ASSET_VERSION) },
   plugins: [{
     name: 'veloura-asset-version',

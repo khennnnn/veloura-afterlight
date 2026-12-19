@@ -6,8 +6,8 @@
 // making Game.life() trust a pre-theft save whose stolenVehicles was
 // null/absent, crashing boot in Object.values(life.stolenVehicles).
 import { normalizeLife, defaultLife } from '../game/life';
-import { normalizeStory, defaultStory } from '../game/story';
-import { sanitizeAppearance } from '../../shared/protocol';
+import { normalizeStory, defaultStory, sanitizeChoices } from '../game/story';
+import { sanitizeAppearance, sanitizeText } from '../../shared/protocol';
 export class EventBus<T extends Record<string, unknown> = Record<string, unknown>> {
   private map = new Map<string, Set<(v:any)=>void>>();
   on<K extends keyof T>(k:K, fn:(v:T[K])=>void){ if(!this.map.has(k as string)) this.map.set(k as string,new Set()); this.map.get(k as string)!.add(fn as any); return ()=>this.off(k,fn); }
@@ -64,19 +64,22 @@ export class ObjectPool<T> {
   stats(){return {free:this.free.length,used:this.used.size,created:this.created,peakUsed:this.peakUsed,dropped:this.dropped,max:this.max===Infinity?null:this.max};}
 }
 export class SpatialHash<T extends {x:number;z:number}> {
-  private cells=new Map<number,Set<T>>();
+  // Array cells, not Sets: queryInto walks 25 cells per collider query
+  // at 60Hz and Set iteration allocates an iterator per cell. Insert
+  // each value once (the collider registry does); remove() splices.
+  private cells=new Map<number,T[]>();
   constructor(private cell=24){}
   // Numeric cell key: string keys allocated ~25 strings per collider query
   // at 60Hz sim (player+vehicle+camera) = steady GC pressure on weak CPUs.
   private key(x:number,z:number){return (Math.floor(x/this.cell)<<16)^(Math.floor(z/this.cell)&0xffff);}
   private keyCell(cx:number,cz:number){return (cx<<16)^(cz&0xffff);}
-  insert(v:T){ const k=this.key(v.x,v.z); if(!this.cells.has(k))this.cells.set(k,new Set()); this.cells.get(k)!.add(v); }
-  remove(v:T){ const k=this.key(v.x,v.z); const set=this.cells.get(k); if(!set)return;
-    set.delete(v); if(!set.size)this.cells.delete(k); }
+  insert(v:T){ const k=this.key(v.x,v.z); let a=this.cells.get(k); if(!a){a=[];this.cells.set(k,a);} a.push(v); }
+  remove(v:T){ const k=this.key(v.x,v.z); const a=this.cells.get(k); if(!a)return;
+    const i=a.indexOf(v); if(i>=0)a.splice(i,1); if(!a.length)this.cells.delete(k); }
   query(x:number,z:number,r:number){ return this.queryInto([],x,z,r); }
   /** Allocation-free query for hot loops: caller owns/reuses `out`. */
   queryInto(out:T[],x:number,z:number,r:number){ out.length=0; const c=Math.ceil(r/this.cell); const cx=Math.floor(x/this.cell),cz=Math.floor(z/this.cell); const r2=r*r;
-    for(let i=-c;i<=c;i++)for(let j=-c;j<=c;j++){const s=this.cells.get(this.keyCell(cx+i,cz+j)); if(s)for(const v of s){const dx=v.x-x,dz=v.z-z; if(dx*dx+dz*dz<=r2)out.push(v);}} return out; }
+    for(let i=-c;i<=c;i++)for(let j=-c;j<=c;j++){const s=this.cells.get(this.keyCell(cx+i,cz+j)); if(s)for(let n=0;n<s.length;n++){const v=s[n];const dx=v.x-x,dz=v.z-z; if(dx*dx+dz*dz<=r2)out.push(v);}} return out; }
   get cellCount(){return this.cells.size;}
   clear(){this.cells.clear();}
 }
@@ -114,18 +117,44 @@ export class AssetManager {
 }
 export class InputManager {
   keys=new Set<string>(); pressed=new Set<string>(); private disposers:(()=>void)[]=[];
-  constructor(){ const down=(e:KeyboardEvent)=>{ if(!e.repeat)this.pressed.add(e.code); this.keys.add(e.code); };
-    const up=(e:KeyboardEvent)=>this.keys.delete(e.code); const blur=()=>this.keys.clear();
+  constructor(){ const down=(e:KeyboardEvent)=>{
+     // Typing in a form field is not gameplay input: "E"/Space/digits in
+     // the name/room-code/plate fields used to queue pressed actions
+     // that fired (interact/jump/emote) on the first gameplay frame.
+     const t=e.target as HTMLElement|null;
+     if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable)){
+      this.keys.delete(e.code);return;}
+     // Space/Enter on a focused button is button activation, not jump:
+     // after clicking Mic/Pause the button kept focus and Space both
+     // jumped and re-activated it. Keyboard users keep native activation.
+     if(t?.tagName==='BUTTON'&&(e.code==='Space'||e.code==='Enter')){
+      this.keys.delete(e.code);return;}
+     // Browser/OS shortcuts are not gameplay: Ctrl+R/W/S, Cmd+…, Alt+…
+     // used to also rotate/swap-driver/move. Control itself is crouch.
+     if((e.ctrlKey||e.metaKey||e.altKey)&&e.code!=='ControlLeft'&&e.code!=='ControlRight'){
+      this.keys.delete(e.code);return;}
+     // Escape/Tab/F3 are UI-layer keys (main.ts), never gameplay hit():
+     // queueing them in the menu left stale pressed entries behind.
+     if(e.code==='Escape'||e.code==='Tab'||e.code==='F3')return;
+     if(!e.repeat)this.pressed.add(e.code); this.keys.add(e.code); };
+    const up=(e:KeyboardEvent)=>this.keys.delete(e.code);
+    const blur=()=>{this.keys.clear();this.pressed.clear();};
     addEventListener('keydown',down); addEventListener('keyup',up); addEventListener('blur',blur);
     this.disposers=[()=>removeEventListener('keydown',down),()=>removeEventListener('keyup',up),()=>removeEventListener('blur',blur)]; }
-  down(...codes:string[]){return codes.some(c=>this.keys.has(c));}
-  hit(...codes:string[]){return codes.some(c=>this.pressed.has(c));}
-  axis(){ return {x:(this.down('KeyD','ArrowRight')?1:0)-(this.down('KeyA','ArrowLeft')?1:0), z:(this.down('KeyS','ArrowDown')?1:0)-(this.down('KeyW','ArrowUp')?1:0)}; }
+  // No rest-args/.some: down/hit run ~20x per fixed step and the rest
+  // array + closure were steady GC churn. Every caller passes <=2 codes.
+  down(a:string,b?:string){return this.keys.has(a)||(b!==undefined&&this.keys.has(b));}
+  hit(a:string,b?:string){return this.pressed.has(a)||(b!==undefined&&this.pressed.has(b));}
+  axisInto(out:{x:number;z:number}){ const k=this.keys;
+    out.x=((k.has('KeyD')||k.has('ArrowRight'))?1:0)-((k.has('KeyA')||k.has('ArrowLeft'))?1:0);
+    out.z=((k.has('KeyS')||k.has('ArrowDown'))?1:0)-((k.has('KeyW')||k.has('ArrowUp'))?1:0);
+    return out; }
+  axis(){ return this.axisInto({x:0,z:0}); }
   endFrame(){this.pressed.clear();}
   dispose(){this.disposers.forEach(d=>d());this.disposers=[];this.keys.clear();this.pressed.clear();}
 }
 export type SaveData={version:number;name:string;avatar:string;appearance:any;money:number;xp:number;level:number;completed:string[];ownedVehicles:string[];vehicleConfig:Record<string,any>;home:any;settings:any;lastRoom:string;position:{x:number;y:number;z:number};campaign:any;jobs:any;collections:string[];life:any;story:any;records:Record<string,any>;checksum?:string};
-export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:sanitizeAppearance(null),money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike-old'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',autoLevel:'medium',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[],life:defaultLife(),story:defaultStory(),records:{}});
+export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:sanitizeAppearance(null),money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',autoLevel:'medium',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[],life:defaultLife(),story:defaultStory(),records:{}});
 function checksum(s:string){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return (h>>>0).toString(16);}
 // Catalog ids mirrored from game/content.ts (HOMES/FURNITURE) so core save
 // migration can reject unknown homes/furniture without importing the whole
@@ -138,39 +167,54 @@ const isPlainObj=(v:any)=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const finiteNum=(v:any)=>typeof v==='number'&&Number.isFinite(v);
 // Deep-clone plain JSON-like data so the migrated save never aliases raw
 // (mutating the result must not mutate the caller's object, and vice versa).
-function deepClone(v:any):any{
-  if(Array.isArray(v))return v.map(deepClone);
-  if(isPlainObj(v)){const o:any={};for(const k of Object.keys(v))o[k]=deepClone(v[k]);return o;}
+// Depth-capped and proto-key-free: a corrupt/forged save nested 20k deep
+// used to RangeError out of migrateSave (boot crash path), and a
+// '__proto__' key assigned into the clone silently swapped its prototype.
+const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
+function deepClone(v:any,depth=0):any{
+  if(depth>32)return null;
+  if(Array.isArray(v))return v.slice(0,4096).map(x=>deepClone(x,depth+1));
+  if(isPlainObj(v)){const o:any={};for(const k of Object.keys(v).slice(0,4096)){
+    if(DANGEROUS_KEYS.has(k))continue;o[k]=deepClone(v[k],depth+1);}return o;}
   return v;
 }
-const stringList=(v:any)=>Array.isArray(v)?[...new Set(v.filter((x:any)=>typeof x==='string'&&x.length>0))]:[];
+const stringList=(v:any,max=512)=>Array.isArray(v)
+  ?[...new Set(v.filter((x:any)=>typeof x==='string'&&x.length>0)
+    .map((x:string)=>x.slice(0,80)))].slice(0,max):[];
+const clampTs=(v:any)=>finiteNum(v)?Math.min(Math.max(0,Math.floor(v)),Date.now()+86400000):0;
 function sanitizeHome(rawHome:any):any{
   if(!isPlainObj(rawHome))return {owned:['phong-tro'],furniture:[]};
   const owned=Array.isArray(rawHome.owned)
     ?[...new Set(rawHome.owned.filter((id:any)=>typeof id==='string'&&KNOWN_HOME_IDS.has(id)))]
     :[];
-  const furniture=(Array.isArray(rawHome.furniture)?rawHome.furniture:[]).flatMap((it:any)=>{
+  // Capped/clamped like the room-snapshot housing shape: 5000 furniture
+  // entries at x=1e9 with 5KB uids used to ride through migration into
+  // render + every persist stringify.
+  const furniture=(Array.isArray(rawHome.furniture)?rawHome.furniture.slice(0,160):[]).flatMap((it:any)=>{
     if(!isPlainObj(it)||!finiteNum(it.x)||!finiteNum(it.z))return [];
     const kind=typeof it.kind==='string'&&KNOWN_FURNITURE[it.kind]?it.kind:undefined;
     const name=typeof it.name==='string'&&KNOWN_FURNITURE_NAMES.has(it.name)?it.name:(kind?KNOWN_FURNITURE[kind]:undefined);
     if(!name)return [];
-    const out:any={name,x:it.x,z:it.z,
-      rot:finiteNum(it.rot)?it.rot:0,
-      owner:typeof it.owner==='string'?it.owner:''};
+    const clamp30=(n:number)=>Math.min(30,Math.max(-30,n));
+    const out:any={name,x:clamp30(it.x),z:clamp30(it.z),
+      rot:finiteNum(it.rot)?Math.min(Math.PI*2,Math.max(-Math.PI*2,it.rot)):0,
+      owner:typeof it.owner==='string'?it.owner.slice(0,24):''};
     if(kind)out.kind=kind;
-    if(typeof it.uid==='string'&&it.uid)out.uid=it.uid;
+    if(typeof it.uid==='string'&&it.uid)out.uid=it.uid.slice(0,64);
     if(typeof it.home==='string'&&KNOWN_HOME_IDS.has(it.home))out.home=it.home;
-    if(finiteNum(it.color))out.color=Math.max(0,Math.floor(it.color));
+    if(finiteNum(it.color))out.color=Math.min(32,Math.max(0,Math.floor(it.color)));
     return [out];
   });
   const home:any={owned:owned.length?owned:['phong-tro'],furniture};
   if(isPlainObj(rawHome.rented)){
     const rented:any={};
     for(const [k,val] of Object.entries(rawHome.rented))
-      if(KNOWN_HOME_IDS.has(k)&&finiteNum(val)&&(val as number)>0)rented[k]=val;
+      if(KNOWN_HOME_IDS.has(k)&&finiteNum(val)&&(val as number)>0)
+        rented[k]=Math.min(val as number,Date.now()+366*86400000);
     if(Object.keys(rented).length)home.rented=rented;
   }
-  if(typeof rawHome.uid==='string'&&rawHome.uid)home.uid=rawHome.uid;
+  if(typeof rawHome.uid==='string'&&rawHome.uid)
+    home.uid=rawHome.uid.replace(/[|§\s]/g,'').slice(0,64);
   return home;
 }
 const HEX_COLOR=/^#[0-9a-fA-F]{6}$/;
@@ -183,14 +227,20 @@ export function sanitizeVehicleConfig(raw:any):Record<string,any>{
   if(!isPlainObj(raw))return {};
   const out:Record<string,any>={};
   for(const [kind,cfg] of Object.entries(raw).slice(0,32) as [string,any][]){
-    if(!isPlainObj(cfg)||!kind||kind.length>40)continue;
+    if(!isPlainObj(cfg)||!kind||kind.length>40||DANGEROUS_KEYS.has(kind))continue;
     const up=isPlainObj(cfg.upgrades)?cfg.upgrades:{};
     const upgrades:any={};
     for(const f of['engine','brake','tire','suspension'])
-      upgrades[f]=finiteNum(up[f])?Math.min(20,Math.max(0,Math.floor(up[f]))):0;
+      // Cap 5 = the garage cap: a forged/merged level-20 config used to
+      // reach physics at +140% top speed (suspension alone was clamped).
+      upgrades[f]=finiteNum(up[f])?Math.min(5,Math.max(0,Math.floor(up[f]))):0;
     const entry:any={upgrades};
     if(typeof cfg.color==='string'&&HEX_COLOR.test(cfg.color))entry.color=cfg.color.toLowerCase();
-    if(typeof cfg.plate==='string'&&cfg.plate)entry.plate=cfg.plate.slice(0,16);
+    // Same normalization as Vehicle.normalizePlate (kept regex-local so
+    // save migration does not pull three.js in via entities/vehicle).
+    if(typeof cfg.plate==='string'){const p=cfg.plate.toUpperCase()
+      .replace(/[^A-Z0-9-]/g,'').replace(/^-+|-+$/g,'').slice(0,10);
+      if(p)entry.plate=p;}
     out[kind]=entry;
   }
   return out;
@@ -200,17 +250,32 @@ export function sanitizeVehicleConfig(raw:any):Record<string,any>{
  *  string entries are dropped; numeric fields never resurrect NaN/null. */
 function sanitizeRecords(raw:any):Record<string,any>{
   if(!isPlainObj(raw))return {};
-  const out:Record<string,any>={};
-  for(const [k,r] of Object.entries(raw).slice(0,512) as [string,any][]){
-    if(!k||k.length>120)continue;
-    if(finiteNum(r)){out[k]=r;continue;}
+  const entries:[string,any][]=[];
+  for(const [k,r] of Object.entries(raw) as [string,any][]){
+    if(!k||k.length>120||DANGEROUS_KEYS.has(k))continue;
+    if(finiteNum(r)){entries.push([k,clampTs(r)]);continue;}
     if(!isPlainObj(r))continue;
     const entry:any={};
-    for(const f of['best','completions','count','lastAt','at'])
-      if(r[f]!==undefined)entry[f]=finiteNum(r[f])?Math.max(0,r[f]):0;
+    // lastAt/at are timestamps: the old 1e12 cap let a corrupt far-future
+    // lastAt lock that activity's cooldown for millennia. Counts/scores
+    // are integers; fractional completions broke first-clear checks.
+    for(const f of['best','completions','count','lastProgress'])
+      if(r[f]!==undefined)entry[f]=finiteNum(r[f])
+        ?Math.min(Math.max(0,Math.floor(r[f])),1e12):0;
+    for(const f of['lastAt','at'])
+      if(r[f]!==undefined)entry[f]=clampTs(r[f]);
     if(typeof r.rank==='string')entry.rank=r.rank.slice(0,8);
-    out[k]=entry;
+    entries.push([k,entry]);
   }
+  // Cap retention: daily place keys accumulate forever, and keeping the
+  // FIRST 512 dropped the newest records (and paid equip:/claim: flags
+  // inserted late) on reload. Paid/claimed flags win, then most recent.
+  const stamp=(e:[string,any])=>typeof e[1]==='number'?e[1]
+    :Math.max(e[1].lastAt||0,e[1].at||0);
+  const keep=(e:[string,any])=>/^(equip|claim|epi-festival):/.test(e[0])?1:0;
+  entries.sort((a,b)=>keep(b)-keep(a)||stamp(b)-stamp(a));
+  const out:Record<string,any>={};
+  for(const [k,v] of entries.slice(0,512))out[k]=v;
   return out;
 }
 export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||typeof raw!=='object'||Array.isArray(raw))return d;
@@ -218,25 +283,28 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   delete v.checksum; delete v.__norm;
   if((raw.version??1)<2){v.campaign=deepClone(d.campaign);v.jobs={};}
   v.version=3;
-  v.name=typeof v.name==='string'&&v.name?v.name.slice(0,40):d.name;
-  v.avatar=typeof v.avatar==='string'&&v.avatar?v.avatar.slice(0,16):d.avatar;
+  v.name=sanitizeText(v.name,40,d.name);
+  v.avatar=sanitizeText(v.avatar,16,d.avatar);
   // Full appearance, field by field: a partial/null-field appearance from
   // an old save must not reach Character/customize with undefined colors.
   v.appearance=sanitizeAppearance(raw.appearance);
   // Money/xp/level: finite, non-negative, integer money; level is derived
   // from xp (1 + floor(xp/300), same formula as Game/server). A save with a
   // level but no xp field keeps its level by back-filling xp.
-  v.money=finiteNum(v.money)?Math.max(0,Math.floor(v.money)):0;
+  v.money=finiteNum(v.money)?Math.min(100_000_000,Math.max(0,Math.floor(v.money))):0;
   if(typeof raw.xp==='number'){
-    v.xp=finiteNum(raw.xp)?Math.max(0,Math.floor(raw.xp)):0;
+    v.xp=finiteNum(raw.xp)?Math.min(100_000_000,Math.max(0,Math.floor(raw.xp))):0;
   }else if(finiteNum(v.level)&&v.level>1){
-    v.xp=(Math.floor(v.level)-1)*300;
+    v.xp=Math.min(100_000_000,(Math.floor(v.level)-1)*300);
   }else v.xp=0;
   v.level=1+Math.floor(v.xp/300);
-  v.completed=stringList(v.completed);
-  v.ownedVehicles=stringList(v.ownedVehicles);
+  v.completed=stringList(v.completed,512);
+  // 'motorbike-old' was the starter grant but never a VEHICLES kind, so it
+  // could not be summoned/driven and driving missions forced theft/buying.
+  v.ownedVehicles=[...new Set(stringList(v.ownedVehicles,64)
+    .map(k=>k==='motorbike-old'?'motorbike':k))];
   if(!v.ownedVehicles.length)v.ownedVehicles=[...d.ownedVehicles];
-  v.collections=stringList(v.collections);
+  v.collections=stringList(v.collections,512);
   v.vehicleConfig=sanitizeVehicleConfig(raw.vehicleConfig);
   v.settings=isPlainObj(v.settings)?{...d.settings,...v.settings}:deepClone(d.settings);
   v.settings.quality=isQualityName(v.settings.quality)?v.settings.quality:'auto';
@@ -255,9 +323,15 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   v.settings.voiceMode=v.settings.voiceMode==='proximity'?'proximity':'party';
   v.settings.voicePtt=v.settings.voicePtt===true;
   v.settings.audioMuted=v.settings.audioMuted===true;
-  v.lastRoom=typeof v.lastRoom==='string'?v.lastRoom:'';
+  v.lastRoom=typeof v.lastRoom==='string'&&/^[A-HJ-NP-Z2-9]{6}$/.test(v.lastRoom.trim().toUpperCase())?v.lastRoom.trim().toUpperCase():'';
+  // World bounds are ±1150 (Game clamps movement there): a corrupt
+  // position far outside spawned the player in open sea at the clamp
+  // corner instead of anywhere reachable.
+  const clampWorld=(n:number)=>Math.min(1150,Math.max(-1150,n));
   v.position=isPlainObj(v.position)&&finiteNum(v.position.x)&&finiteNum(v.position.z)
-    ?{x:v.position.x,y:finiteNum(v.position.y)?v.position.y:0,z:v.position.z}
+    ?{x:clampWorld(v.position.x),
+      y:finiteNum(v.position.y)?Math.min(80,Math.max(0,v.position.y)):0,
+      z:clampWorld(v.position.z)}
     :{...d.position};
   v.campaign=isPlainObj(v.campaign)?v.campaign:deepClone(d.campaign);
   // NaN/null-proof numeric state: an old save written while a run was
@@ -285,10 +359,9 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
     voiceMode:v.settings.voiceMode,voicePtt:v.settings.voicePtt};
   // Campaign rebuilt closed-shape: choices is a string->string map only,
   // so Object.entries(choices) can never meet null/non-string values.
-  const choices:Record<string,string>={};
-  if(isPlainObj(v.campaign.choices))
-    for(const [k,val] of Object.entries(v.campaign.choices).slice(0,64))
-      if(typeof val==='string'&&k&&k.length<=40)choices[k]=val.slice(0,60);
+  // Only real story choices with legal values survive: a corrupt value
+  // (e.g. debtFavor:'hack') would lock the choice stage out forever.
+  const choices=sanitizeChoices(v.campaign.choices);
   v.campaign={
     chapter:finiteNum(v.campaign.chapter)
       ?Math.min(6,Math.max(1,Math.floor(v.campaign.chapter))):1,
@@ -298,7 +371,7 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   const jobs:Record<string,any>={};
   if(isPlainObj(v.jobs))
     for(const [k,j] of Object.entries(v.jobs).slice(0,64) as [string,any][]){
-      if(!isPlainObj(j)||!k||k.length>40)continue;
+      if(!isPlainObj(j)||!k||k.length>40||DANGEROUS_KEYS.has(k))continue;
       jobs[k]={
         level:finiteNum(j.level)?Math.min(99,Math.max(1,Math.floor(j.level))):1,
         xp:finiteNum(j.xp)?Math.min(1_000_000,Math.max(0,Math.floor(j.xp))):0,
@@ -315,23 +388,76 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   v.life=normalizeLife(raw.life);
   v.story=normalizeStory(raw.story);
   v.home=sanitizeHome(raw.home);
-  // Housing-guest restore blob: plain object or nothing.
+  // Housing-guest restore blob rebuilt closed-shape (same fields
+  // Game.syncHousingGuestSave writes): an arbitrary nested blob used to
+  // ride through every persist, and a far-future expires kept a forged
+  // guest pass valid forever.
   if(v.housingGuest!==undefined){
     if(!isPlainObj(v.housingGuest))delete v.housingGuest;
     else{
-      v.housingGuest.roomCode=typeof v.housingGuest.roomCode==='string'
-        ?v.housingGuest.roomCode.slice(0,16):'';
-      if(!isPlainObj(v.housingGuest.guestPass))v.housingGuest.guestPass=null;
-      if(!isPlainObj(v.housingGuest.invitedGuest))v.housingGuest.invitedGuest=null;
+      const hg=v.housingGuest;
+      const gp=isPlainObj(hg.guestPass)&&KNOWN_HOME_IDS.has(hg.guestPass.homeId)
+        &&typeof hg.guestPass.ownerUid==='string'&&hg.guestPass.ownerUid.length>=6?{
+          homeId:hg.guestPass.homeId,
+          ownerUid:hg.guestPass.ownerUid.replace(/[|§\s]/g,'').slice(0,64),
+          ownerName:typeof hg.guestPass.ownerName==='string'?hg.guestPass.ownerName.slice(0,24):'Chủ nhà',
+          y:finiteNum(hg.guestPass.y)?Math.min(79,Math.max(40,hg.guestPass.y)):40,
+          fromId:typeof hg.guestPass.fromId==='string'?hg.guestPass.fromId.slice(0,32):'',
+          expires:clampTs(hg.guestPass.expires),
+          decor:(Array.isArray(hg.guestPass.decor)?hg.guestPass.decor.slice(0,80):[])
+            .flatMap((it:any)=>isPlainObj(it)&&typeof it.kind==='string'&&KNOWN_FURNITURE[it.kind]
+              &&finiteNum(it.x)&&finiteNum(it.z)?[{
+                uid:typeof it.uid==='string'&&it.uid?it.uid.slice(0,24):'g'+it.kind,
+                kind:it.kind,name:KNOWN_FURNITURE[it.kind],
+                home:typeof it.home==='string'&&KNOWN_HOME_IDS.has(it.home)?it.home:hg.guestPass.homeId,
+                x:Math.min(30,Math.max(-30,it.x)),z:Math.min(30,Math.max(-30,it.z)),
+                rot:finiteNum(it.rot)?Math.min(Math.PI*2,Math.max(-Math.PI*2,it.rot)):0,
+                color:finiteNum(it.color)?Math.min(32,Math.max(0,Math.floor(it.color))):0,
+                owner:''}]:[]),
+        }:null;
+      const ig=isPlainObj(hg.invitedGuest)&&KNOWN_HOME_IDS.has(hg.invitedGuest.homeId)
+        ?{homeId:hg.invitedGuest.homeId,at:clampTs(hg.invitedGuest.at)}:null;
+      if(gp||ig)v.housingGuest={
+        roomCode:typeof hg.roomCode==='string'&&/^[A-HJ-NP-Z2-9]{6}$/.test(hg.roomCode.trim().toUpperCase())
+          ?hg.roomCode.trim().toUpperCase():'',
+        guestPass:gp,invitedGuest:ig};
+      else delete v.housingGuest;
     }
   }
+  // Closed top-level shape: an unknown field (corrupt write, another tool,
+  // a forged import) used to ride through migration and be re-persisted on
+  // every store forever — a 1.9MB junk string under an unknown key made
+  // every persist stringify/write megabytes and could quota-block the
+  // real save. Only fields Game actually reads/writes survive.
+  const SAVE_KEYS=new Set(['version','name','avatar','appearance','money',
+    'xp','level','completed','ownedVehicles','vehicleConfig','home',
+    'settings','lastRoom','position','campaign','jobs','collections',
+    'life','story','records','housingGuest']);
+  for(const k of Object.keys(v))if(!SAVE_KEYS.has(k))delete v[k];
   return v as SaveData; }
 export class SaveSystem {
   private lastPayload='';
   constructor(private key='veloura-save'){}
-  load():SaveData{ try{ const raw=localStorage.getItem(this.key); if(!raw)return defaultSave(); const parsed=JSON.parse(raw);
-      if(parsed&&typeof parsed==='object'&&parsed.checksum){ const {checksum:c,...rest}=parsed; if(c!==checksum(JSON.stringify(rest))) throw new Error('checksum'); }
-      return migrateSave(parsed); }catch{ try{const b=localStorage.getItem(this.key+'-backup'); if(b)return migrateSave(JSON.parse(b));}catch{} return defaultSave(); } }
+  load():SaveData{ // Legit saves are tens of KB; a multi-MB blob under our
+    // key (corrupt write / other tool) must not be JSON.parsed at boot.
+    const parse=(raw:string|null)=>raw&&raw.length<=2_000_000?JSON.parse(raw):null;
+    // Main AND backup get the same checksum gate: a torn/tampered backup
+    // that still parses as JSON was migrated and trusted even though the
+    // identical corruption in the main key correctly fell back. Legacy
+    // saves without a checksum stay accepted on both keys.
+    const verified=(parsed:any)=>{
+      if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return null;
+      if(parsed.checksum){ const {checksum:c,...rest}=parsed;
+        if(c!==checksum(JSON.stringify(rest)))return null; }
+      return parsed; };
+    try{ const raw=localStorage.getItem(this.key);
+      // Main key missing (cleared/corrupt-removed) but backup present:
+      // the backup is the whole point of keeping it — do not reset.
+      if(!raw){ const b=verified(parse(localStorage.getItem(this.key+'-backup')));
+        if(b)return migrateSave(b); return defaultSave(); }
+      const parsed=verified(parse(raw));
+      if(!parsed)throw new Error('save-corrupt');
+      return migrateSave(parsed); }catch{ try{const b=verified(parse(localStorage.getItem(this.key+'-backup'))); if(b)return migrateSave(b);}catch{} return defaultSave(); } }
   store(data:SaveData){
     // One stringify (the old store stringified 3x per persist) and identical
     // payloads write nothing. Game.persist() coalesces/defers calls to idle
@@ -346,9 +472,30 @@ export class SaveSystem {
     const body=JSON.stringify(clean);
     const payload=body.slice(0,-1)+',"checksum":"'+checksum(body)+'"}';
     if(payload===this.lastPayload)return;
+    // Quota-safe rotation. The old order (backup write, then main write,
+    // unguarded) meant a full localStorage threw on the BACKUP write and
+    // the current save never landed at all; and a corrupt main key was
+    // rotated over the last good backup. Now: only a parseable,
+    // checksum-valid previous save rotates, its failure never blocks the
+    // main write, and if the main write itself hits quota the backup is
+    // sacrificed and the write retried — the current progress outranks
+    // the previous copy.
     const prev=localStorage.getItem(this.key);
-    if(prev&&prev!==payload)localStorage.setItem(this.key+'-backup',prev);
-    localStorage.setItem(this.key,payload);
+    if(prev&&prev!==payload&&prev.length<=2_000_000){
+      let valid=false;
+      try{ const p=JSON.parse(prev);
+        valid=!!p&&typeof p==='object'&&!Array.isArray(p)
+          &&(!p.checksum||(()=>{const {checksum:c,...rest}=p;
+            return c===checksum(JSON.stringify(rest));})());
+      }catch{ valid=false; }
+      if(valid){ try{localStorage.setItem(this.key+'-backup',prev);}catch{} }
+    }
+    try{ localStorage.setItem(this.key,payload); }
+    catch(err){
+      try{ localStorage.removeItem(this.key+'-backup');
+        localStorage.setItem(this.key,payload); }
+      catch{ throw err; }
+    }
     this.lastPayload=payload;
   }
 }
@@ -396,8 +543,10 @@ export const QUALITY:Record<PresetName,QualitySettings>={
  verylow:  {scale:.68,maxPixelRatio:1.00,shadow:576, shadowDist:52, lod:105,particles:.30,post:false,bloom:0,   bloomRadius:.3,bloomThreshold:.95,msaa:0,ao:false,reflection:false,vegetation:.40,aa:false},
  // Low/Medium are the weak/mid-machine presets, so they buy smoothness with
  // post/shadow/LOD/particles — never with a blurry downscale. Both render at
- // native CSS resolution on a 1x display; maxPixelRatio only caps retina
- // supersampling (Low 1.15x, Medium 1.25x) where fill cost explodes.
+ // native CSS resolution on a 1x display (sharp, no downscale blur);
+ // maxPixelRatio caps both at 1.0 so a retina/125%-scaled display cannot
+ // supersample Medium (Auto's starting level) into fill cost a weak iGPU
+ // cannot afford — smoothness first, supersampling starts at High.
  // Low: direct render (renderer MSAA), no composer/bloom/SMAA at all.
  // Medium: composer + tight-threshold bloom + 2x MSAA target, no SSAO.
  // 2x (not 4x) halves the HalfFloat resolve fill on weak iGPUs — edges stay
@@ -498,7 +647,12 @@ export function exposureForTime(time:number,weather=''){
   const span=b[0]-a[0],k=span>0?(t-a[0])/span:0;
   const smooth=k*k*(3-2*k);
   let v=a[1]+(b[1]-a[1])*smooth;
-  if(/mưa|bão/i.test(weather))v+=.06;
+  // Graded: light rain lifts a touch, a storm stays gloomy (it used to
+  // get the same +.06 lift as drizzle and read brighter than the sky).
+  if(/bão/i.test(weather))v-=.05;
+  else if(/mưa lớn|mưa to/i.test(weather))v+=.02;
+  else if(/mưa/i.test(weather))v+=.06;
+  else if(/nhiều mây/i.test(weather))v-=.02;
   return +Math.min(1.42,Math.max(.92,v)).toFixed(3);
 }
 /**
@@ -509,7 +663,7 @@ export function exposureForTime(time:number,weather=''){
  *   High carries SSAO + 2048px shadows + 300m LOD, and a weak machine
  *   (the reported "only Low is smooth" case) spent its first seconds of
  *   menu/gameplay stuttering through High->Medium->Low. Medium has no AO,
- *   1024px shadows and a 1.25 pixel-ratio cap, so the first frame is
+ *   1024px shadows and a 1.0 pixel-ratio cap, so the first frame is
  *   already close to smooth, and a strong machine earns High back after
  *   ~10s of stable frame rate. A 0.35s warmup covers shader compile /
  *   texture stream-in (Game pre-compiles during the menu and freezes Auto
@@ -582,15 +736,12 @@ export class QualityManager {
   /** Switch to Custom with a validated partial/full settings object. */
   setCustom(partial:any){ this.custom=sanitizeQualitySettings({...this.custom,...(isPlainObj(partial)?partial:{})},this.custom);
     this.mode='custom'; this.scaleTrim=1; this.budgetTrim=1; this.cached=null;
-    this.lowTime=this.severeTime=this.highTime=0; this.cooldown=0; this.warmup=0;
+    this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; this.cooldown=0; this.warmup=0;
     this.ceilingIdx=Infinity; this.ceilingAge=Infinity; return this.customSettings; }
   /** Seed Custom from a preset (UI "start from High, then tweak"). */
   customFromPreset(name:PresetName){ return this.setCustom({...QUALITY[name]}); }
   private step(dir:1|-1,reason:string,steps=1,cooldown=dir<0?1.4:10){
-    if(dir<0){ // remember the level that just failed: do not bounce back into it
-      this.ceilingIdx=Math.min(this.ceilingIdx,QUALITY_ORDER.indexOf(this.level));
-      this.ceilingAge=0;
-    }
+    const startIdx=QUALITY_ORDER.indexOf(this.level);
     let moved=false;
     for(let s=0;s<steps;s++){
       if(dir<0&&this.level==='potato'&&this.scaleTrim>.76){
@@ -605,7 +756,23 @@ export class QualityManager {
       }
     }
     if(!moved)return false;
+    // Ceiling only when a level actually failed. A scale-trim step at
+    // Potato stays at Potato; fencing Potato itself blocked the
+    // Potato->VeryLow recovery for the whole 90s ceiling window.
+    if(dir<0&&QUALITY_ORDER.indexOf(this.level)<startIdx){
+      this.ceilingIdx=Math.min(this.ceilingIdx,startIdx);
+      this.ceilingAge=0;
+    }
     this.lowTime=this.severeTime=this.highTime=0;
+    // Post-step grace: applying a preset reallocates shadow/composer
+    // targets and recompiles program variants, so the next frame(s)
+    // hitch BY CONSTRUCTION. Game also resets the profiler on a step,
+    // so that single hitch frame reads as ~5fps on a near-empty window
+    // and the critical bypass dropped two more levels (measured:
+    // Medium->Low, one 200ms hitch, ->Potato). Ignore evidence for
+    // 0.45s after any step; a genuine collapse still rescues right
+    // after (grace + 0.25s severe), just not on our own hitch.
+    this.warmup=Math.max(this.warmup,.45);
     this.cooldown=cooldown; this.changes++;
     this.lastChange=`${reason} -> ${this.level}${this.scaleTrim<1?' x'+this.scaleTrim:''}${this.budgetTrim<1?' budget x'+this.budgetTrim:''}`;
     return true;
@@ -622,7 +789,8 @@ export class QualityManager {
     dt=Math.min(dt,.25);
     this.ceilingAge+=dt;
     if(this.ceilingAge>90){ this.ceilingIdx=Infinity; this.ceilingAge=Infinity; }
-    if(this.warmup>0){ this.warmup-=dt; this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; return false; }
+    if(this.warmup>0){ this.warmup-=dt; this.cooldown=Math.max(0,this.cooldown-dt);
+      this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; return false; }
     const capped=fpsCap>0&&fpsCap<60;
     const target=capped?fpsCap:60;
     // Stutter evidence: p95 frame time far over the target frame budget
@@ -632,13 +800,20 @@ export class QualityManager {
     if(fps<target*.58||stutter){ this.severeTime+=dt; this.lowTime+=dt; }
     else if(fps<target*.82){ this.lowTime+=dt; this.severeTime=0; }
     else { this.lowTime=0; this.severeTime=0; }
-    if(!capped&&!stutter&&fps>target*.95)this.highTime+=dt; else this.highTime=0;
     // Hard-budget load: draw/triangle ceilings are leading indicators —
     // trim streaming/particles before the frame rate pays for them.
     const b=this.budget;
     const overLoad=(load.drawCalls!==undefined&&load.drawCalls>b.drawCalls*1.15)
       ||(load.triangles!==undefined&&load.triangles>b.triangles*1.15);
     if(overLoad)this.budgetTime+=dt; else this.budgetTime=0;
+    // Upgrade evidence needs load hysteresis too: trim engages above
+    // 115% of budget, so restoring trim / stepping up requires load
+    // back at <=100%. Without the band, a scene pinned over budget at
+    // a vsync-hidden 60fps oscillated trim .55<->.647 every ~11s
+    // forever (measured 19 changes/90s: LOD pop + applyQuality churn).
+    const loadClear=(load.drawCalls===undefined||load.drawCalls<=b.drawCalls)
+      &&(load.triangles===undefined||load.triangles<=b.triangles);
+    if(!capped&&!stutter&&loadClear&&fps>target*.95)this.highTime+=dt; else this.highTime=0;
     if(this.cooldown>0){
       this.cooldown-=dt;
       // Cooldown prevents flapping, not rescue: critical fps still drops.
@@ -655,6 +830,7 @@ export class QualityManager {
     if(this.budgetTime>=.6&&this.budgetTrim>.56){
       this.budgetTrim=Math.max(.55,+(this.budgetTrim*.85).toFixed(3));
       this.cached=null; this.budgetTime=0; this.cooldown=1.0; this.changes++;
+      this.warmup=Math.max(this.warmup,.45); // same post-apply hitch grace as step()
       this.lastChange=`over budget draw ${Math.round(load.drawCalls||0)}/${b.drawCalls} tri ${Math.round(load.triangles||0)}/${b.triangles} -> ${this.level} budget x${this.budgetTrim}`;
       return true;
     }
@@ -780,6 +956,8 @@ export class Profiler {
 export class AnimationStateMachine {
   state='idle'; time=0; private blend=0; previous='idle';
   set(next:string){ if(next!==this.state){this.previous=this.state;this.state=next;this.time=0;this.blend=0;} }
-  update(dt:number){this.time+=dt;this.blend=Math.min(1,this.blend+dt*7);return {state:this.state,previous:this.previous,blend:this.blend,time:this.time};}
+  /** Advance without the snapshot object (Character.update ignores it). */
+  tick(dt:number){this.time+=dt;this.blend=Math.min(1,this.blend+dt*7);}
+  update(dt:number){this.tick(dt);return {state:this.state,previous:this.previous,blend:this.blend,time:this.time};}
 }
 export function seededRandom(seed:number){ let a=seed>>>0; return ()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return ((t^t>>>14)>>>0)/4294967296;}; }

@@ -37,7 +37,14 @@ export function normalizeStory(raw: unknown): StoryState {
     ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x.length > 0)
         .map(x => x.slice(0, 120)).slice(0, max))]
     : [];
-  d.clues = strs(r.clues); d.keepsakes = strs(r.keepsakes, 12);
+  // Clues/keepsakes are authored content ids-by-text: a corrupt save must
+  // not invent manh mối/kỷ vật the player never earned (the vault clue
+  // is the one non-beat clue, granted by the epi-vault heist).
+  const knownClues = new Set([...Object.values(BEATS).flatMap(b => b.clue ? [b.clue] : []),
+    'Hồ sơ vay ép lãi của Triều Dương']);
+  const knownKeepsakes = new Set(Object.values(BEATS).flatMap(b => b.keepsake ? [b.keepsake] : []));
+  d.clues = strs(r.clues).filter(c => knownClues.has(c));
+  d.keepsakes = strs(r.keepsakes, 12).filter(c => knownKeepsakes.has(c));
   // Beats/epilogue ids must be real content ids: a corrupt save listing
   // fake beats must not pre-complete story it never played.
   d.epilogueDone = strs(r.epilogueDone, 12)
@@ -47,7 +54,10 @@ export function normalizeStory(raw: unknown): StoryState {
   const debt = Number(r.debt);
   d.debt = Number.isFinite(debt) ? Math.max(0, Math.min(MARKET_DEBT, Math.round(debt))) : MARKET_DEBT;
   d.debtPaid = r.debtPaid === true || d.debt === 0;
-  d.ending = typeof r.ending === 'string' ? r.ending.slice(0, 60) : '';
+  if (d.debtPaid) d.debt = 0; // paid flag + outstanding amount cannot coexist
+  if (!d.debtPaid) d.epilogueDone = d.epilogueDone.filter(id => id !== 'epi-debt');
+  d.ending = typeof r.ending === 'string'
+    && Object.values(ENDINGS).some(e => e.title === r.ending) ? r.ending : '';
   return d;
 }
 
@@ -124,13 +134,13 @@ export interface EndingInput { choices: Record<string, string>; rel: Record<RelK
   debtPaid: boolean; heistDone: number; heistGhost: number; wanted: number; }
 export const ENDINGS: Record<string, { id: string; title: string; text: string }> = {
   shadow: { id: 'shadow', title: 'Kết thúc: Bóng ma Vịnh Dương',
-    text: 'Chợ được giữ, nhưng người giữ bản đồ giờ là cái tên cảnh sát nhắc mỗi đêm. Bà Sáu chỉ nói: "Thành phố này nhớ ơn, nhưng luật thì không."' },
+    text: 'Vịnh Dương vẫn đứng đó, nhưng người giữ bản đồ giờ là cái tên cảnh sát nhắc mỗi đêm. Bà Sáu chỉ nói: "Thành phố này nhớ ơn, nhưng luật thì không."' },
   soul: { id: 'soul', title: 'Kết thúc: Giữ hồn phố',
-    text: 'Nợ chợ đã trả, giấy tờ đất mang tên cả hẻm được công nhận, hồ sơ ép lãi bị phanh phui. Chợ Vĩnh An sáng đèn như đêm đầu tiên bạn chụp ảnh.' },
+    text: 'Nợ chợ đã trả, giấy tờ đất mang tên cả hẻm được công nhận. Chợ Vĩnh An sáng đèn như đêm đầu tiên bạn chụp ảnh.' },
   newcity: { id: 'newcity', title: 'Kết thúc: Thành phố mới',
     text: 'Khu phức hợp mọc lên, việc làm nhiều, hẻm cũ thành phố đi bộ. Bà Sáu chuyển về quê ông Tư, mang theo tấm bản đồ mực xanh.' },
   keeper: { id: 'keeper', title: 'Kết thúc: Người giữ hẻm',
-    text: 'Chợ còn đó, nợ vẫn còn đó. Nhưng cả hẻm đứng cùng nhau, và tấm bản đồ mực xanh đã có chủ mới.' },
+    text: 'Chợ còn đó, hẻm còn đó. Cả hẻm đứng cùng nhau, và tấm bản đồ mực xanh đã có chủ mới.' },
   mediator: { id: 'mediator', title: 'Kết thúc: Người trung gian',
     text: 'Không bên nào thắng hẳn. Phố Cũ đổi thay từng phần, và bạn là người duy nhất cả hai phía còn nghe.' },
 };
@@ -139,9 +149,10 @@ export function computeEnding(e: EndingInput): { id: string; title: string; text
   const rel = e.rel && typeof e.rel === 'object' ? e.rel : defaultStory().rel;
   const preserve = choices.oldTown === 'preserve-market';
   const rebuild = choices.oldTown === 'rebuild';
-  if (e.heistDone >= 2 && e.wanted >= 3) return ENDINGS.shadow;
-  if (preserve && e.debtPaid && rel.chiLan >= 4) return ENDINGS.soul;
-  if (rebuild && rel.trieuDuong >= 2) return ENDINGS.newcity;
+  const num = (v: number) => Number.isFinite(v) ? v : 0;
+  if (num(e.heistDone) >= 2 && num(e.wanted) >= 3) return ENDINGS.shadow;
+  if (preserve && e.debtPaid && num(rel.chiLan) >= 4) return ENDINGS.soul;
+  if (rebuild && num(rel.trieuDuong) >= 2) return ENDINGS.newcity;
   if (preserve) return ENDINGS.keeper;
   return ENDINGS.mediator;
 }
@@ -152,8 +163,8 @@ export function endingByTitle(title: string) {
 
 export const EPILOGUE = [
   { id: 'epi-debt', title: 'Hậu truyện: Trả nợ chợ', desc: 'Trả hết 15.000 xu nợ chợ bằng tiền sạch hoặc tiền bẩn (app Phi vụ) để mở kết thúc Giữ hồn phố.' },
-  { id: 'epi-vault', title: 'Hậu truyện: Hồ sơ trong két', desc: 'Mở két Quỹ tín dụng Vĩnh An lấy hồ sơ vay ép lãi — phi vụ lén lút sạch sẽ khiến Triều Dương mất mặt.' },
-  { id: 'epi-festival', title: 'Hậu truyện: Chợ sáng đèn', desc: 'Hoàn thành một hoạt động đôi ở chợ và chụp ảnh cùng đồng đội sau khi campaign xong.' },
+  { id: 'epi-vault', title: 'Hậu truyện: Hồ sơ trong két', desc: 'Mở két Quỹ tín dụng Vĩnh An lấy hồ sơ vay ép lãi — Triều Dương mất đòn bẩy ép giá chợ.' },
+  { id: 'epi-festival', title: 'Hậu truyện: Chợ sáng đèn', desc: 'Sau khi hoàn thành cốt truyện chính: hoàn thành một hoạt động ở khu chợ Vĩnh An và chụp một tấm ảnh ở chợ (có đồng đội trong khung càng đẹp, một mình vẫn hoàn thành được).' },
 ];
 
 // ---- Applied story rules (mutate StoryState, idempotent) ----
@@ -166,8 +177,27 @@ export const EPILOGUE = [
 export function applyRelDelta(st: StoryState, rel?: Partial<Record<RelKey, number>>) {
   if (!rel || typeof rel !== 'object' || Array.isArray(rel)) return;
   if (!st.rel || typeof st.rel !== 'object') st.rel = defaultStory().rel;
-  for (const k of Object.keys(rel) as RelKey[])
+  for (const k of Object.keys(rel) as RelKey[]) {
+    if (!(k in REL_NAMES) || !Number.isFinite(rel[k])) continue;
     st.rel[k] = Math.max(-10, Math.min(10, (st.rel[k] || 0) + (rel[k] || 0)));
+  }
+}
+
+/** The only campaign choices that exist, with their legal values. A save
+ *  or room snapshot carrying any other key/value is corrupt: keeping it
+ *  would lock the real choice stage out forever (stage is omitted once
+ *  a value is present) with no rel/money ever applied. */
+export const VALID_CHOICES: Record<string, string[]> = {
+  debtFavor: ['help-market', 'take-money'],
+  raceFinal: ['race-hard', 'let-win'],
+  oldTown: ['preserve-market', 'rebuild'],
+};
+export function sanitizeChoices(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>))
+    if (typeof v === 'string' && VALID_CHOICES[k]?.includes(v)) out[k] = v;
+  return out;
 }
 
 export function applyStoryBeat(st: StoryState, missionId: string):
@@ -185,12 +215,23 @@ export function applyStoryBeat(st: StoryState, missionId: string):
  *  Story choices (debtFavor/raceFinal) lock after the first pick; the
  *  oldTown rebuild/preserve pick may be changed by replaying c6m4 before
  *  the finale, but carries no rel/money to farm either way. */
+const OLD_TOWN_REL: Record<string, Partial<Record<RelKey, number>>> = {
+  'preserve-market': { chiLan: 1, baSau: 1, trieuDuong: -1 },
+  'rebuild': { chiLan: -2, baSau: -2, trieuDuong: 3 },
+};
+const choiceRel = (key: string, value?: string): Partial<Record<RelKey, number>> =>
+  !value ? {} : key === 'oldTown' ? (OLD_TOWN_REL[value] || {})
+    : (STORY_CHOICES.find(c => c.key === key)?.options.find(o => o.value === value)?.rel || {});
+
 export function applyStoryChoice(st: StoryState, choices: Record<string, string>,
   key: string, value: string):
   { applied: boolean; moneyDelta: number; toast: string } {
   const sc = STORY_CHOICES.find(c => c.key === key);
   if (sc) {
-    if (choices[key]) return { applied: false, moneyDelta: 0, toast: '' };
+    // A valid pick locks; a corrupt value is not a pick and must not
+    // block the real choice (or its rel/money) forever.
+    if (choices[key] && VALID_CHOICES[key]?.includes(choices[key]))
+      return { applied: false, moneyDelta: 0, toast: '' };
     const opt = sc.options.find(o => o.value === value);
     if (!opt) return { applied: false, moneyDelta: 0, toast: '' };
     choices[key] = value;
@@ -203,10 +244,6 @@ export function applyStoryChoice(st: StoryState, choices: Record<string, string>
     // newcity ending was unreachable (beat rels cap Triều Dương below
     // its threshold no matter how the player sided). Changing your mind
     // by replaying c6m4 reverses the old delta instead of stacking.
-    const OLD_TOWN_REL: Record<string, Partial<Record<RelKey, number>>> = {
-      'preserve-market': { chiLan: 1, baSau: 1, trieuDuong: -1 },
-      'rebuild': { chiLan: -2, baSau: -2, trieuDuong: 3 },
-    };
     const next = OLD_TOWN_REL[value];
     if (!next) return { applied: false, moneyDelta: 0, toast: '' };
     const prev = choices[key] ? OLD_TOWN_REL[choices[key]] : undefined;
@@ -220,8 +257,7 @@ export function applyStoryChoice(st: StoryState, choices: Record<string, string>
       ? 'Triều Dương mở tiệc mừng. Chị Lan lặng lẽ thu dọn sạp chợ.'
       : 'Cả hẻm vỡ òa. Triều Dương rút lui trong im lặng.' };
   }
-  choices[key] = value;
-  return { applied: true, moneyDelta: 0, toast: '' };
+  return { applied: false, moneyDelta: 0, toast: '' }; // unknown choice key: never stored
 }
 
 /** Pay the market debt once, with clean or dirty money. Dirty payment is
@@ -233,6 +269,8 @@ export function payMarketDebt(st: StoryState, life: { dirtyMoney: number },
   if (st.debtPaid || st.debt <= 0)
     return { ok: true, money, alreadyPaid: true, reason: 'Nợ chợ đã trả xong. Chị Lan giữ sổ chợ như kỷ vật.' };
   const funds = useDirty ? life.dirtyMoney : money;
+  if (!Number.isFinite(funds) || !Number.isFinite(st.debt) || st.debt < 0)
+    return { ok: false, money, alreadyPaid: false, reason: 'Số dư không hợp lệ, chưa thể trả nợ chợ.' };
   if (funds < st.debt)
     return { ok: false, money, alreadyPaid: false,
       reason: `Chưa đủ ${useDirty ? 'tiền bẩn' : 'xu sạch'} trả nợ chợ: cần ${st.debt.toLocaleString('vi-VN')}, có ${funds.toLocaleString('vi-VN')}.` };
@@ -286,10 +324,7 @@ export function normalizeRoomSnapshot(raw: unknown): RoomSnapshotV1 | null {
   if (!isObj(raw)) return null;
   if (raw.version !== 1) return null; // future/foreign shape: refuse, never guess
   const campaign = isObj(raw.campaign) ? raw.campaign : {};
-  const choices: Record<string, string> = {};
-  if (isObj(campaign.choices))
-    for (const [k, v] of Object.entries(campaign.choices))
-      if (typeof v === 'string' && k.length <= 40) choices[k] = v.slice(0, 60);
+  const choices = sanitizeChoices(campaign.choices);
   const jobs: RoomSnapshotV1['jobs'] = {};
   if (isObj(raw.jobs))
     for (const [k, v] of Object.entries(raw.jobs))
@@ -339,19 +374,53 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
   const further = remote.campaign.mission > local.campaign.mission ? remote
     : local.campaign.mission > remote.campaign.mission ? local
     : remote.story.beatsSeen.length > local.story.beatsSeen.length ? remote : local;
-  const choices = { ...remote.campaign.choices };
-  for (const [k, v] of Object.entries(local.campaign.choices)) {
+  const choices = sanitizeChoices(remote.campaign.choices);
+  for (const [k, v] of Object.entries(sanitizeChoices(local.campaign.choices))) {
     if (choices[k] && choices[k] !== v) conflicts.push(`choice:${k}`);
     choices[k] = v; // a choice already made locally is never rewritten
   }
+  // Job xp is the remainder toward level*180, so comparing remainder xp
+  // (or done) alone regressed a level-3 job (xp 5) to level 2 (xp 170).
+  // Merge by cumulative xp and keep the higher done: no field regresses.
+  const jobTotal = (j: { level: number; xp: number }) =>
+    90 * j.level * (j.level - 1) + j.xp;
   const jobs: RoomSnapshotV1['jobs'] = { ...remote.jobs };
   for (const [k, v] of Object.entries(local.jobs)) {
     const r = jobs[k];
-    if (!r || v.done > r.done || (v.done === r.done && v.xp > r.xp)) jobs[k] = v;
+    if (!r) jobs[k] = v;
+    else {
+      const better = jobTotal(v) > jobTotal(r) ? v : r;
+      jobs[k] = { level: better.level, xp: better.xp,
+        done: Math.max(v.done, r.done) };
+    }
   }
   const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+  // Rel must match the merged beats/choices/epilogue/debt, not just the
+  // further side: beatsSeen unions below, so the other side's beat rel
+  // would otherwise be lost forever (applyStoryBeat never re-fires for
+  // a unioned beat), and a local choice winning over the further side's
+  // choice must carry its own rel delta, not the loser's.
+  const other = further === local ? remote : local;
+  const relState: StoryState = { ...defaultStory(), rel: { ...further.story.rel } };
+  for (const id of other.story.beatsSeen)
+    if (!further.story.beatsSeen.includes(id)) applyRelDelta(relState, BEATS[id]?.rel);
+  for (const id of other.story.epilogueDone)
+    if (!further.story.epilogueDone.includes(id)
+      && (id === 'epi-vault' || id === 'epi-festival'))
+      applyRelDelta(relState, { chiLan: 2, baSau: 1 });
+  if (other.story.debtPaid && !further.story.debtPaid)
+    // Clean vs dirty payment is not recorded; credit the smaller
+    // (dirty) delta both payments guarantee, never invent the bonus.
+    applyRelDelta(relState, { chiLan: 2, baSau: 1, trieuDuong: -2 });
+  for (const k of Object.keys(VALID_CHOICES)) {
+    const next = choiceRel(k, choices[k]), prev = choiceRel(k, further.campaign.choices[k]);
+    const delta: Partial<Record<RelKey, number>> = {};
+    for (const rk of Object.keys(REL_NAMES) as RelKey[])
+      if ((next[rk] || 0) !== (prev[rk] || 0)) delta[rk] = (next[rk] || 0) - (prev[rk] || 0);
+    applyRelDelta(relState, delta);
+  }
   const story: StoryState = {
-    rel: { ...further.story.rel },
+    rel: relState.rel,
     clues: union(local.story.clues, remote.story.clues),
     keepsakes: union(local.story.keepsakes, remote.story.keepsakes),
     debt: Math.min(local.story.debt, remote.story.debt),
@@ -371,7 +440,10 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
       version: 1,
       savedAt: Math.max(local.savedAt, remote.savedAt),
       roomCode: local.roomCode || remote.roomCode,
-      campaign: { chapter: further.campaign.chapter,
+      // Chapter is derived from the merged mission (6 missions/chapter):
+      // either side's stored chapter can disagree with the max mission.
+      campaign: { chapter: Math.min(6,
+          Math.floor(Math.max(local.campaign.mission, remote.campaign.mission) / 6) + 1),
         mission: Math.max(local.campaign.mission, remote.campaign.mission), choices },
       completed: union(local.completed, remote.completed),
       collections: union(local.collections, remote.collections),

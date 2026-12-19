@@ -4,6 +4,9 @@ services:
     runtime: node
     plan: free
     region: singapore
+    # Room state lives in this process (plus Supabase/disk/client backup):
+    # scaling past 1 instance would split rooms across processes.
+    numInstances: 1
     buildCommand: npm ci && npm run build
     startCommand: node dist-server/server/index.js
     healthCheckPath: /health

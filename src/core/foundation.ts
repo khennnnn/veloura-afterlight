@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 export class FixedTimestep { accumulator=0; constructor(public step=1/60,public maxSteps=4){}
- advance(frame:number,fn:(dt:number)=>void){this.accumulator+=Math.min(Math.max(frame,0),.1);let n=0;while(this.accumulator>=this.step&&n<this.maxSteps){fn(this.step);this.accumulator-=this.step;n++;}if(n===this.maxSteps)this.accumulator=0;return n;}
+ advance(frame:number,fn:(dt:number)=>void){this.accumulator+=Math.min(Math.max(frame,0),.1);let n=0;
+  // Epsilon: rAF timestamp diffs at 144Hz accumulate float error that
+  // left accumulator a hair under one step (alpha pinned at 1.0), so
+  // sim steps bunched irregularly instead of an even 5-per-12-frames.
+  while(this.accumulator>=this.step-1e-9&&n<this.maxSteps){fn(this.step);this.accumulator=Math.max(0,this.accumulator-this.step);n++;}
+  if(n===this.maxSteps)this.accumulator=0;return n;}
  /** Interpolation alpha in [0,1) toward the next fixed step. */
  get alpha(){return Math.min(1,this.accumulator/this.step);}
  reset(){this.accumulator=0;} }
@@ -66,6 +71,70 @@ export class FramePacer {
     // instead of rendering back-to-back frames to "catch up".
     if(this.deadline<nowMs)this.deadline=nowMs+interval;
     return true;
+  }
+}
+/**
+ * Render cap actually applied this frame. Gameplay uses the user's cap
+ * as-is; a paused/lobby/intro scene (sim frozen, overlay owns input)
+ * renders at most 30fps — full-rate rendering behind pause/settings/
+ * phone burned the weak GPU the preset exists to protect, and the
+ * static scene's inflated fps fed Auto quality upgrade evidence it
+ * had not earned in gameplay. A lower user cap still wins.
+ */
+export function effectiveRenderCap(userCap:number,active:boolean){
+  if(active)return userCap;
+  return userCap>0?Math.min(userCap,30):30;
+}
+/**
+ * Per-event mouse-look delta limit, scaled by the time since the last
+ * event so the cap is a constant pointer VELOCITY (~8,500px/s), not a
+ * constant per event. The old flat 140px/event cap silently truncated
+ * fast flicks exactly on weak machines: browsers coalesce mousemove
+ * to frame rate, so at 20fps a 3,000px/s flick arrives as 150px
+ * events and lost rotation every frame (look felt capped/laggy).
+ * A long gap (>250ms: alt-tab/refocus spike, movement in the
+ * thousands) keeps the tight 140px limit.
+ */
+export function mouseDeltaLimit(dtMs:number){
+  if(!Number.isFinite(dtMs)||dtMs<0||dtMs>250)return 140;
+  return Math.min(560,140+Math.max(0,dtMs-8)*6.5);
+}
+/**
+ * Render-side extrapolation lead: sim state is `accSec` old at render
+ * time (fixed 60Hz steps under a 90-240Hz display leave half the
+ * rendered frames with a frozen player/camera focus — visible judder
+ * while mouse-look stays smooth). Offsetting only the rendered mesh +
+ * camera focus by vel*acc (never the sim position) restores
+ * continuous motion with zero added input latency. Magnitude-clamped
+ * so a crash/stop next step cannot snap back more than maxLead.
+ */
+export function extrapolationLead(vx:number,vy:number,vz:number,accSec:number,
+  maxLead:number,out:{x:number;y:number;z:number}){
+  const acc=Math.min(Math.max(Number.isFinite(accSec)?accSec:0,0),1/60);
+  out.x=vx*acc;out.y=vy*acc;out.z=vz*acc;
+  const m=Math.hypot(out.x,out.y,out.z);
+  if(m>maxLead&&m>0){const k=maxLead/m;out.x*=k;out.y*=k;out.z*=k;}
+  return out;
+}
+/**
+ * Pointer lock with raw input (unadjustedMovement: no OS pointer
+ * acceleration curve between hand and camera — consistent turn rate
+ * and one less smoothing stage of input latency). Falls back to a
+ * plain lock when the option is unsupported; a rejection of the
+ * fallback (e.g. Chrome's ~1.3s Esc-exit cooldown) propagates so
+ * callers can schedule their retry exactly as before.
+ */
+export function lockPointer(el:HTMLElement):Promise<void>|undefined{
+  const req=(el as any).requestPointerLock as
+    ((opts?:any)=>Promise<void>|undefined)|undefined;
+  if(!req)return undefined;
+  try{
+    const r=req.call(el,{unadjustedMovement:true});
+    if(r&&typeof r.catch==='function')
+      return r.catch(()=>req.call(el));
+    return r;
+  }catch{
+    return req.call(el);
   }
 }
 export interface BenchmarkSample{
