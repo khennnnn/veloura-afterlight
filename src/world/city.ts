@@ -72,8 +72,8 @@ function facadeTexture(base:string,trim:string,seed:number){ const rnd=seededRan
 // Tile sizes tightened (pavement 21->14m etc.): at street distance the old
 // tiles read as one flat wash with stripe joints; denser detail + macro
 // vertex tint keeps repeat invisible while the surface gains real grain.
-export const GROUND_TILE:Record<string,number>={road:5.6,pavement:3.6,grass:3.8,sand:4.4,rice:9.2,ripe:9.2,
- concrete:3.8,dirt:4.0,stone:4.2,wood:2.1,plaster:4.0,corrugated:6.2,roller:4.4,container:4,woven:2.6,rooftile:2.0,rock:2.8,brick:3.0};
+export const GROUND_TILE:Record<string,number>={road:5.6,pavement:3.6,grass:3.1,sand:4.4,rice:9.2,ripe:9.2,
+ concrete:3.8,dirt:4.0,stone:2.35,wood:2.1,plaster:4.0,corrugated:6.2,roller:4.4,container:4,woven:2.6,rooftile:2.0,rock:3.4,brick:3.0};
 // CC0 PBR sets (ambientCG, see public/assets/city/provenance.json + LICENSES.md).
 // Self-hosted WebP, no runtime hotlink. Diffuse is sRGB; normal/roughness are
 // linear data. Texture objects load async into already-built materials, so
@@ -94,15 +94,15 @@ const CC0_GROUND:Record<string,[string,number,number,number,[number,number,numbe
  // concrete detail multiplied by a painted granite-slab joint overlay
  // (patchSlabOverlay); cobble stays as 'stone' for old-town / fountain apron.
  pavement:['concrete',1,2,.52,[.75,.71,.61],.9,.34], // light warm granite: the old .6 tint turned the whole plaza a dark grey field at sunset/Low
- stone:['pavement',2,1,.3,[.64,.62,.57],.97,.2],
+ stone:['pavement',2,1,.55,[.57,.54,.48],.97,.16], // ~19cm setts, deep joints, worn grey-brown (was 35cm pale plates)
  road:['road',1,1,.7,[.92,.9,.85],.94,.3],
  concrete:['concrete',1,2,.62,[.6,.59,.55],.95,.3],
  wood:['wood',1,1,.75,[.82,.76,.68],.95,.3], // weathered grey-brown, not orange decking
  sand:['sand',1,1,.72,[.7,.64,.52],1,.18],
- grass:['grass',1,1,0,[.6,.7,.55],1,.12],
+ grass:['grass',1,1,0,[.88,.94,.76],1,.12], // lift the near-black saturated lawn toward dry meadow
  plaster:['plaster',1,1,.6,[.84,.82,.78],.97,.28],
- dirt:['sand',1,1,.6,[.34,.3,.25],1,.2], // grey-brown soil, not pink
- rock:['rock',1,1,.9,[.74,.76,.72],.98,.24]};
+ dirt:['sand',1,1,.6,[.37,.33,.28],1,.2], // grey-brown soil, not pink
+ rock:['rock',1,1,.9,[.62,.63,.58],.98,.2]};
 const groundTexCache=new Map<string,THREE.Texture>();
 function groundTexture(kind:string){ const hit=groundTexCache.get(kind); if(hit)return hit;
  const S=kind==='pavement'?1024:512; // pavement is the hero surface; asphalt reads fine at 512
@@ -305,9 +305,9 @@ function groundTexture(kind:string){ const hit=groundTexCache.get(kind); if(hit)
  } else if(kind==='woven'){ // market / drying mat: woven strips, faded bands, worn centre
   c.fillStyle='#7d6a4e';c.fillRect(0,0,w,h);
   for(let y=0;y<h;y+=16)for(let x=0;x<w;x+=16){const over=((x+y)/16)%2===0,v=(rnd()-.5)*18;
-   c.fillStyle=over?`rgb(${138+v|0},${116+v|0},${82+v|0})`:`rgb(${112+v|0},${92+v|0},${64+v|0})`;
+   c.fillStyle=over?`rgb(${128+v|0},${110+v|0},${80+v|0})`:`rgb(${116+v|0},${98+v|0},${70+v|0})`;
    c.fillRect(x,y,16,16);}
-  c.fillStyle='rgba(122,72,52,.5)';c.fillRect(0,26,w,20);c.fillRect(0,h-46,w,20); // faded border bands
+  c.fillStyle='rgba(122,72,52,.34)';c.fillRect(0,26,w,20);c.fillRect(0,h-46,w,20); // faded border bands
   c.fillStyle='rgba(84,96,84,.45)';c.fillRect(0,52,w,10);c.fillRect(0,h-62,w,10);
   blotch(14,24,90,['#5d4c34','#a8916c'],.06,.13);grain(1240,['#4e3e28','#b3a07c'],.08,2);
  } else if(kind==='rooftile'){ // clay tile courses with per-tile tone + moss
@@ -406,10 +406,15 @@ function drawSign(c:CanvasRenderingContext2D,ox:number,oy:number,w:number,h:numb
  const rnd=seededRandom(text.length*131+text.charCodeAt(0)*17);
  c.save();c.translate(ox,oy);
  c.fillStyle=bg;c.fillRect(0,0,w,h);
+ c.fillStyle='rgba(148,150,142,.14)';c.fillRect(0,0,w,h); // sun-faded wash, never saturated billboard
  const g=c.createLinearGradient(0,0,0,h);g.addColorStop(0,'rgba(255,255,255,.13)');g.addColorStop(.5,'rgba(255,255,255,0)');g.addColorStop(1,'rgba(0,0,0,.22)');
  c.fillStyle=g;c.fillRect(0,0,w,h);
  for(let i=0;i<8;i++){c.fillStyle=`rgba(20,18,14,${.03+rnd()*.06})`;c.fillRect(rnd()*w,0,2+rnd()*7,h);} // rain streaks
  c.fillStyle='rgba(242,234,216,.16)';c.fillRect(0,0,w,5); // top light catch
+ for(let x=w/3;x<w;x+=w/3){c.fillStyle='rgba(0,0,0,.16)';c.fillRect(x,0,2,h);
+   c.fillStyle='rgba(255,255,255,.07)';c.fillRect(x+2,0,1.5,h);} // panel seams
+ for(let i=0;i<240;i++){c.fillStyle=`rgba(232,226,210,${.04+rnd()*.1})`;
+   c.fillRect(rnd()*w,rnd()*h,1.6,1.6);} // paint wear speckle
  c.fillStyle='rgba(0,0,0,.28)';c.fillRect(0,h-7,w,7); // grime foot
  c.strokeStyle='rgba(242,234,216,.34)';c.lineWidth=2;c.strokeRect(6,6,w-12,h-12);
  for(const [sx,sy] of [[14,14],[w-14,14],[14,h-14],[w-14,h-14]]){ // fixing screws
@@ -496,21 +501,21 @@ function sprayTexture(kind:'leaf'|'pine'){
        c.quadraticCurveTo(x+Math.sin(na)*nl*.55,y-Math.cos(na)*nl*.55+3,
          x+Math.sin(na)*nl,y-Math.cos(na)*nl+8);c.stroke();}}
    c.globalAlpha=1;return;}
-  for(let layer=0;layer<2;layer++)for(let tw=0;tw<46;tw++){
+  for(let layer=0;layer<2;layer++)for(let tw=0;tw<54;tw++){
     if(rnd()>.985)continue; // rare missing twig: gaps live between cards, not inside them
-    const a=-1.45+tw*.065+(rnd()-.5)*.2,reach=(layer?1:.84)*(.62+rnd()*.54);
+    const a=-1.45+tw*.056+(rnd()-.5)*.2,reach=(layer?1:.84)*(.62+rnd()*.54);
     const ex=w/2+Math.sin(a)*240*reach,ey=h-52-Math.cos(a)*316*reach;
     c.strokeStyle=layer?'rgba(88,74,56,.92)':'rgba(64,54,42,.85)';
     c.lineWidth=layer?3:3.8;c.beginPath();
     c.moveTo(w/2,h-36);c.quadraticCurveTo(w/2+Math.sin(a)*108,h-184,ex,ey);c.stroke();
-    for(let i=0;i<138;i++){const t=.05+.95*Math.pow(rnd(),.8);
+    for(let i=0;i<150;i++){const t=.05+.95*Math.pow(rnd(),.8);
       const bx=w/2+(ex-w/2)*t,by=(h-36)+(ey-h+36)*t;
       // ragged card silhouette: leaves thin out toward the card rim so the
       // quad edge never reads as a cut-out plate against the sky
       const rim=Math.hypot((bx-w/2)/248,(by-h*.52)/252);
       if(rim>.86&&rnd()<(rim-.86)*2.4)continue;
       for(const sd of[-1,1]){if(rnd()>.84)continue;
-        const la=a+sd*(.5+rnd()*.85),ll=(10+rnd()*7.5)*(layer?1:.9),lw=ll*.3;
+        const la=a+sd*(.5+rnd()*.85),ll=(12+rnd()*8.5)*(layer?1:.9),lw=ll*.37;
         const tx=bx+Math.sin(la)*ll,ty=by-Math.cos(la)*ll;
         const px=Math.cos(la)*lw,py=Math.sin(la)*lw;
         c.fillStyle=rnd()>.965?'#c2b28c':(layer?tones:darkTones)[(rnd()*(layer?7:3))|0];
@@ -525,8 +530,10 @@ function sprayTexture(kind:'leaf'|'pine'){
   c.globalAlpha=1;});}
 type Bucket={geos:THREE.BufferGeometry[];xs:number[];zs:number[];mat:THREE.Material;cast:boolean;tier:number};
 // LOD tiers: 0 core (silhouette/ground/buildings, visible to viewDist),
-// 1 detail (small/thin props, hidden past ~70m at medium), 2 leaf (quad soup,
-// sparse-index LOD past ~64/128m at medium — same mesh, fewer quads drawn).
+// 1 detail (small/thin props, hidden past ~20m at medium), 2 leaf (quad soup,
+// sparse-index LOD as it recedes — same mesh, fewer quads drawn),
+// 3 prop (benches/planters/cafe clutter: culled past ~54m at medium and
+// never shadow-casting; contact shadows ground them).
 type LodEntry={mesh:THREE.Mesh;x0:number;z0:number;x1:number;z1:number;tier:number;cast:boolean;
  idx?:THREE.BufferAttribute[];lod:number};
 const ENC_TABLE=new Uint8Array(1025);
@@ -549,7 +556,7 @@ export function patchGroundBlend(m:THREE.MeshStandardMaterial,strength=.34){
  m.onBeforeCompile=(sh,renderer)=>{prev?.call(m,sh,renderer);
   sh.fragmentShader=sh.fragmentShader.replace('#include <map_fragment>',
    `vec4 sampledDiffuseColor = texture2D( map, vMapUv );
-    vec2 gbuv = mat2( .8, -.6, .6, .8 ) * vMapUv * .317 + vec2( .371, .733 );
+    vec2 gbuv = mat2( .8, -.6, .6, .8 ) * vMapUv * .53 + vec2( .371, .733 );
     float gbmix = .5 + .5 * sin( vMapUv.x * 2.13 + sin( vMapUv.y * 1.71 ) * 2.3 )
                         * sin( vMapUv.y * 1.93 + 1.3 );
     sampledDiffuseColor = mix( sampledDiffuseColor, texture2D( map, gbuv ),
@@ -654,7 +661,7 @@ export class CityBuilder {
        roughness:rough,metalness:0,envMapIntensity:envI});
      m.color.setRGB(tint[0],tint[1],tint[2]);
      patchVcSRGB(m);
-     if(['stone','road','concrete','grass','sand','dirt','pavement'].includes(kind))patchGroundBlend(m,kind==='stone'?.4:kind==='pavement'?.22:.3);
+     if(['stone','road','concrete','grass','sand','dirt','pavement'].includes(kind))patchGroundBlend(m,kind==='stone'?.16:kind==='pavement'?.22:.3); // strong blend ghosted 3x-scale setts over the cobble
      if(kind==='pavement')patchSlabOverlay(m,groundTexture('pavement'));
      this.groundMats.set(kind,m);this.groundMatSet.add(m);
      return m;}
@@ -750,8 +757,14 @@ export class CityBuilder {
        if(!geo.boundingBox)geo.computeBoundingBox();
        const bb=geo.boundingBox!;
        const dims=[bb.max.x-bb.min.x,bb.max.y-bb.min.y,bb.max.z-bb.min.z].sort((a,b)=>a-b);
-       if(dims[1]<=.09)tier=1;}}
-   if(tier===1)cast=false; // detail never casts: contact shadows ground it
+       if(dims[1]<=.09)tier=1;}
+     // Street props (bench/planter/crate/cafe set): small and low. They
+     // were tier-0 core, drawn to the full view distance (300m at High /
+     // menu orbit) and shadow-casting — a large slice of menu draw calls
+     // for objects a few pixels tall at that range.
+     if(tier===0&&r<=2.3&&geo.boundingSphere&&
+       geo.boundingSphere.center.y+r<=7.5)tier=3;}
+   if(tier===1||tier===3)cast=false; // detail/props never cast: contact shadows ground them
    const key=(bucketMat as any).uuid+'|'+(cast?1:0)+'|'+tier;
    let bk=this.buckets.get(key);
    if(!bk){bk={geos:[],xs:[],zs:[],mat:bucketMat,cast,tier};this.buckets.set(key,bk);}
@@ -761,7 +774,12 @@ export class CityBuilder {
  // Box wearing a ground texture at real-world scale (retaining walls, docks, wells).
  texBox(x:number,y:number,z:number,w:number,h:number,d:number,kind:string,ry=0,tint=1){
    const tile=GROUND_TILE[kind]||8;
-   const g=this.uvScale(this.unitBox.clone(),Math.max(w,d)/tile,Math.max(h/tile,.35));
+   const g=this.unitBox.clone();
+   {const uv=g.attributes.uv as THREE.BufferAttribute; // per-face world scale: +x,-x,+y,-y,+z,-z
+    const faceScale:[[number,number],[number,number],[number,number],[number,number],[number,number],[number,number]]=
+      [[d/tile,h/tile],[d/tile,h/tile],[w/tile,d/tile],[w/tile,d/tile],[w/tile,h/tile],[w/tile,h/tile]];
+    for(let f=0;f<6;f++)for(let v=0;v<4;v++){const i=f*4+v;
+      uv.setXY(i,uv.getX(i)*Math.max(faceScale[f][0],.3),uv.getY(i)*Math.max(faceScale[f][1],.3));}}
    const hash=Math.abs(Math.sin(x*12.9898+z*78.233)*43758.5453)%1; // per-instance offset + tint
    const uv=g.attributes.uv as THREE.BufferAttribute;
    for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)+hash*3.7,uv.getY(i)+hash*1.3);
@@ -856,13 +874,13 @@ export class CityBuilder {
    // Near canopy denser with SMALLER cards (centre shots read sparse/twiggy:
    // see-through crowns, bright plates); far canopy pays with fewer, bigger
    // cards. Streaming LOD then thins earlier, so Low/Medium tri still falls.
-   const near=d2<5625, lod=near?1.33:d2<16900?.07:d2<42025?.016:d2<108900?.006:.003; // fewer, bigger cards: tri-neutral
+   const near=d2<5625, lod=near?1.33:d2<16900?.04:d2<42025?.01:d2<108900?.004:.003; // far canopy pays for denser near cards
    // Same quad count, more coverage per quad: bigger/wider cards over a
    // denser spray texture. Centre crowns read as bare twigs + sparse plates.
-   const quadScale=near?1.29:d2<16900?2.6:d2<42025?4.1:d2<108900?5.3:6.5;
+   const quadScale=near?1.2:d2<16900?3.3:d2<42025?5.2:d2<108900?6.4:7.6;
    const small=r<.78; // planter/bush/pot clusters: big cards overflowed the rim
    const n=Math.max(flat?(near?15:5):(near?16:5),
-     Math.min(near?78:18,Math.round(28*Math.pow(r,1.2)*(flat?.46:small?1.25:near?.86:1)*(kind==='pine'?.9:1)*lod)
+     Math.min(near?80:16,Math.round(28*Math.pow(r,1.2)*(flat?.42:small?1.28:near?.88:1)*(kind==='pine'?.9:1)*lod)
        +(near?(flat?5:8):0)));
    this.stats.leafQuads+=n;
    // Palette as sRGB bytes (the stored vertex-colour encoding): lerp + shade in
@@ -888,10 +906,10 @@ export class CityBuilder {
      const layerR=this.rnd();
      // Fewer hidden core cards, more mid/rim where the eye actually lands.
      const layer=flat?1:layerR<.1?0:layerR<.66?1:2;
-     if(flat)py*=.34;
+     if(flat)py*=.52; // scrub mats keep vertical relief, not a flat plate
      if(!flat&&en>.15){const shell=layer===0?.3+this.rnd()*.28:layer===1?.58+this.rnd()*.28:.8+this.rnd()*.18;
        const k=shell/en;px*=k;py*=k;pz*=k;en=Math.min(1,shell);}
-     const layerCard=(layer===0?.72:layer===2?.84:.94)*(small?.66:flat?.58:1);
+     const layerCard=(layer===0?.72:layer===2?.84:.94)*(small?.86:flat?.72:1);
      const layerTone=layer===0?-.3:layer===2?.16:0;
      let ox=px/(sx*sx),oy=py/Math.max(sy,.3),oz=pz/(sz*sz);
      let ol=Math.hypot(ox,oy,oz);
@@ -912,7 +930,7 @@ export class CityBuilder {
      // Random roll around the twig axis: cards used to all face tangentially
      // outward, so a crown read as flat plates aimed at the camera. Rolled
      // cards intersect at varied angles = volumetric mass from every side.
-     {const roll=(this.rnd()-.5)*(flat?.6:1.15),cr2=Math.cos(roll),sr2=Math.sin(roll);
+     {const roll=(this.rnd()-.5)*(flat?1.05:1.3),cr2=Math.cos(roll),sr2=Math.sin(roll);
       const dot=tx*lx+ty*ly+tz*lz;
       const cxr=ly*tz-lz*ty,cyr=lz*tx-lx*tz,czr=lx*ty-ly*tx;
       tx=tx*cr2+cxr*sr2+lx*dot*(1-cr2);ty=ty*cr2+cyr*sr2+ly*dot*(1-cr2);
@@ -942,7 +960,7 @@ export class CityBuilder {
      else if(sunT<.5){const t=sunT*2;cr=dark[0]+(mid[0]-dark[0])*t;cg=dark[1]+(mid[1]-dark[1])*t;cb=dark[2]+(mid[2]-dark[2])*t;}
      else{const t=(sunT-.5)*2;cr=mid[0]+(lite[0]-mid[0])*t;cg=mid[1]+(lite[1]-mid[1])*t;cb=mid[2]+(lite[2]-mid[2])*t;
        if(en>.82&&py>0){const w2=(en-.82)*1.6;cr+=(warm[0]-cr)*w2;cg+=(warm[1]-cg)*w2;cb+=(warm[2]-cb)*w2;}}
-     const flatDim=flat?.68:1;cr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim);
+     const flatDim=flat?.82:1;cr=Math.min(255,cr*(1+hueJ)*valJ*flatDim);cg=Math.min(255,cg*valJ*flatDim);cb=Math.min(255,cb*(1-hueJ*.8)*valJ*flatDim);
      col[o]=cr*.8;col[o+1]=cg*.8;col[o+2]=cb*.8; // shaded twig base -> lit tip gradient
      col[o+3]=cr*.92;col[o+4]=cg*.92;col[o+5]=cb*.92;
      col[o+6]=Math.min(255,cr*1.1);col[o+7]=Math.min(255,cg*1.1);col[o+8]=Math.min(255,cb*1.1);
@@ -962,7 +980,7 @@ export class CityBuilder {
  frond(x:number,y:number,z:number,len:number,wid:number,a:number,droop:number,roll=0){
    this.stats.fronds++;
    let d2=1e18;for(const d of DISTRICTS){const dx=x-d.x,dz=z-d.z,dd=dx*dx+dz*dz;if(dd<d2)d2=dd;}
-   const pairs=d2<25600?34:9,n=pairs*2+3; // near palms: dense feather (wider leaflets pay for fewer pairs); far: silhouette only
+   const pairs=d2<25600?28:9,n=pairs*2+3; // near palms: dense feather (wider leaflets pay for fewer pairs); far: silhouette only
    this.stats.leafQuads+=n;
    const pos=new Float32Array(n*12),nor=new Int8Array(n*12),
      col=new Uint8Array(n*12),idx=new Uint32Array(n*6);
@@ -979,7 +997,7 @@ export class CityBuilder {
      const b4=qi*4;idx.set([b4,b4+1,b4+2,b4,b4+2,b4+3],qi*6);qi++;};
    const arcY=(t:number)=>-t*t*len*.24;
    for(let i=0;i<pairs;i++){const t=i/(pairs-1),px=t*len,py=arcY(t);
-     const ll=wid*.56*(0.42+0.58*Math.sin(Math.PI*Math.min(1,t*1.12+.08)))*(1-t*.38)*(.9+this.rnd()*.24);
+     const ll=wid*.66*(0.42+0.58*Math.sin(Math.PI*Math.min(1,t*1.12+.08)))*(1-t*.38)*(.9+this.rnd()*.24);
      for(const sd of[-1,1]){
        const sweep=.62-t*.18; // leaflets angle toward the tip
        let dx=Math.sin(sweep),dy=-.1-t*.42,dz=sd*Math.cos(sweep);
@@ -1054,7 +1072,7 @@ export class CityBuilder {
  contact(x:number,z:number,r:number,elong=1,ry=0,yOff=.058,absY?:number){
    if(!this.contactMat){const cv=document.createElement('canvas');cv.width=cv.height=128;
      const c=cv.getContext('2d')!;const g=c.createRadialGradient(64,64,6,64,64,64);
-     g.addColorStop(0,'rgba(14,16,12,.58)');g.addColorStop(.62,'rgba(14,16,12,.36)');g.addColorStop(1,'rgba(16,18,14,0)');
+     g.addColorStop(0,'rgba(14,16,12,.44)');g.addColorStop(.62,'rgba(14,16,12,.26)');g.addColorStop(1,'rgba(16,18,14,0)');
      c.fillStyle=g;c.fillRect(0,0,128,128);const tex=new THREE.CanvasTexture(cv);
      this.contactMat=new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false});}
    const geo=this.unitPlane.clone();geo.scale(r*2,r*2*elong,1);geo.rotateX(-Math.PI/2);if(ry)geo.rotateY(ry);
@@ -1166,11 +1184,11 @@ export class CityBuilder {
    this.texBox(x,gy+.53*s,z,1.56*s,.07*s,.64*s,'dirt',ry,.85); // recessed soil/mulch below rim
    for(let i=0;i<6;i++){const lx=(-.54+i*.216+(this.rnd()-.5)*.06)*s,lz=(this.rnd()-.5)*.13*s;
      const [px2,pz2]=L(lx,lz); // base mass inside rim: extent .54+.38*1.08<.95 half-length
-     this.leafCluster(px2,gy+(.72+this.rnd()*.1)*s,pz2,(.33+this.rnd()*.08)*s,
+     this.leafCluster(px2,gy+(.7+this.rnd()*.12)*s,pz2,(.36+this.rnd()*.08)*s,
        this.mat(LEAF[i%LEAF.length],.97),1.08,.68,.88);}
    for(let i=0;i<4;i++){const lx=(-.42+i*.28+(this.rnd()-.5)*.08)*s,lz=(this.rnd()-.5)*.18*s;
      const [px2,pz2]=L(lx,lz); // lighter top sprays break the single-row ball read
-     this.leafCluster(px2,gy+(.9+this.rnd()*.12)*s,pz2,(.21+this.rnd()*.06)*s,
+     this.leafCluster(px2,gy+(.92+this.rnd()*.14)*s,pz2,(.25+this.rnd()*.07)*s,
        undefined,1.1,.62,.85);}
    for(let i=0;i<5;i++){const lx=(this.rnd()-.5)*1.15*s,lz=(this.rnd()-.5)*.34*s;
      const [px2,pz2]=L(lx,lz);
@@ -1211,17 +1229,17 @@ export class CityBuilder {
      this.mat(['#b98a92','#c9b18a','#d8d2c0'][i%3],.85));}
    this.contact(x,z,.85*s,1,0,.058,gy);}
  grassTuft(x:number,z:number,s=1,dry=false,baseY?:number){const gy=baseY??groundHeight(x,z);
-   // 11 thin bent blades (11 tri): the old 8 wide radial triangles read as a
+   // 9 thin bent blades (9 tri): the old 8 wide radial triangles read as a
    // cartoon crown at reading distance. Blades cluster tight, lean with a
    // per-tuft wind direction, heights/tones vary, a few dry blades mixed in.
-   const blades=11,pos=new Float32Array(blades*9),nor=new Int8Array(blades*9),
+   const blades=8,pos=new Float32Array(blades*9),nor=new Int8Array(blades*9),
      col=new Uint8Array(blades*9),idx=new Uint32Array(blades*3);
-   const tones=dry?[[128,116,78],[142,128,88],[112,102,68]]:[[72,104,66],[84,118,74],[98,132,84]];
+   const tones=dry?[[118,106,72],[130,116,80],[104,94,62]]:[[56,86,52],[66,98,58],[78,110,66]];
    const dryTone=[136,122,84],windA=this.rnd()*6.28,wind=.1+this.rnd()*.16;
    for(let i=0;i<blades;i++){const a=this.rnd()*6.28,rr=this.rnd()*.09*s,
        bx=x+Math.cos(a)*rr,bz=z+Math.sin(a)*rr,
        leanA=windA+(this.rnd()-.5)*1.5,lean=(wind+this.rnd()*.2)*s,
-       h=(.24+Math.pow(this.rnd(),1.4)*.3)*s,w=(.016+this.rnd()*.014)*s,o=i*9;
+       h=(.22+Math.pow(this.rnd(),1.4)*.27)*s,w=(.02+this.rnd()*.016)*s,o=i*9;
      const tx=-Math.sin(leanA)*w,tz=Math.cos(leanA)*w;
      pos[o]=bx-tx;pos[o+1]=gy-.01;pos[o+2]=bz-tz;
      pos[o+3]=bx+tx;pos[o+4]=gy-.01;pos[o+5]=bz+tz;
@@ -1297,7 +1315,7 @@ export class CityBuilder {
    const {g,mat}=this.signGeo(text,bg,w,h);
    this.addGeo(g,mat,x,y,z,rx,ry,0,w,h,1,false);}
  sign(text:string,x:number,y:number,z:number,w:number,ry:number,bg='#173f4f'){
-   const h=w*.22,nx=Math.sin(ry),nz=Math.cos(ry);
+   const h=w*.175,nx=Math.sin(ry),nz=Math.cos(ry);
    this.box(x,y,z,w+.16,h+.16,.09,this.mat('#2e3438',.62,.35),ry,false);
    const a=this.signGeo(text,bg,w,h);
    this.addGeo(a.g,a.mat,x+nx*.055,y,z+nz*.055,0,ry,0,w,h,1,false);
@@ -1317,11 +1335,11 @@ export class CityBuilder {
    if(!this.facadeMats.has(k)){
      const col=new THREE.Color(palettes[pi][0]);
      col.r=Math.min(1,col.r*1.02);col.g=Math.min(1,col.g*1.03);col.b=Math.min(1,col.b*1.05); // compensate neutral base, keep hue
-     {const g=(col.r+col.g+col.b)/3;col.r=(col.r+(g-col.r)*.46)*.99;col.g=(col.g+(g-col.g)*.46)*.99;col.b=(col.b+(g-col.b)*.46)*.99;} // weathered stone/plaster, never a flat orange slab
+     {const g=(col.r+col.g+col.b)/3;col.r=(col.r+(g-col.r)*.56)*.965;col.g=(col.g+(g-col.g)*.56)*.965;col.b=(col.b+(g-col.b)*.56)*.965;} // weathered stone/plaster, never a flat orange slab
      if(variant===0||variant===2){const pre=variant===2?'brick':'plaster';
        // Brick keeps more of its own fired-clay hue: palette tint is softened
        // toward white so mint/blue buildings do not turn muddy brown.
-       if(variant===2){col.lerp(new THREE.Color(1.02,.98,.94),.44);} // keep fired-clay depth, not pale wash
+       if(variant===2){col.lerp(new THREE.Color(1.0,.97,.94),.54);} // keep fired-clay depth, not pale wash
        this.facadeMats.set(k,this.vcProxy(col,this.sharedMat({rough:.94,metal:.01,
          map:cc0Texture(pre+'_diffuse.webp',true),
          normalMap:cc0Texture(pre+'_normal.webp'),normalScale:variant===2?.8:.5,
@@ -1338,12 +1356,12 @@ export class CityBuilder {
  private glassMat(v:number){if(!this.glassMats){
    const mk=(color:string,rough:number,metal:number,emissive=0)=>
      this.vcProxy(new THREE.Color(color),this.sharedMat({rough,metal,emissive}));
-   this.glassMats=[mk('#46697a',.12,.3),          // sky-reflective, never black
-     mk('#7d9aa8',.14,.26),                       // sky-washed
-     mk('#2b3a42',.28,.12),                       // unlit interior with depth
-     mk('#a89e88',.94,0),                         // curtain / blind
+   this.glassMats=[mk('#3a5766',.12,.3),          // sky-reflective, never black
+     mk('#68828f',.14,.26),                       // sky-washed
+     mk('#222f38',.28,.12),                       // unlit interior with depth
+     mk('#9a8f76',.94,0),                         // curtain / blind
      mk('#c99a54',.42,.05,.4),                    // lit warm (rare)
-     mk('#44707e',.12,.3)];}                      // teal glass
+     mk('#38626f',.12,.3)];}                      // teal glass
    return this.glassMats[v%this.glassMats.length];}
  // Real recessed windows on all faces: proud frame, glass set back behind it,
  // mullions, sill, and per-window variation (curtain/lit/AC/shutters/balcony).
@@ -1363,7 +1381,7 @@ export class CityBuilder {
      const front=f.axis==='z'&&f.side>0,back=f.axis==='z'&&f.side<0;
      // Tall slabs get a denser bay rhythm (they dominated the centre skyline
      // as near-blank walls); layer cuts below pay the triangle bill.
-     const cols=Math.max(2,Math.round(f.len/(simple?4.8:front?(h>26?2.72:3.15):(h>26?3.3:3.9)))),spacing=f.len/cols;
+     const cols=Math.max(2,Math.round(f.len/(simple?4.8:front?(h>26?2.72:3.15):back?(h>26?3.9:4.5):(h>26?3.3:3.9)))),spacing=f.len/cols;
      const faceRy=ry+(f.axis==='z'?(f.side>0?0:Math.PI):(f.side>0?Math.PI/2:-Math.PI/2));
      const rowStep=simple?3.45:h>34?3.18:3.05;
      for(let row=0;;row++){const wy=yStart+row*rowStep;if(wy>h-1.15)break;
@@ -1371,7 +1389,7 @@ export class CityBuilder {
          const u=-f.len/2+spacing*(col+.5);
          const wh2=Math.abs(Math.sin(hash*91.7+row*17.3+col*29.1+(f.axis==='x'?7.7:0)+f.side*3.3)*43758.5)%1;
          if(wh2>.965)continue; // the odd blank bay / bricked-up window
-         const ww2=Math.min(2.2,spacing*(wh2>.86?.74:wh2>.6?.6:.68)),wh=wh2>.9?2.34:wh2>.45?2.02:1.72;
+         const ww2=Math.min(1.85,spacing*(wh2>.86?.64:wh2>.6?.52:.58)),wh=wh2>.9?2.15:wh2>.45?1.9:1.62;
          const lx=f.axis==='z'?u:f.side*f.off,lz=f.axis==='z'?f.side*f.off:u;
          const nx=f.axis==='z'?0:f.side,nz=f.axis==='z'?f.side:0;
          const put=(off:number,dy:number,bw:number,bh:number,bd:number,mat:THREE.Material,du=0)=>{
@@ -1395,23 +1413,24 @@ export class CityBuilder {
          if(!simple&&!back&&wy<14)putPlane(.02,0,ww2+.3,wh+.3,this.mat('#2c2822',.96));
          // Frame front sits proud of the glass: glass is RECESSED behind it
          // (the old glass plane sat in front of the frame = black sticker).
-         if(hero)put(.055,0,ww2+.16,wh+.16,.15,wh2>.72?frameMat:frameMat2);
+         if(hero)put(.07,0,ww2+.18,wh+.18,.21,wh2>.72?frameMat:frameMat2);
          else putPlane(.04,0,ww2+.13,wh+.13,wh2>.72?frameMat:frameMat2);
          const gv=wh2<.52?0:wh2<.72?1:wh2<.8?2:wh2<.88?3:wh2<.965?5:4;   // lit is rare, never a yellow grid
-         putPlane(hero?.088:.055,0,ww2,wh,this.glassMat(gv));
+         putPlane(hero?.105:.055,0,ww2,wh,this.glassMat(gv));
          if(hero&&gv!==3&&gv!==4){ // sky gradient band over darker interior foot
-           putPlane(.094,wh*.36,ww2,wh*.26,this.mat(gv===1?'#6d8a96':'#4c6874',.16,.22));
-           putPlane(.094,-wh*.34,ww2,wh*.3,this.mat('#1c242a',.92));}
+           putPlane(.112,wh*.36,ww2,wh*.26,this.mat(gv===1?'#5d7a86':'#405c68',.16,.22));
+           putPlane(.112,-wh*.34,ww2,wh*.3,this.mat('#182026',.92));}
          else if(front&&!simple&&wy<17&&gv===3){ // curtain: head + side drape, interior slit
            putPlane(.062,wh*.3,ww2,wh*.4,this.mat('#8d8474',.95));
            putPlane(.062,-wh*.12,ww2*.34,wh*.76,this.mat('#9a9080',.95),-ww2*.3);
            putPlane(.06,-wh*.12,ww2*.2,wh*.76,this.mat('#3a4248',.9),ww2*.34);}
          // Mullion/transom/sill only where a player can actually read them:
          // hero front + low front. Upper/side windows = frame + glass planes.
-         if(hero||(front&&wy<17))putPlane(hero?.1:.068,0,.055,wh,frameMat2);
-         if(hero&&wh2>.42)putPlane(.1,wh*.22,ww2,.05,frameMat2);        // transom
-         if(!simple&&front&&wy<17)putPlane(hero?.13:.05,wh/2+.17,ww2+.42,.17,frameMat); // lintel cap casts a shadow line
-         if(hero)put(.1,-wh/2-.09,ww2+.4,.14,.36,sillMat);              // deep sill box
+         if(hero||(front&&wy<17))putPlane(hero?.125:.068,0,.055,wh,frameMat2);
+         if(hero&&wh2>.42)putPlane(.125,wh*.22,ww2,.05,frameMat2);        // transom
+         if(hero)put(.1,wh/2+.17,ww2+.44,.18,.34,frameMat); // deep lintel box: real shadow line over the glass
+         else if(!simple&&front&&wy<17)putPlane(.05,wh/2+.17,ww2+.42,.17,frameMat);
+         if(hero)put(.12,-wh/2-.09,ww2+.44,.15,.44,sillMat);              // deep sill box
          else if(!back&&wy<15)putPlane(.07,-wh/2-.09,ww2+.34,.13,sillMat);
          if(!simple&&front&&wy<14&&wh2>.58&&wh2<.68)putPlane(.045,-wh/2-.42,ww2*.8,.5,this.mat('#3a362e',.95)); // damp stain under sill
          if(front&&!simple){
@@ -1427,7 +1446,7 @@ export class CityBuilder {
              put(.48,-wh/2-.16,2.0,.15,1.0,this.mat('#c2b8a2',.85));
              put(.95,-wh/2+.42,2.0,.07,.07,this.mat('#3e4548',.45,.65));
              put(.95,-wh/2-.05,2.0,.16,.06,this.mat('#a89c84',.88)); // slab fascia
-             for(let k=-2;k<=2;k++)put(.95,-wh/2+.13,.035,.52,.035,this.mat('#3e4548',.45,.65),k*.42);
+             for(let k=-1;k<=1;k++)put(.95,-wh/2+.13,.035,.52,.035,this.mat('#3e4548',.45,.65),k*.62);
              for(const sd of[-1,1])put(.5,-wh/2+.42,.07,.07,1.0,this.mat('#3e4548',.45,.65),sd*.97);
              if(wh2>.42){put(.82,-wh/2+.02,1.5,.3,.34,this.mat('#7a5a44',.9));
                const bp=L(lx,wy-wh/2+.3,lz+.82);
@@ -1565,42 +1584,56 @@ export class CityBuilder {
        this.box(px2+2.9,gy+h+.85,pz2-1.2,1.6,.55,.8,this.mat('#7a5a44',.9),ry,false);
        this.leafCluster(px2+2.9,gy+h+1.35,pz2-1.2,.55,undefined,1.4,.65,1);}}
    // striped fabric awning over the shopfront
-   if(h<26&&sign&&!simple&&!far){const awn=['#a05a44','#47685c','#b8a37e','#546a7c'][((style%4)+4)%4];
-     this.addGeo(this.unitBox.clone(),this.umbrellaMat(awn),x,gy+3.3,z+d/2+1.12,.24,ry,0,w*.9,.08,2.45,false); // sloped fabric
-     this.box(x,gy+2.98,z+d/2+2.3,w*.92,.36,.06,this.umbrellaMat(awn),ry); // valance
-     for(let i=-1;i<=1;i++){this.cyl(x+i*w*.34,gy+1.55,z+d/2+2.15,.06,.06,3.1,this.mat('#4a4a48',.5,.6),6);
-       this.tube(x+i*w*.34,gy+2.2,z+d/2+.1,x+i*w*.34,gy+3.18,z+d/2+2.2,.035,this.mat('#4a4a48',.5,.6),5);}}
+   if(h<26&&sign&&!simple&&!far){const awn=['#96543f','#40604f','#7d6a4e','#4c6274'][((style%4)+4)%4];
+     const awnGeo=(bw:number,bd:number)=>this.uvScale(this.unitBox.clone(),bw/2.3,bd/2.3);
+     this.addGeo(awnGeo(w*.94,2.75),this.umbrellaMat(awn),x,gy+3.44,z+d/2+1.28,.3,ry,0,w*.94,.09,2.75,false); // sloped fabric
+     this.addGeo(awnGeo(w*.95,.42),this.umbrellaMat(awn),x,gy+3.0,z+d/2+2.56,0,ry,0,w*.95,.42,.06,false); // valance
+     for(const sd of[-1,1])this.addGeo(awnGeo(2.55,.6),this.umbrellaMat(awn),x+sd*w*.465,gy+3.22,z+d/2+1.3,0,ry,0,.06,.6,2.55,false); // side cheeks
+     this.box(x,gy+3.78,z+d/2+.14,w*.94,.14,.3,this.mat('#3a352c',.9),ry,false); // wall flashing / shadow gap
+     for(let i=-1;i<=1;i++){this.cyl(x+i*w*.36,gy+1.5,z+d/2+2.42,.055,.055,3.0,this.mat('#4a4a48',.5,.6),6);
+       this.tube(x+i*w*.36,gy+2.25,z+d/2+.12,x+i*w*.36,gy+3.3,z+d/2+2.45,.032,this.mat('#4a4a48',.5,.6),5);}}
    // ground-floor shopfront: layered interior behind reflective glass, door,
    // roller shutter bay, step, menu board / planter (no foreground crates).
    // simple (outer expansion) buildings get the lite version only.
    if(sign&&!far){const fz=z+d/2;const L2=(lx:number,lz:number)=>[lx,lz] as const;
-     if(!this.shopGlassMat)this.shopGlassMat=this.vcProxy(new THREE.Color('#7fa3b2'),
+     if(!this.shopGlassMat)this.shopGlassMat=this.vcProxy(new THREE.Color('#6d8f9c'),
        this.sharedMat({rough:.12,metal:.3,transparent:true,opacity:.42}));
-     this.box(x,gy+1.55,fz+.05,w*.8,2.95,.1,this.mat('#4a3b2c',.92),0,false); // warm interior back wall
+     this.box(x,gy+1.55,fz+.02,w*.82,2.95,.08,this.mat('#3e3126',.94),0,false); // warm interior back wall, recessed behind glass
+     this.box(x,gy+.32,fz+.34,w*.82,.5,.62,this.mat('#2e2620',.95),0,false); // interior floor shadow / kick
      if(!simple){
-       for(let i=0;i<4;i++){this.box(x-w*.3+i*w*.2,gy+1.5,fz+.13,w*.15,1.9,.08,
-         this.mat(['#6b4a32','#7a5638','#5d4630','#6e5138'][i%4],.88),0,false); // shelf blocks
-         this.box(x-w*.3+i*w*.2,gy+1.5,fz+.19,w*.15,.07,.06,this.mat('#8a6a4e',.85),0,false);}}
-     if(!simple){for(let i=0;i<=4;i++)this.box(x-w*.4+i*w*.2,gy+1.62,fz+.42,.34,3.24,.34,this.mat(trim,.85),0,false); // shop piers
-       this.box(x-w*.1,gy+2.92,fz+.42,w*.84,.34,.36,this.mat(trim,.85),0,false); // fascia beam over glass
+       for(let i=0;i<4;i++){this.box(x-w*.3+i*w*.2,gy+1.5,fz+.14,w*.15,1.9,.1,
+         this.mat(['#5d4230','#6b4c34','#51402e','#624832'][i%4],.88),0,false); // shelf blocks
+         for(let sh=0;sh<2;sh++){this.box(x-w*.3+i*w*.2,gy+1.05+sh*.72,fz+.22,w*.15,.06,.07,this.mat('#7d5f42',.85),0,false);
+           this.addGeo(this.unitPlane.clone(),this.mat(['#8a6a52','#5d6e62','#96755a','#6b7a72'][(i+sh)%4],.9),
+             x-w*.3+i*w*.2,gy+1.22+sh*.72,fz+.24,0,ry,0,w*.12,.3,1,false);}}} // goods rows on shelves
+     if(!simple){for(let i=0;i<=4;i++)this.box(x-w*.4+i*w*.2,gy+1.62,fz+.5,.36,3.24,.46,this.mat(trim,.85),0,false); // shop piers, proud of glass
+       this.box(x-w*.1,gy+2.95,fz+.5,w*.86,.36,.46,this.mat(trim,.85),0,false); // fascia beam over glass
+       this.box(x,gy+.18,fz+.52,w*.86,.36,.4,this.mat(trim,.88),0,false); // stallriser / plinth under glass
        for(const sd of[-1,1]){const hp=L2(x+sd*w*.33,fz+.62);this.cyl(hp[0],gy+2.72,hp[1],.2,.15,.3,this.mat('#7a5a44',.9),7);
          this.leafCluster(hp[0],gy+2.98,hp[1],.3,undefined,1.15,.8,1.05);} // hanging planters
        this.box(x,gy+2.78,fz+.16,w*.7,.12,.06,this.mat('#ffd9a0',.35,0,.65),0,false); // warm interior light strip
        for(let li=0;li<3;li++){this.cyl(x-w*.24+li*w*.24,gy+2.62,fz+.3,.02,.02,.3,this.mat('#2d3438',.6),4,0,0,false);
          this.sphere(x-w*.24+li*w*.24,gy+2.42,fz+.3,.11,this.mat('#ffd9a0',.3,0,.7),1,.8,1,0);}
-       for(const sd of[-1,1])this.box(x+sd*w*.435,gy+1.7,fz+.46,.62,.92,.04,
-         this.mat(sd<0?'#8a6a58':'#5d6e62',.88),0,false);} // faded posters on piers
-     this.box(x,gy+.62,fz+.2,w*.66,.85,.3,this.mat('#3e3226',.9),0,false);    // counter silhouette
-     this.box(x+w*.3,gy+1.42,fz+.24,w*.17,2.75,.09,this.mat('#2e3438',.5,.4),0,false); // door
-     this.box(x+w*.3,gy+2.15,fz+.3,w*.11,.9,.05,this.glassMat(1),0,false);
-     this.addGeo(this.unitPlane.clone(),this.shopGlassMat,x,gy+1.55,fz+.34,0,ry,0,w*.8,2.95,1,false);
+       for(const sd of[-1,1]){this.box(x+sd*w*.435,gy+1.7,fz+.74,.66,.96,.03,this.mat('#d8d2c0',.9),0,false);
+         this.signPlane(sd<0?'KHUYẾN MÃI':'MỞ CỬA',sd<0?'#7a4a3a':'#33584a',
+           x+sd*w*.435,gy+1.78,fz+.77,.56,.62,0,ry);}} // printed posters on piers
+     this.box(x,gy+.68,fz+.28,w*.62,.92,.34,this.mat('#362a20',.9),0,false);    // counter silhouette
+     this.box(x+w*.3,gy+1.42,fz+.3,w*.19,2.85,.14,this.mat('#20262c',.5,.4),0,false); // door frame reveal
+     this.box(x+w*.3,gy+1.42,fz+.36,w*.16,2.7,.08,this.mat('#33414a',.45,.35),0,false); // door leaf, recessed
+     this.box(x+w*.3,gy+2.15,fz+.42,w*.1,.9,.04,this.glassMat(1),0,false);
+     this.cyl(x+w*.245,gy+1.35,fz+.46,.025,.025,.5,this.mat('#b9bfc2',.35,.7),5); // pull handle
+     this.addGeo(this.unitPlane.clone(),this.shopGlassMat,x,gy+1.62,fz+.44,0,ry,0,w*.8,2.8,1,false);
      if(!simple){
-       for(let i=0;i<4;i++)this.box(x-w*.36+i*w*.24,gy+1.55,fz+.38,.08,2.95,.07,this.mat('#20262c',.4,.6),0,false);
-       this.box(x,gy+3.06,fz+.36,w*.84,.14,.1,this.mat('#20262c',.4,.6),0,false);
+       for(let i=0;i<4;i++)this.box(x-w*.36+i*w*.24,gy+1.62,fz+.48,.09,2.85,.09,this.mat('#1c2228',.4,.6),0,false);
+       this.box(x,gy+3.08,fz+.48,w*.84,.15,.12,this.mat('#1c2228',.4,.6),0,false);
+       this.box(x,gy+1.62,fz+.47,w*.8,.07,.08,this.mat('#1c2228',.4,.6),0,false); // mid transom rail
        // roller shutter bay: painted roller texture on one plane (was box + 6 slats)
        {const rg=this.unitPlane.clone();const uv=rg.attributes.uv as THREE.BufferAttribute;
        for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i),.04+uv.getY(i)*.52);
-       this.addGeo(rg,this.groundMat('roller'),x-w*.31,gy+1.45,fz+.44,0,ry,0,w*.2,2.7,1,false);}}
+       {const col=new Uint8Array(12);for(let i=0;i<4;i++){col[i*3]=168;col[i*3+1]=174;col[i*3+2]=178;}
+       rg.setAttribute('color',new THREE.BufferAttribute(col,3,true));} // weathered grey-blue shutter, not white slab
+       this.addGeo(rg,this.groundMat('roller'),x-w*.31,gy+1.45,fz+.36,0,ry,0,w*.2,2.7,1,false);
+       this.box(x-w*.31,gy+2.86,fz+.4,w*.22,.22,.3,this.mat('#4c5357',.55,.45),0,false);}} // shutter hood box
      this.texBox(x,gy+.14,fz+.72,w*.88,.28,1.2,'stone',ry);                  // worn step
      if(!simple){
        if(hash>.45)this.planter(x+w*.36,fz+1.25,0,.92);
@@ -1612,12 +1645,14 @@ export class CityBuilder {
    if(!far)this.cyl(x+w/2+.22,gy+h/2,z-d/4,.09,.09,h,this.mat('#6b6f72',.45,.6),6);
    if(sign&&h<34&&!simple){
      const bx=x-w/2+.4; // hanging blade sign on a bracket
-     this.tube(bx,gy+4.75,z+d/2,bx,gy+4.75,z+d/2+1.7,.04,this.mat('#3e4548',.45,.6),6);
-     this.tube(bx,gy+5.6,z+d/2,bx,gy+4.78,z+d/2+1.62,.025,this.mat('#3e4548',.45,.6),5);
-     this.sign(sign,bx,gy+4.05,z+d/2+1.15,2.3,Math.PI/2,['#16404f','#74392a','#1f5a40','#463a5e'][((style%4)+4)%4]);
+     this.tube(bx,gy+4.95,z+d/2,bx,gy+4.95,z+d/2+1.7,.04,this.mat('#3e4548',.45,.6),6);
+     this.tube(bx,gy+5.8,z+d/2,bx,gy+4.98,z+d/2+1.62,.025,this.mat('#3e4548',.45,.6),5);
+     this.sign(sign,bx,gy+4.3,z+d/2+1.15,2.3,Math.PI/2,['#1d3f4a','#6e3a2e','#274d3a','#40364e'][((style%4)+4)%4]);
      for(const sd of[-1,1]){this.box(x+sd*w*.42,gy+3.62,z+d/2+.18,.16,.3,.16,this.mat('#2d3438',.5,.55),ry);
        this.sphere(x+sd*w*.42,gy+3.44,z+d/2+.24,.11,this.mat('#ffd9a0',.3,0,.75),1,1,1,1);}}
-   if(sign)this.sign(sign,x,gy+4.15,z+d/2+.16,Math.min(9.5,w*.82),0,['#16404f','#74392a','#1f5a40','#463a5e'][((style%4)+4)%4]);
+   if(sign){const sw=Math.min(8.4,w*.8);
+     for(const sd of[-1,1])this.tube(x+sd*sw*.38,gy+4.62,z+d/2+.02,x+sd*sw*.38,gy+4.62,z+d/2+.34,.035,this.mat('#3e4548',.45,.6),5);
+     this.sign(sign,x,gy+4.58,z+d/2+.3,sw,0,['#1d3f4a','#6e3a2e','#274d3a','#40364e'][((style%4)+4)%4]);}
  }
  furniture(x:number,z:number,style=0){ const gy=groundHeight(x,z); // indoors: never casts
    this.box(x-2.4,gy+.55,z-1.5,3.2,.55,1.25,this.mat('#315d6b',.9),0,false);
@@ -1681,9 +1716,9 @@ export class CityBuilder {
        if(!far)this.leafCluster(mx+Math.cos(a)*.42*scale,my+.72*scale,mz+Math.sin(a)*.42*scale,
          (.64+this.rnd()*.24)*scale,undefined,1.3,.76,1.05);}
      if(!far)for(let i=0;i<4;i++){const a=i/4*6.28+this.rnd()*.9,rr=(1.3+this.rnd()*.95)*scale;
-       this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.28+this.rnd()*.6)*scale,forkZ+Math.sin(a)*rr,
-         (.58+this.rnd()*.26)*scale,undefined,1.34,.64,1.14);} // low skirt ring: canopy reaches down, no lollipop gap
-     if(!far)this.leafCluster(forkX,forkY+.8*scale,forkZ,.94*scale,undefined,1.36,.7,1.18); // shaded heart under the fork
+       this.leafCluster(forkX+Math.cos(a)*rr,forkY+(.08+this.rnd()*.72)*scale,forkZ+Math.sin(a)*rr,
+         (.5+this.rnd()*.24)*scale,undefined,1.3,.82,1.12);} // low skirt ring, varied heights: no flat canopy plate
+     if(!far)this.leafCluster(forkX,forkY+.8*scale,forkZ,.94*scale,undefined,1.32,.88,1.16); // shaded heart under the fork
      this.leafCluster(forkX,forkY+2.18*scale,forkZ,1.44*scale,undefined,1.42,.9,1.28);
      if(!far)this.leafCluster(forkX+bx*.72*scale,forkY+2.68*scale,forkZ+bz*.72*scale,.68*scale,undefined,1.14,.72,.98);
      // weathered tree pit: stone ring segments + soil (near trees only)
@@ -1718,12 +1753,14 @@ export class CityBuilder {
    this.contact(x,z,1.45,.55,ry);
    this.collider(x,z,1.25,.55,gy+1.2);}
  stall(x:number,z:number,label:string,color='#9a5a48'){const gy=groundHeight(x,z);
-   this.box(x,gy+.55,z,3.6,1.1,1.7,this.mat('#7a6248',.9));
-   this.box(x,gy+.18,z+.88,3.6,.36,.1,this.mat('#5d4a36',.92)); // scuffed kick board
-   this.box(x,gy+1.16,z,3.85,.11,1.95,this.mat('#65503a',.86));
+   this.texBox(x,gy+.55,z,3.6,1.1,1.7,'wood',0,.72);
+   this.box(x,gy+.18,z+.88,3.6,.36,.1,this.mat('#4e3d2c',.92)); // scuffed kick board
+   this.texBox(x,gy+1.16,z,3.85,.11,1.95,'wood',0,.85);
    for(const dx of[-1.65,1.65])for(const dz of[-.75,.75])this.cyl(x+dx,gy+1.55,z+dz,.055,.065,3.1,this.mat('#54402e',.85),6);
-   this.addGeo(this.unitBox.clone(),this.umbrellaMat(color),x,gy+3.14,z,.16,0,0,4.2,.07,2.6); // sloped fabric awning
-   this.box(x,gy+2.94,z+1.28,4.2,.34,.05,this.mat(color,.92)); // valance
+   this.addGeo(this.uvScale(this.unitBox.clone(),1.9,1.2),this.umbrellaMat(color),x,gy+3.18,z,.2,0,0,4.25,.08,2.7); // sloped fabric awning
+   this.addGeo(this.uvScale(this.unitBox.clone(),1.9,.2),this.umbrellaMat(color),x,gy+2.9,z+1.34,0,0,0,4.25,.4,.05,false); // fabric valance
+   for(const sd of[-1,1])this.box(x+sd*2.1,gy+2.98,z,.05,.52,2.6,this.umbrellaMat(color),0,false); // side flaps
+   this.box(x,gy+3.42,z-1.32,4.25,.16,.08,this.mat('#4e3d2c',.9),0,false); // back beam
    // produce in shallow crates: small muted fruit, piled, not toy balls
    const fruit=['#c98a4a','#7d9a5e','#b06a52','#d3b26a','#8a9a68'];
    for(let cr=0;cr<3;cr++){const cx=x-1.18+cr*1.18;
@@ -1734,7 +1771,8 @@ export class CityBuilder {
        this.mat(fruit[(cr+i+2)%fruit.length],.82),1,.88,1,1);}
    this.box(x+2.05,gy+.4,z+.5,.8,.8,.8,this.mat('#8a6f4e',.9),.4);this.cyl(x-2.05,gy+.45,z+.4,.34,.3,.9,this.mat('#4a6274',.62,.3),9);
    this.contact(x,z,2.3,.72);
-   this.sign(label,x,gy+2.38,z+1.44,3.4,0,color);this.collider(x,z,1.9,1,gy+3.2);}
+   for(const sd of[-1,1])this.tube(x+sd*1.4,gy+2.86,z+1.3,x+sd*1.4,gy+2.62,z+1.46,.025,this.mat('#3e4548',.5,.6),4);
+   this.sign(label,x,gy+2.34,z+1.48,3.4,0,color);this.collider(x,z,1.9,1,gy+3.2);}
  // ---- shared street / yard props (all merged geometry) ----
  crateStack(x:number,z:number,n=3,ry=0){const gy=groundHeight(x,z);
    for(let i=0;i<n;i++){const cx=x+(i%2)*.98-.46,cy=gy+.44+Math.floor(i/2)*.9,cz=z+((i*7)%3-1)*.16,a=ry+i*.24;
@@ -1874,8 +1912,9 @@ export class CityBuilder {
      // gradient), sloped pieces conform every ~5m (narrow lines every ~9m).
      const hRange=Math.max(groundHeight(x1+dx*t0,z1+dz*t0),groundHeight(cx,cz),groundHeight(x1+dx*t1,z1+dz*t1))
        -Math.min(groundHeight(x1+dx*t0,z1+dz*t0),groundHeight(cx,cz),groundHeight(x1+dx*t1,z1+dz*t1));
-     const flat=hRange<.04,segs=flat?1:Math.max(2,Math.ceil(segLen/(width<1?10:6.5)));
-     const g=new THREE.PlaneGeometry(width,segLen,1,segs);g.rotateX(-Math.PI/2);g.rotateY(a);
+     const flat=hRange<.04,segs=flat?1:Math.max(2,Math.ceil(segLen/(width<1?10:4.2)));
+     const wSegs=flat?1:width>6?4:width>2.5?2:1; // cross-slope conform: no centreline dip for terrain/disc to poke through
+     const g=new THREE.PlaneGeometry(width,segLen,wSegs,segs);g.rotateX(-Math.PI/2);g.rotateY(a);
      const pos=g.attributes.position as THREE.BufferAttribute;
      for(let i=0;i<pos.count;i++){const wx=cx+pos.getX(i),wz=cz+pos.getZ(i);
        pos.setXYZ(i,wx,groundHeight(wx,wz)+yOff,wz);}
@@ -1888,8 +1927,8 @@ export class CityBuilder {
    this.ribbon(x1,z1,x2,z2,width,this.groundMat('road'),.045,GROUND_TILE.road);
    {const px0=Math.cos(a),pz0=-Math.sin(a); // dark gutter channels + concrete sidewalk inner band
     for(const side of[-1,1]){
-      this.ribbon(x1+px0*side*(width/2-.26),z1+pz0*side*(width/2-.26),
-        x2+px0*side*(width/2-.26),z2+pz0*side*(width/2-.26),.52,this.mat('#363a3d',.94),.052,9);
+      if(sidewalk)this.ribbon(x1+px0*side*(width/2-.26),z1+pz0*side*(width/2-.26),
+        x2+px0*side*(width/2-.26),z2+pz0*side*(width/2-.26),.52,this.mat('#363a3d',.94),.06,9);
       if(sidewalk)this.ribbon(x1+px0*side*(width/2+1.55),z1+pz0*side*(width/2+1.55),
         x2+px0*side*(width/2+1.55),z2+pz0*side*(width/2+1.55),1.15,this.groundMat('concrete'),.028,GROUND_TILE.concrete);}}
    // edge lines + centre dashes, each seated on the terrain
@@ -1934,7 +1973,7 @@ export class CityBuilder {
  // District ground: 4 conforming quarter-discs (terrain-following, streamable, no floating slab edge)
  groundDisc(x:number,z:number,r:number,kind:string,y=.02){
    const tile=GROUND_TILE[kind]||8,sloped=z<-150; // only the pass disc needs dense rings
-   for(let q=0;q<4;q++){const g=new THREE.RingGeometry(0,r,sloped?28:22,sloped?9:5,q*Math.PI/2,Math.PI/2);g.rotateX(-Math.PI/2);
+   for(let q=0;q<4;q++){const g=new THREE.RingGeometry(0,r,sloped?32:22,sloped?12:5,q*Math.PI/2,Math.PI/2);g.rotateX(-Math.PI/2);
      const pos=g.attributes.position as THREE.BufferAttribute;
      const col=new Uint8Array(pos.count*3);
      for(let i=0;i<pos.count;i++){const wx=x+pos.getX(i),wz=z+pos.getZ(i);
@@ -1946,8 +1985,11 @@ export class CityBuilder {
        const m2=Math.sin(wx*.007-2.2)*Math.cos(wz*.009+1.1);
        const m3=Math.sin(wx*.113+Math.sin(wz*.071)*2.4)*Math.sin(wz*.097+1.3)+Math.sin(wx*.31+wz*.23)*.45;
        // Gentle drift only: stronger fields printed dark oval mats on the plaza.
-       const v=Math.max(.82,Math.min(1.08,.94+m1*.09+m2*.07+m3*.045)),enc=(t:number)=>Math.min(255,255*Math.pow(Math.max(0,t),1/2.2));
-       col[i*3]=enc(v*(1+m2*.035));col[i*3+1]=enc(v);col[i*3+2]=enc(v*(1-m1*.03));}
+       const v=Math.max(.78,Math.min(1.12,.94+m1*.09+m2*.07+m3*(kind==='grass'?.085:.045))),enc=(t:number)=>Math.min(255,255*Math.pow(Math.max(0,t),1/2.2));
+       let vr=v*(1+m2*.035),vg=v,vb=v*(1-m1*.03);
+       if(d>.78&&(kind==='dirt'||kind==='grass')){const f=(d-.78)/.22*.55; // rim tint drifts toward the neighbouring ground: no hard disc edge
+         if(kind==='dirt'){vr*=1-f*.32;vg*=1+f*.1;vb*=1-f*.18;}else{vr*=1+f*.22;vg*=1-f*.06;vb*=1-f*.14;}}
+       col[i*3]=enc(vr);col[i*3+1]=enc(vg);col[i*3+2]=enc(vb);}
      g.setAttribute('color',new THREE.BufferAttribute(col,3,true));
      if(sloped)g.computeVertexNormals();
      this.uvScale(g,2*r/tile,2*r/tile);
@@ -1964,35 +2006,36 @@ export class CityBuilder {
      this.ridgeMat=patchVcSRGB(new THREE.MeshStandardMaterial({
        map:cc0Texture('rock_diffuse.webp',true),
        normalMap:cc0Texture('rock_normal.webp'),
-       normalScale:new THREE.Vector2(.55,.55),
+       normalScale:new THREE.Vector2(.38,.38),
        roughnessMap:cc0Texture('rock_roughness.webp'),
-       vertexColors:true,roughness:.98,envMapIntensity:.25}));
-     (this.ridgeMat as THREE.MeshStandardMaterial).color.setRGB(1.04,1.12,1.0);}
-   const gy=groundHeight(x,z)-3.5,seg=104,profile=[0,.04,.09,.15,.21,.28,.35,.42,.5,.57,.64,.71,.78,.85,.91,.96,1];
+       vertexColors:true,roughness:.98,envMapIntensity:.14}));
+     (this.ridgeMat as THREE.MeshStandardMaterial).color.setRGB(.64,.73,.64);}
+   const gy=groundHeight(x,z)-3.5,seg=84,profile=[0,.04,.09,.15,.21,.28,.35,.42,.5,.57,.64,.71,.78,.85,.91,.96,1];
    const spur=(a:number,t:number)=>1+(Math.sin(a*3+seed*1.7)*.17+Math.sin(a*5-seed*2.3)*.11
      +Math.sin(a*9+seed*4.1)*.055)*(.3+.7*t);
    const surf=(a:number,rf:number)=>{const t=1-Math.pow(Math.max(rf,.001),1/.72);
-     const rr=r*rf*spur(a,t);
+     const rr=r*rf*spur(a,t)*(1+.045*Math.sin(a*17+seed*9+t*22)*t*(1-t)*3); // craggy plan-view edge, same tri count
      const px=x+Math.cos(seed*2.1)*r*.13*t+Math.cos(a)*rr;
      const pz=z+Math.sin(seed*2.1)*r*.1*t+Math.sin(a)*rr*.86;
      const py=gy+h*t*(1+(Math.sin(a*2+seed*3.3)*.11+Math.sin(a*6-seed*1.3)*.05)*t*t*(1-t*.85))
        -h*.05*Math.max(0,Math.sin(a*7+seed*5.2))*t*(1-t)*3
-       +h*.045*Math.sin(a*11+seed*6.7+t*14)*t*(1-t) // craggy mid-slope relief
+       +h*.05*Math.sin(a*11+seed*6.7+t*14)*t*(1-t) // craggy mid-slope relief
+       +h*.028*Math.sin(a*19-seed*4.2+t*27)*t*(1-t)
        +h*.02*Math.sin(a*23-seed*2.9+t*31)*t;
      return [px,py,pz,t] as const;};
    const pos:number[]=[],col:number[]=[],idx:number[]=[],uv:number[]=[];
-   const cForest=new THREE.Color('#274434'),cScrub=new THREE.Color('#3d5740'),
-     cRock=new THREE.Color('#4e554e'),cScree=new THREE.Color('#60584a'),cDry=new THREE.Color('#556244'),tmp=new THREE.Color();
+   const cForest=new THREE.Color('#18301f'),cScrub=new THREE.Color('#27452c'),
+     cRock=new THREE.Color('#474f47'),cScree=new THREE.Color('#5c5344'),cDry=new THREE.Color('#48563c'),tmp=new THREE.Color();
    for(let ri=0;ri<profile.length;ri++){const t=profile[ri],rf=Math.pow(1-t,.72)*(ri===profile.length-1?.35:1);
      for(let si=0;si<=seg;si++){const a=si/seg*Math.PI*2;
        const [px,py,pz]=surf(a,Math.max(rf,.012));
-       pos.push(px,py,pz);uv.push(px/9,pz/9);
-       const n=Math.sin(a*7+seed*5.2)*.5+Math.sin(a*13-seed*3.1)*.36+Math.sin(t*9+seed)*.22
-         +Math.sin(a*29+seed*8.3+t*23)*.3+Math.sin(a*47-seed*4.7+t*41)*.18; // forest/rock mottle
-       tmp.copy(cForest).lerp(cScrub,Math.min(1,Math.max(0,t*1.15+n*.22)));
-       if(n>.28)tmp.lerp(cDry,Math.min(.6,(n-.28)*1.1)); // dry spur faces
-       const rockF=Math.min(1,Math.max(0,(t-.7+n*.14)*2.8));
-       tmp.lerp(n>0?cRock:cScree,rockF*.9); // bare crown, scree in gullies
+       pos.push(px,py,pz);uv.push(px/13,pz/13);
+       const n=(Math.sin(a*7+seed*5.2)*.5+Math.sin(a*13-seed*3.1)*.36+Math.sin(t*9+seed)*.22
+         +Math.sin(a*29+seed*8.3+t*23)*.3+Math.sin(a*47-seed*4.7+t*41)*.18)*.62; // mottle, tamed: was flipping whole faces to grey
+       tmp.copy(cForest).lerp(cScrub,Math.min(1,Math.max(0,t*1.05+n*.2)));
+       if(n>.3)tmp.lerp(cDry,Math.min(.55,(n-.3)*1.2)); // dry spur faces
+       const rockF=Math.min(1,Math.max(0,(t-.8+n*.1)*3.4));
+       tmp.lerp(n>0?cRock:cScree,rockF*.85); // bare crown only; slope pass below adds cliff rock
        // gully/spur relief shading + fine mottle: slopes stop reading as
        // smooth green cones even where no trees are planted.
        const gully=.88+.12*Math.sin(a*9+seed*4.1)+.07*Math.sin(a*23-seed*2.9+t*18);
@@ -2011,17 +2054,25 @@ export class CityBuilder {
       const nx=(nor.getX(i0)+nor.getX(i1))/2,ny=(nor.getY(i0)+nor.getY(i1))/2,nz=(nor.getZ(i0)+nor.getZ(i1))/2;
       const nl=Math.hypot(nx,ny,nz)||1;
       nor.setXYZ(i0,nx/nl,ny/nl,nz/nl);nor.setXYZ(i1,nx/nl,ny/nl,nz/nl);}}
+   {const nor=g.attributes.normal as THREE.BufferAttribute; // slope blend: cliffs read rock, benches stay forested
+    const rockC=new THREE.Color('#4e5a4e'),screeC=new THREE.Color('#62584a'),cc=new THREE.Color();
+    for(let i=0;i<nor.count;i++){const steep=Math.min(1,Math.max(0,(.6-nor.getY(i))*2.2));
+      if(steep<=0)continue;
+      cc.setRGB(col[i*3],col[i*3+1],col[i*3+2]);
+      cc.lerp((i%3)?rockC:screeC,steep*.42); // Hai Van slopes stay vegetated; only cliffs bare
+      col[i*3]=cc.r;col[i*3+1]=cc.g;col[i*3+2]=cc.b;}
+    g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));}
    this.pushGeo(g,this.ridgeMat,x,z,true);
    this.collider(x,z,r*.5,r*.43,gy+h);
    // forest + scrub + rock planted ON the slope surface
    const rnd=seededRandom(seed*7919+13);
    for(let i=0;i<plant;i++){const a=rnd()*Math.PI*2,rf=.38+rnd()*.54;
      const [px,py,pz,t]=surf(a,rf);if(t>.72)continue;
-     if(rnd()>.32)this.pine(px,pz,.5+rnd()*.42,py-.35);
-     else this.bush(px,pz,.9+rnd()*.8,false,py-.2);}
-   for(let i=0;i<Math.round(plant*1.7);i++){const a=rnd()*Math.PI*2,rf=.22+rnd()*.72;
+     if(rnd()>.32)this.pine(px,pz,.68+rnd()*.5,py-.35);
+     else this.bush(px,pz,1.1+rnd()*.9,false,py-.2);}
+   for(let i=0;i<Math.round(plant*2.1);i++){const a=rnd()*Math.PI*2,rf=.22+rnd()*.72;
      const [px,py,pz,t]=surf(a,rf);if(t>.8)continue;
-     this.leafCluster(px,py+.2,pz,.85+rnd()*1.15,undefined,1.3,.34,1.12,rnd()>.45?'pine':'leaf');}
+     this.leafCluster(px,py+.25,pz,.8+rnd()*1.05,undefined,1.28,.52,1.1,rnd()>.35?'pine':'leaf');} // scrub with relief, not plates glued to the slope
    for(let i=0;i<4;i++){const a=rnd()*Math.PI*2,rf=.35+rnd()*.55;
      const [px,py,pz]=surf(a,rf);this.rock(px,pz,.7+rnd()*1.5,py-.3);}
  }
@@ -2092,9 +2143,13 @@ export class CityBuilder {
      // Bigger merged cells: draw calls were the CPU bottleneck (1.6k city
      // meshes); frustum culling still bites at these sizes and the shadow
      // camera only ever sees the central ~170m.
-     const target=b.tier===2?19000:b.tier===1?26000:32000; // draw calls were the CPU bottleneck
+     const target=b.tier===2?19000:b.tier===3?20000:b.tier===1?26000:32000; // draw calls were the CPU bottleneck
      const raw=Math.sqrt(target/Math.max(density,1e-6));
-     const maxCell=b.tier===2?120:b.tier===1?180:240;
+     // Caster buckets cap at 120m cells: a 240m merged caster cell whose
+     // bounding sphere touches the shadow frustum draws ALL its triangles
+     // into the shadow map (the periodic shadow-frame spike). Smaller
+     // caster cells let frustum culling reject most of that work.
+     const maxCell=b.cast?120:b.tier===2?120:b.tier===1||b.tier===3?180:240;
      let cell=maxCell;
      for(const c of[40,60,90,120,180,240])if(c>=raw){cell=Math.min(c,maxCell);break;}
      const cells=new Map<string,{geos:THREE.BufferGeometry[];kx:number;kz:number}>();
@@ -2114,6 +2169,7 @@ export class CityBuilder {
      leafQuads:this.stats.leafQuads,leafClusters:this.stats.leafClusters,fronds:this.stats.fronds,
      lodMeshes:this.lodMeshes.length,
      detailMeshes:this.lodMeshes.filter(e=>e.tier===1).length,
+     propMeshes:this.lodMeshes.filter(e=>e.tier===3).length,
      leafLodMeshes:this.lodMeshes.filter(e=>e.idx).length};
    // Build-time caches are dead weight after finish: proxy materials, unit
    // geometry clones and trig tables would otherwise sit in the heap forever.
@@ -2123,6 +2179,11 @@ export class CityBuilder {
    this.foliageMats.clear();this.depthMats.clear();this.signCells.clear();
    this.icoCache.clear();this.cylCache.clear();this.icoJitCache.clear();this.tubeTrig.clear();
    this.streamCache.viewDist=-1;
+   this.chunkList=[...this.chunks].map(([k,g])=>{const [cx,cz]=k.split(',').map(Number);return{g,cx,cz};});
+   // Initial cull around spawn at Low-equivalent distance: the menu's
+   // first frames (and shader pre-compile) must not see the whole map
+   // visible-flagged before Game's first streaming sweep.
+   this.updateStreaming(0,40,118);
    return this.group; }
  updateStreaming(x:number,z:number,viewDist:number){
    // Called every frame; only re-evaluate when the player actually moved.
@@ -2133,20 +2194,24 @@ export class CityBuilder {
    // Detail props (mullions, rails, small clutter) are unreadable past ~54m
    // at medium; leaf canopy thins earlier too — both were pure draw/tri cost.
    const coreDist=viewDist+(viewDist<140?-16:25),detailDist=Math.max(12,24*scale);
+   const propDist=66*scale; // Low ~35m, Medium ~54m, High ~90m
    // Near cards are denser now, so canopy can thin earlier without going
-   // twiggy: full to ~20m at Medium, half to ~41m, quarter beyond.
-   const leafHalf=22*scale,leafQuarter=44*scale;
+   // twiggy: full to ~14m at Medium, half to ~29m, quarter beyond.
+   const leafHalf=17*scale,leafQuarter=40*scale;
    // Casters only inside the shadow frustum (half-span ~30m Low / 40m Medium
    // / 80m High after setShadow): cells beyond it paid shadow draws for
    // shadows that could never land in the map. Contact shadows carry far.
-   const castDist=viewDist<140?24:viewDist<220?40:82;
+   const castDist=viewDist<140?24:viewDist<220?34:64;
    const leafMin=viewDist<140?1:0; // Low canopy at half quad density, bigger cards
    for(const e of this.lodMeshes){
      const dx=Math.max(e.x0-x,0,x-e.x1),dz=Math.max(e.z0-z,0,z-e.z1);
      const d=Math.hypot(dx,dz);
-     const lim=(e.tier===1?detailDist:coreDist)+(e.mesh.visible?7:0); // hysteresis: no pop flicker at boundary
+     const lim=(e.tier===1?detailDist:e.tier===3?propDist:coreDist)+(e.mesh.visible?7:0); // hysteresis: no pop flicker at boundary
      e.mesh.visible=d<lim;
-     if(e.mesh.visible)e.mesh.castShadow=e.cast&&d<castDist&&!(viewDist<140&&e.tier===2);
+     // Leaf canopy casts only at High+: at Low/Medium the alpha-card
+     // shadow pass cost more than the dapple it bought (trunk + contact
+     // shadows still ground every tree).
+     if(e.mesh.visible)e.mesh.castShadow=e.cast&&d<castDist&&!(viewDist<220&&e.tier===2);
      if(e.idx&&e.mesh.visible){
        // hysteresis so crossing a threshold does not flicker canopy density
        let lod=e.lod;
@@ -2174,14 +2239,22 @@ export function buildCity(){
    cRock=new THREE.Color('#6e7a74'),cSand=new THREE.Color('#bfa67e'),tmp=new THREE.Color();
   const enc=(v:number)=>Math.round(255*Math.pow(Math.max(0,Math.min(1,v)),1/2.2));
   for(const qx of[-650,650])for(const qz of[-650,650]){
-   const terrGeo=new THREE.PlaneGeometry(1300,1300,28,28);terrGeo.rotateX(-Math.PI/2);
+   const tSeg=(qx<0&&qz<0)?40:28; // pass quadrant carries the relief
+   const terrGeo=new THREE.PlaneGeometry(1300,1300,tSeg,tSeg);terrGeo.rotateX(-Math.PI/2);
    terrGeo.translate(qx,0,qz);
    const pos=terrGeo.attributes.position as THREE.BufferAttribute;
    const colors=new Uint8Array(pos.count*3);
-   for(let i=0;i<pos.count;i++){const x=pos.getX(i),z=pos.getZ(i),h=groundHeight(x,z);pos.setY(i,h-.09);
+   const tStep=1300/tSeg;
+   for(let i=0;i<pos.count;i++){const x=pos.getX(i),z=pos.getZ(i),h=groundHeight(x,z);
+     // sink by the chord-interpolation error estimate: coarse terrain
+     // triangles stay under the conforming road/disc on convex flanks
+     const curv=h>.4?Math.abs(groundHeight(x+tStep,z)+groundHeight(x-tStep,z)-2*h)
+       +Math.abs(groundHeight(x,z+tStep)+groundHeight(x,z-tStep)-2*h):0;
+     pos.setY(i,h-.09-Math.min(1.15,curv*.17));
      const slope=Math.abs(groundHeight(x+6,z)-h)+Math.abs(groundHeight(x,z+6)-h);
      const patch=Math.sin(x*.011+2.1)*Math.cos(z*.013-1.3)+Math.sin((x+z)*.004)*.7;
-     tmp.copy(cGrass);if(patch>.55)tmp.lerp(cDry,Math.min(1,(patch-.55)*1.4));
+     tmp.copy(cGrass);if(patch>.42)tmp.lerp(cDry,Math.min(1,(patch-.42)*1.15));
+     if(h>2.5)tmp.lerp(new THREE.Color('#87936e'),Math.min(.55,(h-2.5)*.09)); // pass forest floor, not lawn
      if(h>5||slope>1.5)tmp.lerp(cRock,Math.min(.85,Math.max(h-5,slope-1.5)*.16));
      const coast=Math.max((x-255)/70,(z-215)/80);if(coast>0)tmp.lerp(cSand,Math.min(1,coast));
      colors[i*3]=enc(tmp.r);colors[i*3+1]=enc(tmp.g);colors[i*3+2]=enc(tmp.b);}
@@ -2197,7 +2270,7 @@ export function buildCity(){
    terrain.receiveShadow=true;terrain.matrixAutoUpdate=false;b.group.add(terrain);}}
  // district ground identities (each quarter-disc conforms + feathers into terrain)
  b.groundDisc(0,0,112,'pavement',.02);b.groundDisc(-185,35,92,'stone',.02);b.groundDisc(205,112,94,'sand',.03);
- b.groundDisc(225,-85,98,'concrete',.02);b.groundDisc(-225,185,104,'grass',.02);b.groundDisc(-35,-225,122,'grass',.015);
+ b.groundDisc(225,-85,98,'concrete',.02);b.groundDisc(-225,185,104,'grass',.02);b.groundDisc(-35,-225,122,'grass',.004);
  b.groundDisc(0,24,31,'pavement',.045);         // plaza slabs; stone only as fountain medallion
  b.groundDisc(0,24,13.5,'stone',.055);
  b.groundDisc(-185,52,30,'stone',.04);          // market yard: worn stone, not a brown field
@@ -2651,7 +2724,7 @@ export function buildCity(){
  // Ridge mountains flanking the pass (custom geometry, forested slopes).
  // Two nearer ridges enclose the road/tunnel/waterfall; the rest layer behind.
  b.ridge(-118,-238,54,46,11,30);b.ridge(78,-268,50,42,12,27);
- b.ridge(-152,-262,58,52,1,20);b.ridge(-124,-176,46,40,2,17);b.ridge(64,-302,62,54,3,20);
+ b.ridge(-152,-262,58,52,1,24);b.ridge(-124,-176,46,40,2,30);b.ridge(64,-302,62,54,3,20);
  b.ridge(88,-208,44,36,4,15);b.ridge(-92,-336,72,58,5,12);b.ridge(34,-356,66,52,6,12);
  b.ridge(-176,-128,42,32,7,8);b.ridge(102,-132,40,30,8,8);
  b.ridge(-196,-300,64,48,9,8);b.ridge(128,-282,56,44,10,8);
@@ -2680,15 +2753,25 @@ export function buildCity(){
      const gx=x+px*dropSide*7.1,gz=z+pz*dropSide*7.1,gy=groundHeight(gx,gz);
      b.cyl(gx,gy+.42,gz,.09,.11,.85,b.mat('#6f7578',.45,.6),7);
      const rail:[number,number,number]=[gx,gy+.82,gz];
-     if(prevRail)b.tube(prevRail[0],prevRail[1],prevRail[2],rail[0],rail[1],rail[2],.11,b.mat('#b9bfc2',.38,.65),7);
+     if(prevRail){b.tube(prevRail[0],prevRail[1],prevRail[2],rail[0],rail[1],rail[2],.1,b.mat('#a8adb0',.42,.6),7);
+       b.tube(prevRail[0],prevRail[1]-.34,prevRail[2],rail[0],rail[1]-.34,rail[2],.065,b.mat('#969ca0',.45,.6),6);}
      prevRail=rail;
      if(i%2===0)b.box(gx-px*dropSide*.16,gy+.82,gz-pz*dropSide*.16,.3,.16,.06,b.mat(i%4?'#ddd6c6':'#a85a4c',.5,0,.35),ang);
-     // retaining wall: two staggered stone courses on the high side
+     // retaining wall: battered stone courses on the high side, stone cap
      const wx=x-px*dropSide*8.7,wz=z-pz*dropSide*8.7,wy=groundHeight(wx,wz);
-     b.texBox(wx,wy+.55,wz,1.25,1.15,6.1,'stone',ang);
-     b.texBox(wx-px*dropSide*.12,wy+1.62,wz-pz*dropSide*.12,1.05,1.0,6.1,'stone',ang);
-     b.box(wx,wy+2.22,wz,1.32,.2,6.1,b.mat('#8a8578',.92),ang);
-     if(i%3===0)b.grassTuft(wx-px*dropSide*.8,wz-pz*dropSide*.8,.8,true);}}
+     if(Math.hypot(wx+58,wz+252)<21)continue; // keep the tunnel portal apron clear
+     b.texBox(wx,wy+.5,wz,1.5,1.1,6.1,'stone',ang,.92);
+     b.texBox(wx-px*dropSide*.14,wy+1.5,wz-pz*dropSide*.14,1.18,.95,6.1,'stone',ang,.85);
+     const hBehind=groundHeight(wx-px*dropSide*3.2,wz-pz*dropSide*3.2);
+     if(hBehind>wy+2.35)b.texBox(wx-px*dropSide*.28,wy+2.42,wz-pz*dropSide*.28,.95,.9,6.1,'stone',ang,.8);
+     b.texBox(wx-px*dropSide*.1,wy+(hBehind>wy+2.35?2.95:2.06),wz-pz*dropSide*.1,1.34,.17,6.15,'concrete',ang,.92); // cap slab
+     if(i%2===0)b.box(wx+px*dropSide*.72,wy+.42,wz+pz*dropSide*.72,.1,.22,.34,b.mat('#2c2a24',.96),ang,false); // weep hole
+     if(i%3===0)b.grassTuft(wx-px*dropSide*.9,wz-pz*dropSide*.9,.8,true);}
+   // gravel/dirt shoulders blend road edge, wall base and guardrail posts
+   {const hL=groundHeight((ax+bx)/2+px*11,(az+bz)/2+pz*11),hR=groundHeight((ax+bx)/2-px*11,(az+bz)/2-pz*11);
+    const dropSide=hL<hR?1:-1;
+    b.ribbon(ax-px*dropSide*7.3,az-pz*dropSide*7.3,bx-px*dropSide*7.3,bz-pz*dropSide*7.3,1.8,b.groundMat('dirt'),.024,GROUND_TILE.dirt);
+    b.ribbon(ax+px*dropSide*7.1,az+pz*dropSide*7.1,bx+px*dropSide*7.1,bz+pz*dropSide*7.1,1.6,b.groundMat('dirt'),.022,GROUND_TILE.dirt);}}
  // warning + direction signs
  const warnSign=(x:number,z:number,ry:number)=>{const gy=groundHeight(x,z);
    b.cyl(x,gy+1.4,z,.06,.07,2.8,b.mat('#6f7578',.45,.6),7);
@@ -2703,20 +2786,96 @@ export function buildCity(){
   b.sign('40',x,gy+3.3,z,1,0,'#e6e0d0');}
  b.signpost(-24,-158,[['ĐÈO HẢI VÂN ↑','#26384f'],['VỊNH LAM →','#245b6b']],.3);
  b.signpost(2,-238,[['ĐIỂM NGẮM CẢNH','#245b43'],['SUỐI • CẮM TRẠI','#7a5638']],-.6);
- // tunnel mouth in a rock face + old station secret
- {const gy=groundHeight(-58,-238);
-  b.texBox(-58,gy+8,-254.5,31,17,4.5,'rock'); // headwall
-  b.box(-58,gy+5.1,-251.9,15.5,10.4,.8,b.mat('#0d1218',1)); // bore darkness
-  b.addGeo(new THREE.TorusGeometry(8.1,.7,6,16,Math.PI),b.mat('#8a8d84',.9),-58,gy+5,-251.5,0,0,0);
+ // Tunnel portal + real bore: rock headwall with an arched opening, concrete
+ // arch band, ribbed interior falling into darkness with crown lights and a
+ // faint exit glow (was a flat black rectangle on a box).
+ {const gy=groundHeight(-58,-238),pz=-252.2,R=7.5,spring=3.1;
+  {const shape=new THREE.Shape(); // headwall face with arch hole
+   shape.moveTo(-16,-1.5);shape.lineTo(16,-1.5);shape.lineTo(16,16.5);shape.lineTo(-16,16.5);shape.closePath();
+   const hole=new THREE.Path();
+   hole.moveTo(-R,-1.5);hole.lineTo(-R,spring);hole.absarc(0,spring,R,Math.PI,0,true);
+   hole.lineTo(R,-1.5);hole.closePath();shape.holes.push(hole);
+   const g=new THREE.ShapeGeometry(shape,20);
+   const pos=g.attributes.position as THREE.BufferAttribute;
+   const uv=new Float32Array(pos.count*2),col=new Uint8Array(pos.count*3);
+   for(let i=0;i<pos.count;i++){const lx=pos.getX(i),ly=pos.getY(i);
+     uv[i*2]=(lx+16)/3.6;uv[i*2+1]=(ly+1.5)/3.6;
+     const base=.52+Math.min(1,Math.max(0,ly/16))*.4 // damp dark foot -> lit crown
+       -Math.max(0,(Math.abs(lx)-11)/5)*.16;          // edges fall into the hillside
+     const enc=(t:number)=>Math.min(255,255*Math.pow(Math.max(0,Math.min(1,t)),1/2.2));
+     col[i*3]=enc(base*1.02);col[i*3+1]=enc(base);col[i*3+2]=enc(base*.94);}
+   g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+   g.setAttribute('color',new THREE.BufferAttribute(col,3,true));
+   g.translate(-58,gy,pz);b.pushGeo(g,b.groundMat('rock'),-58,pz,true);}
+  b.texBox(-58,gy+8,-283.5,34,17,6,'rock'); // mass behind the bore end cap
+  for(const sd of[-1,1])b.texBox(-58+sd*15.9,gy+7.5,pz-4.5,1.4,16,9.5,'rock'); // side returns
+  b.texBox(-58,gy+16.4,pz-4.5,33,1.4,9.5,'rock'); // top return
+  // concrete arch band + jambs + voussoir joints
+  b.addGeo(new THREE.TorusGeometry(R+.55,.62,7,22,Math.PI),b.mat('#7d7a6e',.92),-58,gy+spring,pz+.25,0,0,0);
+  for(const sd of[-1,1]){b.box(-58+sd*(R+.55),gy+spring/2,pz+.25,1.15,spring+.4,1.1,b.mat('#7d7a6e',.92));
+    b.box(-58+sd*(R+.55),gy+spring+.32,pz+.3,1.5,.5,1.3,b.mat('#8a8578',.9));} // impost blocks
+  for(let i=1;i<10;i++){const a=i/10*Math.PI;
+    b.box(-58+Math.cos(a)*(R+.55),gy+spring+Math.sin(a)*(R+.55),pz+.82,.16,1.05,.12,
+      b.mat('#4c4a42',.95),0,false);} // radial joints on the band
+  // bore interior: arched tube, vertex gradient portal->dark, rib bands
+  {const rings=[0,3.5,8,14,21,27],arcSeg=16,pos:number[]=[],col:number[]=[],uvA:number[]=[],idx:number[]=[];
+   const enc=(t:number)=>Math.round(255*Math.pow(Math.max(0,Math.min(1,t)),1/2.2));
+   for(let ri=0;ri<rings.length;ri++){const depth=rings[ri];
+     const fade=Math.max(.06,1-depth/24); // daylight dies down the bore
+     for(let ai=0;ai<=arcSeg;ai++){const a=ai/arcSeg*Math.PI;
+       const lx=Math.cos(a)*R,ly=spring+Math.sin(a)*R;
+       pos.push(-58+lx,gy+ly,pz-depth);
+       const rib=(ri%2)?.82:1,grime=ly<spring+1.2?.72:1;
+       const v=(.16+.62*fade)*rib*grime;
+       col.push(enc(v*1.03),enc(v),enc(v*.92));
+       uvA.push(ai/arcSeg*7.4,depth/3.6);}}
+   for(let ri=0;ri<rings.length-1;ri++)for(let ai=0;ai<arcSeg;ai++){
+     const a2=ri*(arcSeg+1)+ai,b2=a2+arcSeg+1;
+     idx.push(a2,a2+1,b2,b2,a2+1,b2+1);} // winding faces inward
+   const g=new THREE.BufferGeometry();
+   g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+   g.setAttribute('color',new THREE.BufferAttribute(new Uint8Array(col),3,true));
+   g.setAttribute('uv',new THREE.Float32BufferAttribute(uvA,2));
+   g.setIndex(idx);g.computeVertexNormals();
+   b.pushGeo(g,b.groundMat('rock'),-58,pz-10,false);
+   for(const sd of[-1,1]){const wg=b.uvScale(new THREE.PlaneGeometry(27,spring+.6,6,1),7.5,1.05); // side walls
+     wg.rotateY(sd>0?-Math.PI/2:Math.PI/2);
+     const wp=wg.attributes.position as THREE.BufferAttribute;
+     const wc=new Uint8Array(wp.count*3);
+     for(let i=0;i<wp.count;i++){const depth=-(wp.getZ(i))+13.5;
+       const v=(.14+.5*Math.max(.06,1-depth/24))*(wp.getY(i)<-.6?.66:1);
+       wc[i*3]=enc(v*1.03);wc[i*3+1]=enc(v);wc[i*3+2]=enc(v*.92);}
+     wg.setAttribute('color',new THREE.BufferAttribute(wc,3,true));
+     wg.translate(-58+sd*R,gy+(spring+.6)/2-.3,pz-13.5);
+     b.pushGeo(wg,b.groundMat('rock'),-58+sd*R,pz-13,false);}}
+  // end cap + faint exit glow deep in the bore
+  {const cap=new THREE.Shape();cap.moveTo(-R,-.5);cap.lineTo(-R,spring);
+   cap.absarc(0,spring,R,Math.PI,0,true);cap.lineTo(R,-.5);cap.closePath();
+   const cg=new THREE.ShapeGeometry(cap,16);cg.translate(-58,gy,pz-27);
+   b.pushGeo(cg,b.mat('#141a20',1),-58,pz-27,false);
+   const glow=new THREE.Shape();glow.moveTo(-2.0,0);glow.lineTo(-2.0,1.8);
+   glow.absarc(0,1.8,2.0,Math.PI,0,true);glow.lineTo(2.0,0);glow.closePath();
+   const gg=new THREE.ShapeGeometry(glow,14);gg.translate(-56.4,gy,pz-26.8);
+   b.pushGeo(gg,b.mat('#9fb4b8',.4,0,.42),-56.4,pz-27,false);}
+  // crown light fittings + warm pools on the bore floor
+  for(let i=0;i<5;i++){const lz=pz-3.5-i*5.2;
+    b.box(-58,gy+spring+R-.55,lz,1.7,.16,.5,b.mat('#2d3438',.5,.5),0,false);
+    b.box(-58,gy+spring+R-.68,lz,1.45,.1,.36,b.mat('#ffd9a0',.3,0,.85),0,false);
+  }
+  b.ribbon(-58,-243,-58,-278,11.5,b.groundMat('road'),.05,GROUND_TILE.road); // asphalt into the bore
+  for(const sd of[-1,1])b.ribbon(-58+sd*5.1,-244,-58+sd*5.1,-277,.14,b.mat('#a39a82',.85),.075,9);
+  b.collider(-58,-276.5,7.4,.6,gy+11); // bore back wall (was walk-through black box)
   for(const sd of[-1,1]){b.texBox(-58+sd*17.5,gy+3.4,-249.5,9,6.8,1.4,'rock',sd*.62); // wing walls
+    b.box(-58+sd*17.5,gy+6.95,-249.5,9.3,.35,1.7,b.mat('#8a8578',.92),sd*.62,false); // coping
     b.collider(-58+sd*11.5,-252,4.6,2.6,gy+16);}
   for(const [dx,dy,r] of [[-16,4,6],[-13,11,5.2],[-7,16,4.6],[0,17.5,5.2],[8,16,4.6],[14,11,5.4],[16.5,4,6.2]] as [number,number,number][])
-    b.cluster(-58+dx,gy+dy,-256,r,b.groundMat('rock'),1.18,.84,.8);
-  for(let i=0;i<6;i++)b.leafCluster(-72+i*5.6,gy+15.6+((i*7)%3),-255,1.5,undefined,1.25,.5,1,'pine');
-  for(const dx of[-9.3,9.3])for(let i=0;i<5;i++)b.box(-58+dx,gy+1+i*1.3,-251.6,.95,1.2,.28,b.mat(i%2?'#22262a':'#b3924e',.62));
-  for(let i=0;i<5;i++)b.sphere(-58,gy+9.4-i*.18,-252.6-i*1.7,.19,b.mat('#ffd9a0',.3,0,.8),1,.7,1,0);
-  b.box(-58,gy+13.1,-251.7,17,.9,.5,b.mat('#6e7268',.9));
-  b.sign('HẦM HẢI VÂN',-58,gy+13.1,-251.3,9.5,0,'#26384f');
+    b.cluster(-58+dx,gy+dy,-255.5,r,b.groundMat('rock'),1.18,.84,.8);
+  for(const [dx,dy,r] of [[-14.5,1.2,2.6],[14.8,1.4,2.9],[-11,14.8,2.2],[11.5,15.2,2.4]] as [number,number,number][])
+    b.cluster(-58+dx,gy+dy,-251.6,r,b.groundMat('rock'),1.15,.8,.75); // outcrops breaking the face edges
+  for(let i=0;i<6;i++)b.leafCluster(-72+i*5.6,gy+15.6+((i*7)%3),-255,1.5,undefined,1.25,.55,1,'pine');
+  for(const dx of[-9.6,9.6])for(let i=0;i<5;i++)b.box(-58+dx,gy+.9+i*1.25,pz+.35,.95,1.15,.3,b.mat(i%2?'#22262a':'#b3924e',.62));
+  b.box(-58,gy+12.6,pz+.3,15,.85,.55,b.mat('#5d6158',.9));
+  b.sign('HẦM HẢI VÂN',-58,gy+12.6,pz+.75,8.6,0,'#26384f');
   b.texBox(-40,gy+1.6,-246,5,3.2,4,'plaster');b.box(-40,gy+3.35,-246,5.6,.3,4.6,b.mat('#6b4632',.9));
   b.sign('TRẠM ĐIỆN',-40,gy+2.5,-243.9,3.2,0,'#26384f');b.collider(-40,-246,2.7,2.2,gy+3.6);}
  // rest-stop station: low stone/plaster house, tile roof, porch — NOT an urban block

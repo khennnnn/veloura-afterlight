@@ -230,7 +230,7 @@ class LightNPC {
   private headPivot = new THREE.Group();
   private shoulder: THREE.Group[] = []; private elbow: THREE.Group[] = [];
   private legHip: THREE.Group[] = []; private knee: THREE.Group[] = [];
-  private lodMeshes: THREE.Object3D[][] = [[], [], []];
+  private lodMeshes: THREE.Object3D[][] = [[], [], [], []];
   private torsoMeshes: THREE.Mesh[] = [];
   private eyelids: THREE.Mesh[] = [];
   private tag: THREE.Sprite;
@@ -453,7 +453,7 @@ class LightNPC {
             add(lid, this.headPivot);
           }
         } else {
-          const headHair = mesh([P(sph(12, 9), skin, M(0, 0.135, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(1, 0)], clothMat, cast);
+          const headHair = mesh([P(sph(12, 9), skin, M(0, 0.135, 0, 0, 0, 0, 0.089, 0.114, 0.099)), ...hairParts(1, 0)], clothMat); // mid head: torso shadow grounds the figure
           add(headHair, this.headPivot);
         }
       }
@@ -463,10 +463,29 @@ class LightNPC {
       const shinGeo = leg.shin.length ? mergeParts(leg.shin) : null;
       for (let i = 0; i < 2; i++) {
         const up = new THREE.Mesh(upperGeo, clothMat); add(up, this.shoulder[i]);
-        const th = new THREE.Mesh(thighGeo, clothMat); th.castShadow = cast; add(th, this.legHip[i]);
+        const th = new THREE.Mesh(thighGeo, clothMat); add(th, this.legHip[i]); // legs never cast: 2 fewer shadow draws/NPC
         if (foreGeo) add(new THREE.Mesh(foreGeo, clothMat), this.elbow[i]);
         if (shinGeo) add(new THREE.Mesh(shinGeo, clothMat), this.knee[i]);
       }
+    }
+    // LOD 3 (ultra-far): the whole figure merged into ONE mesh. Beyond
+    // ~34m at Low a pedestrian is a few dozen pixels; 5 segment meshes
+    // (x ~30 visible far agents) were pure draw-call cost. Hips bob/sway
+    // in update() still animates the merged figure; sit/sleep/exercise
+    // keep LOD 2 so poses never read as standing-through-a-bench.
+    {
+      const arm = armParts(2, true), leg = legParts(2, true);
+      const parts: Part[] = [...torsoParts(2),
+        P(sph(8, 6), skin, M(0, 0.720, 0, 0, 0, 0, 0.089, 0.114, 0.099)),
+        ...hairParts(2, 0.585)];
+      for (const sd of [-1, 1]) {
+        for (const pt of arm.upper)
+          parts.push(P(pt.g, pt.c, M(sd * 0.215, 0.505, 0, 0, 0, sd * 0.08).multiply(pt.m)));
+        for (const pt of leg.thigh)
+          parts.push(P(pt.g, pt.c, M(sd * 0.095, -0.02, 0).multiply(pt.m)));
+      }
+      const merged = mesh(parts, clothMat);
+      this.hips.add(merged); this.lodMeshes[3].push(merged);
     }
     this.setLOD(2);
   }
@@ -622,7 +641,7 @@ class LightVehicle {
   group = new THREE.Group();
   speed = 0; steer = 0;
   private body = new THREE.Group();
-  private lodMeshes: THREE.Object3D[][] = [[], []];
+  private lodMeshes: THREE.Object3D[][] = [[], [], []];
   private spinPivots: THREE.Object3D[] = [];
   private steerPivots: THREE.Object3D[] = [];
   private tailMat = new THREE.MeshStandardMaterial({ color: '#7a1f1f', roughness: 0.3, emissive: '#ff2a1e', emissiveIntensity: 0.25 });
@@ -738,13 +757,18 @@ class LightVehicle {
     this.add(0, mesh(tailParts, this.tailMat));
     // Far LOD: one merged body + two axle meshes.
     this.add(1, mesh(common(1), paintMat));
+    // Ultra-far LOD: body + axles in one mesh (wheel spin is invisible
+    // past ~52m at Low; menu traffic sits here too).
+    this.add(2, mesh([...common(1),
+      P(axleGeo(d.r, 0.24, d.track), '', M(0, d.r, fx)),
+      P(axleGeo(d.r, 0.24, d.track), '', M(0, d.r, rx))], paintMat));
     for (let level = 0; level < 2; level++) {
       for (const front of [true, false]) {
         const z = front ? fx : rx;
         if (level === 0) {
           for (const s of [-1, 1]) {
             const steerPivot = new THREE.Group(); steerPivot.position.set(s * d.track / 2, d.r, z);
-            const wheel = new THREE.Mesh(wheelGeo(d.r, 0.24, 0), wheelMat); wheel.castShadow = true;
+            const wheel = new THREE.Mesh(wheelGeo(d.r, 0.24, 0), wheelMat); // wheels never cast (body shadow is enough)
             steerPivot.add(wheel); this.group.add(steerPivot);
             this.lodMeshes[0].push(steerPivot); this.spinPivots.push(wheel);
             if (front) this.steerPivots.push(steerPivot);
@@ -832,14 +856,13 @@ class LightVehicle {
       forkParts.push(limb(0.008, [s * 0.20, gripY - r, gripZ - fz], [s * 0.27, gripY - r + 0.17, gripZ - fz - 0.03], '#3a3e42', 5));
       forkParts.push(P(box(), '#22262b', M(s * 0.28, gripY - r + 0.20, gripZ - fz - 0.035, 0, s * 0.3, 0, 0.11, 0.07, 0.02))); // mirrors
     }
-    fork.add(mesh(forkParts, paintMat, true));
+    fork.add(mesh(forkParts, paintMat)); // fork/bars never cast
     fork.add(mesh([P(sph(10, 8), '#ffffff', M(0, gripY - r - 0.09, gripZ - fz + 0.155, 0, 0, 0, 0.072, 0.072, 0.03))], headlightMat));
     const tail = mesh([P(box(), '#ffffff', M(0, 0.79, rz - 0.26, 0, 0, 0, 0.15, 0.07, 0.04))], this.tailMat);
     this.add(0, tail);
     for (let level = 0; level < 2; level++) {
       for (const front of [true, false]) {
         const wheel = new THREE.Mesh(wheelGeo(r, scooter ? 0.11 : 0.13, level), wheelMat);
-        wheel.castShadow = level === 0;
         if (level === 0 && front) { fork.add(wheel); } // steers with the fork
         else { wheel.position.set(0, r, front ? fz : rz); this.body.add(wheel); this.lodMeshes[level].push(wheel); }
         this.spinPivots.push(wheel);
@@ -847,6 +870,10 @@ class LightVehicle {
     }
     // Far: body + rider merged into one mesh.
     this.add(1, mesh([...bodyParts(1), ...riderParts(1)], clothMat));
+    // Ultra-far: body + rider + both wheels, one mesh.
+    this.add(2, mesh([...bodyParts(1), ...riderParts(1),
+      P(wheelGeo(r, scooter ? 0.11 : 0.13, 1), '', M(0, r, fz)),
+      P(wheelGeo(r, scooter ? 0.11 : 0.13, 1), '', M(0, r, rz))], clothMat));
   }
 
   updateVisual(dt: number, braking: boolean, night: boolean) {
@@ -1364,9 +1391,15 @@ for (const x of [166, 254]) SEATS.push([x - 1.7, 115.4, Math.PI], [x + 1.7, 115.
 SEATS.push([-2, -196, 0.4], [-12, -267.5, Math.PI], [-1.5, -265.5, Math.PI]);
 for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2;
   SEATS.push([-205 + Math.cos(a) * 4.6, 222 + Math.sin(a) * 4.6, Math.atan2(Math.cos(a), Math.sin(a))]); }
+const seatCache = new Map<string, [number, number, number] | null>();
 function nearestSeat(x: number, z: number, maxD = 7): [number, number, number] | null {
+  const key = `${Math.round(x * 2)},${Math.round(z * 2)},${maxD}`;
+  const hit = seatCache.get(key);
+  if (hit !== undefined) return hit;
   let best: [number, number, number] | null = null, bd = maxD;
   for (const st of SEATS) { const d = Math.hypot(st[0] - x, st[1] - z); if (d < bd) { bd = d; best = st; } }
+  if (seatCache.size > 512) seatCache.clear();
+  seatCache.set(key, best);
   return best;
 }
 
@@ -1392,8 +1425,15 @@ export class NPCSystem {
   // mocap clips as the player (silhouette/animation standard), tinted per
   // agent look. Mid/far keep LightNPC LODs. Pool cap by quality keeps
   // draw/tri budget; slots are gender-fixed so setAppearance is a retint.
-  private heroPool: { char: Character; female: boolean; agent: AgentInternal | null }[] = [];
+  private heroPool: { char: Character; female: boolean; agent: AgentInternal | null; shadowTrimmed?: boolean }[] = [];
   private heroCap = 0;
+  private heroTimer = 0;
+  // Reused per-update working lists (no per-frame filter/map allocation):
+  // active traffic for dodge/crossing scans, agents near the player for
+  // separation/social, and a 26m grid of agents for traffic obstacle scans.
+  private activeTraffic: TrafficInternal[] = [];
+  private nearAgents: AgentInternal[] = [];
+  private agentGrid = new Map<number, AgentInternal[]>();
 
   constructor(seed = 20261217) {
     this.seed = seed;
@@ -1451,6 +1491,24 @@ export class NPCSystem {
         vehIdx++;
       }
     });
+    // Menu / first-frame culling. NPC sim does not run in the menu, so
+    // without this every one of the 96 agents + 18 active vehicles was
+    // visible-flagged in the menu orbit view (measured 274 draw calls of
+    // NPC/traffic in the menu). Cull around the spawn/plaza focus the
+    // menu camera orbits; gameplay update() re-evaluates visibility per
+    // agent as soon as it simulates, so nothing stays wrongly hidden.
+    for (const a of this.agents as AgentInternal[]) {
+      const pos = a.char.group.position;
+      const d = Math.hypot(pos.x, pos.z - 40);
+      a.char.group.visible = d < 72;
+      a.char.setLOD(d < 15 ? 1 : d < 34 ? 2 : 3);
+    }
+    for (const t of this.traffic as TrafficInternal[]) {
+      const pos = t.veh.group.position;
+      const d = Math.hypot(pos.x, pos.z - 40);
+      t.veh.group.visible = t.active && d < 88;
+      t.veh.setLOD(d < 30 ? 1 : 2);
+    }
   }
 
   /** Re-seed schedules/spawns deterministically (e.g. from the room npcSeed). */
@@ -1615,17 +1673,23 @@ export class NPCSystem {
   private planPath(a: AgentInternal, dest: [number, number]) {
     const pos = a.char.group.position;
     const dist = Math.hypot(dest[0] - pos.x, dest[1] - pos.z);
-    a.path = []; a.pathIdx = 0;
+    const old = a.path; let used = 0; // reuse waypoint Vector3s, no GC churn
+    const pushPt = (x: number, z: number) => {
+      if (used < old.length) old[used].set(x, 0, z);
+      else old.push(new THREE.Vector3(x, 0, z));
+      used++;
+    };
+    a.pathIdx = 0;
     if (dist < 7) { // same open spot: direct, no graph detour
-      a.path.push(new THREE.Vector3(dest[0], 0, dest[1]));
+      pushPt(dest[0], dest[1]);
     } else {
       const from = nearestGraphNode(pos.x, pos.z), to = nearestGraphNode(dest[0], dest[1]);
-      for (const ni of graphPath(from, to)) a.path.push(new THREE.Vector3(GRAPH[ni].x, 0, GRAPH[ni].z));
-      const last = a.path[a.path.length - 1];
+      for (const ni of graphPath(from, to)) pushPt(GRAPH[ni].x, GRAPH[ni].z);
+      const last = used ? old[used - 1] : null;
       if (!last || Math.hypot(last.x - dest[0], last.z - dest[1]) > 1.2)
-        a.path.push(new THREE.Vector3(dest[0], 0, dest[1]));
+        pushPt(dest[0], dest[1]);
       // Skip a first node that lies behind us on the same street.
-      if (a.path.length > 2) {
+      if (used > 2) {
         const p0 = a.path[0], p1 = a.path[1];
         const d0 = Math.hypot(p0.x - pos.x, p0.z - pos.z);
         const d1 = Math.hypot(p1.x - pos.x, p1.z - pos.z);
@@ -1633,21 +1697,26 @@ export class NPCSystem {
         if (d0 < 3.5 && d1 < seg + 1) a.pathIdx = 1;
       }
     }
+    a.path.length = used;
     a.target.set(dest[0], 0, dest[1]);
     a.arrived = dist < 1.4;
   }
   private distToTrafficCenter(x: number, z: number): number {
-    let best = Infinity;
+    let best2 = Infinity;
     for (const route of ROUTES) {
       for (let i = 0; i < route.center.length - 1; i++) {
         const [ax, az] = route.center[i], [bx, bz] = route.center[i + 1];
+        // Cheap bbox reject: segment cannot beat the current best.
+        if (x < Math.min(ax, bx) - 8 || x > Math.max(ax, bx) + 8 ||
+            z < Math.min(az, bz) - 8 || z > Math.max(az, bz) + 8) continue;
         const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
         const t = clamp(((x - ax) * dx + (z - az) * dz) / len2, 0, 1);
-        const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
-        if (d < best) best = d;
+        const ex = x - (ax + dx * t), ez = z - (az + dz * t);
+        const d2 = ex * ex + ez * ez;
+        if (d2 < best2) best2 = d2;
       }
     }
-    return best;
+    return Math.sqrt(best2);
   }
 
   private updateAgent(a: AgentInternal, dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
@@ -1721,8 +1790,7 @@ export class NPCSystem {
       // at rush hour), and if the pedestrian only dodges moving vehicles
       // near the player, the first stopped car deadlocks its whole queue
       // (main/coast junction) for as long as the anchor keeps them there.
-      for (const t of this.traffic as TrafficInternal[]) {
-        if (!t.active) continue;
+      for (const t of this.activeTraffic) {
         const vp = t.veh.group.position;
         if (Math.abs(vp.x - pos.x) > 20 || Math.abs(vp.z - pos.z) > 20) continue;
         _dir.set(Math.sin(t.veh.group.rotation.y), 0, Math.cos(t.veh.group.rotation.y));
@@ -1778,8 +1846,8 @@ export class NPCSystem {
         if (distPlayer < 110) {
           const laneDist = this.distToTrafficCenter(pos.x, pos.z);
           if (laneDist < 7.5) {
-            for (const t of this.traffic as TrafficInternal[]) {
-              if (!t.active || t.veh.speed < 2.5) continue;
+            for (const t of this.activeTraffic) {
+              if (t.veh.speed < 2.5) continue;
               const vp = t.veh.group.position;
               const vd = Math.hypot(vp.x - pos.x, vp.z - pos.z);
               if (vd > 24) continue;
@@ -1801,7 +1869,7 @@ export class NPCSystem {
             * (commute && distPlayer > 190 ? 2.3 : commute && distPlayer > 95 ? 1.45 : 1); // far commutes still arrive
           // Separation from other pedestrians + step aside for the player.
           _tmp.copy(_to);
-          if (distPlayer < 75) for (const other of this.agents as AgentInternal[]) {
+          if (distPlayer < 75) for (const other of this.nearAgents) {
             if (other === a) continue;
             const op = other.char.group.position;
             const dx = pos.x - op.x, dz = pos.z - op.z, od2 = dx * dx + dz * dz;
@@ -1842,13 +1910,16 @@ export class NPCSystem {
       // Low: LightNPC LODs step down earlier (10 meshes -> 5 far); the
       // nearest foreground are GLB heroes, so clarity where it reads holds.
       const nearD = (quality < 0.75 ? 12 : 19) * q, midD = (quality < 0.75 ? 30 : 46) * q;
+      const farD = (quality < 0.75 ? 34 : 52) * q;
+      const posed = anim === 'sit' || anim === 'sleep' || anim === 'exercise';
       const level = distPlayer < nearD - (a.char.lod === 0 ? 4 : 0) ? 0
-        : distPlayer < midD - (a.char.lod <= 1 ? 5 : 0) ? 1 : 2;
+        : distPlayer < midD - (a.char.lod <= 1 ? 5 : 0) ? 1
+        : posed || distPlayer < farD - (a.char.lod <= 2 ? 6 : 0) ? 2 : 3;
       a.char.setLOD(level);
       a.char.setTagVisible(distPlayer < (quality < 0.75 ? 24 : 34) * q);
       // Animation throttling: near every frame, mid every 2nd, far every 3rd.
       a.animAcc += dt;
-      const stride = distPlayer < 70 ? 1 : distPlayer < 130 ? 2 : 3;
+      const stride = level >= 3 ? 3 : distPlayer < 45 ? 1 : distPlayer < 90 ? 2 : 3;
       if ((this.frame + a.framePhase) % stride === 0) {
         a.char.update(Math.min(0.12, a.animAcc), anim, Math.max(0.8, moveSpeed || a.speed));
         a.animAcc = 0;
@@ -1858,7 +1929,8 @@ export class NPCSystem {
 
   private socialPass(playerPos: THREE.Vector3) {
     // Pairs idling near each other turn to chat (market/plaza/shelter life).
-    const agents = this.agents as AgentInternal[];
+    // Near-player list only: the old all-pairs pass was 96^2/10 frames.
+    const agents = this.nearAgents;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
       if (!a.arrived || a.reactTimer > 0) continue;
@@ -1938,8 +2010,22 @@ export class NPCSystem {
       this.densityTimer = 0.8;
       this.trafficTarget = trafficTargetFor(time, weather, quality);
       this.manageDensity(playerPos);
+      this.activeTraffic.length = 0;
+      for (const t of traffic) if (t.active) this.activeTraffic.push(t);
     }
     const congestion = clamp(1 - Math.max(0, this.trafficTarget - 16) * 0.012, 0.78, 1);
+    // Agent obstacle grid (26m cells, reused arrays): each vehicle used to
+    // scan all 96 agents; now it checks its 3x3 neighbourhood only.
+    const crowdTierMaxG = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
+    for (const cell of this.agentGrid.values()) cell.length = 0;
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.crowdTier > crowdTierMaxG || a.homeHidden) continue;
+      const ap = a.char.group.position;
+      const key = (Math.floor(ap.x / 26) + 64) * 128 + (Math.floor(ap.z / 26) + 64);
+      let cell = this.agentGrid.get(key);
+      if (!cell) { cell = []; this.agentGrid.set(key, cell); }
+      cell.push(a);
+    }
     // Leader lookup per route by arc-length (wrap-around gap).
     // Reused route lists (no per-frame Map/array GC): refill + sort in place.
     for (const list of this.routeLists.values()) list.length = 0;
@@ -1986,9 +2072,15 @@ export class NPCSystem {
         if (gap < desiredGap + 14) {
           const followSpeed = Math.max(0, leader.veh.speed + (gap - desiredGap) * 0.55);
           // Bikes filter past a stopped/slow queue when the centre is clear.
-          const oncomingClear = !traffic.some(o => o.active && o !== t &&
-            Math.hypot(o.veh.group.position.x - pos.x, o.veh.group.position.z - pos.z) < 10 &&
-            Math.sin(o.veh.group.rotation.y) * _dir.x + Math.cos(o.veh.group.rotation.y) * _dir.z < -0.5);
+          let oncomingClear = true;
+          for (const o of this.activeTraffic) {
+            if (o === t) continue;
+            const op = o.veh.group.position;
+            if (Math.abs(op.x - pos.x) < 10 && Math.abs(op.z - pos.z) < 10 &&
+              Math.sin(o.veh.group.rotation.y) * _dir.x + Math.cos(o.veh.group.rotation.y) * _dir.z < -0.5) {
+              oncomingClear = false; break;
+            }
+          }
           if (isBike && leader.veh.speed < 2.2 && gap > 2.5 && oncomingClear) {
             t.lateralTarget = -1.45;
             desired = Math.min(desired, leader.veh.speed + 3.6);
@@ -2017,7 +2109,6 @@ export class NPCSystem {
       // Inline obstacle scan (no per-vehicle array/object allocation).
       // Crowd above the quality tier is hidden and not simulated (Low perf);
       // it must not block traffic as an invisible pedestrian either.
-      const crowdTierMax = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
       const scanObstacle = (ox: number, oz: number, r: number) => {
         _to.set(ox - pos.x, 0, oz - pos.z);
         const ahead = _to.dot(_dir) - size.length / 2 - r;
@@ -2030,18 +2121,24 @@ export class NPCSystem {
         }
       };
       scanObstacle(playerPos.x, playerPos.z, this.playerInVehicle ? 2.4 : 1.1);
-      for (const a of this.agents as AgentInternal[]) {
-        if (a.crowdTier > crowdTierMax || a.homeHidden) continue;
-        const ap = a.char.group.position;
-        if (Math.abs(ap.x - pos.x) < 26 && Math.abs(ap.z - pos.z) < 26)
-          scanObstacle(ap.x, ap.z, 0.85);
+      {
+        const cx = Math.floor(pos.x / 26), cz = Math.floor(pos.z / 26);
+        for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+          const cell = this.agentGrid.get((cx + i + 64) * 128 + (cz + j + 64));
+          if (!cell) continue;
+          for (const a of cell) {
+            const ap = a.char.group.position;
+            if (Math.abs(ap.x - pos.x) < 26 && Math.abs(ap.z - pos.z) < 26)
+              scanObstacle(ap.x, ap.z, 0.85);
+          }
+        }
       }
 
       // Other vehicles ahead in this lane, including overlapping corridors
       // (main/oldtown share a street) and crossing traffic at junctions.
       // Oncoming lanes sit ~4.6m away laterally, outside this corridor.
-      for (const o of traffic) {
-        if (!o.active || o === t) continue;
+      for (const o of this.activeTraffic) {
+        if (o === t) continue;
         const op = o.veh.group.position;
         if (Math.abs(op.x - pos.x) > 30 || Math.abs(op.z - pos.z) > 30) continue;
         const oSize = VEHICLE_SIZE[o.veh.kind];
@@ -2070,8 +2167,8 @@ export class NPCSystem {
 
       // Junction yielding to crossing traffic (deterministic priority,
       // with creep timeout so two polite drivers never deadlock).
-      for (const o of traffic) {
-        if (!o.active || o === t) continue;
+      for (const o of this.activeTraffic) {
+        if (o === t) continue;
         const op = o.veh.group.position;
         const d = Math.hypot(op.x - pos.x, op.z - pos.z);
         if (d > 11 || d < 0.01) continue;
@@ -2136,7 +2233,9 @@ export class NPCSystem {
       t.veh.group.visible = visible;
       if (visible) {
         const q = clamp(0.55 + 0.45 * quality, 0.65, 1.15);
-        t.veh.setLOD(dist < 34 * q - (t.veh.lod === 0 ? 5 : 0) ? 0 : 1);
+        const ultraD = quality < 0.75 ? 52 : quality < 0.95 ? 78 : 105;
+        t.veh.setLOD(dist < 34 * q - (t.veh.lod === 0 ? 5 : 0) ? 0
+          : dist < ultraD - (t.veh.lod <= 1 ? 8 : 0) ? 1 : 2);
         t.visualAcc += dt;
         if (dist < 150 || this.frame % 2 === 0) {
           t.veh.updateVisual(Math.min(0.1, t.visualAcc), t.braking, night || rain > 0);
@@ -2176,6 +2275,15 @@ export class NPCSystem {
     this.lastTime = time; this.lastWeather = weather;
 
     const crowdTierMax = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
+    this.activeTraffic.length = 0;
+    for (const t of this.traffic as TrafficInternal[]) if (t.active) this.activeTraffic.push(t);
+    this.nearAgents.length = 0;
+    for (const a of this.agents as AgentInternal[]) {
+      if (a.crowdTier > crowdTierMax) continue;
+      const pos = a.char.group.position;
+      const dx = pos.x - playerPos.x, dz = pos.z - playerPos.z;
+      if (dx * dx + dz * dz < 9025) this.nearAgents.push(a); // <95m
+    }
     for (const a of this.agents as AgentInternal[]) {
       if (a.crowdTier > crowdTierMax) { a.char.group.visible = false; continue; }
       const pos = a.char.group.position;
@@ -2223,10 +2331,13 @@ export class NPCSystem {
   }
   private updateHeroPool(dt: number, playerPos: THREE.Vector3, quality: number) {
     if (typeof document === 'undefined') return; // headless sim/tests: LightNPC only
-    this.heroCap = quality >= 0.95 ? 7 : quality >= 0.75 ? 5 : 3; // Low: nearest 3 GLB heroes crisp, rest near-LOD
-    // Stagger creation (procedural fallback build) 3 per frame.
+    this.heroCap = quality >= 0.95 ? 3 : quality >= 0.75 ? 2 : 1; // each hero ~120 meshes: Low nearest 1 GLB hero, rest near-LOD LightNPC
+    // Stagger creation (procedural fallback build) ONE per frame and only
+    // as many slots as the cap can use (x2 for gender matching): building
+    // 12 Characters in the first 4 gameplay frames was a spawn hitch, and
+    // unassigned slots are hidden dead weight. LightNPC covers meanwhile.
     let made = 0;
-    while (this.heroPool.length < 12 && made < 3) {
+    while (this.heroPool.length < this.heroCap * 2 && made < 1) {
       const female = this.heroPool.length % 2 === 1;
       const char = new Character({
         skin: '#c98d64', hair: '#241a16', hairStyle: female ? 2 : 0, face: 0,
@@ -2240,9 +2351,29 @@ export class NPCSystem {
       made++;
     }
     const agents = this.agents as AgentInternal[];
+    // Assignment/release bookkeeping at 5Hz (filter/sort/map over agents
+    // every frame was allocation churn); sync+animate below stays per-frame.
+    this.heroTimer -= dt;
+    if (this.heroTimer <= 0) {
+    this.heroTimer = 0.2;
     // Release far/hidden assignments (hysteresis 17 -> 21 m).
     for (const slot of this.heroPool) {
       const a = slot.agent; if (!a) continue;
+      // Shadow-caster trim once the GLB lands: a hero carries ~60 caster
+      // meshes (hair strands, accessories, fingers) into every shadow
+      // refresh. Keep casting only on large parts (body/clothing/head);
+      // the silhouette shadow is unchanged at gameplay distance.
+      if (slot.char.assetReady && !slot.shadowTrimmed) {
+        slot.shadowTrimmed = true;
+        slot.char.group.traverse(o => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh && m.castShadow) {
+            const g = m.geometry;
+            const tri = (g.index ? g.index.count : g.attributes.position.count) / 3;
+            if (tri < 4000) m.castShadow = false;
+          }
+        });
+      }
       const pos = a.char.group.position;
       const d = Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z);
       if (d > 16 || a.homeHidden || !a.char.group.visible) {
@@ -2284,6 +2415,7 @@ export class NPCSystem {
         n++;
       }
     }
+    }
     // Sync + animate assigned slots every frame (mocap blend/foot rate
     // handled inside Character; speed drives walk clip rate = foot lock).
     for (const slot of this.heroPool) {
@@ -2314,22 +2446,39 @@ export class NPCSystem {
   stats() {
     const agents = this.agents as AgentInternal[];
     const traffic = this.traffic as TrafficInternal[];
+    let named = 0, crowd = 0, crowdVisible = 0, visible = 0, sheltering = 0, sleeping = 0;
+    for (const a of agents) {
+      if (!a.ambient) named++;
+      if (a.crowdTier >= 0) { crowd++; if (a.char.group.visible) crowdVisible++; }
+      if (a.char.group.visible) visible++;
+      if (a.activity === 'shelter') sheltering++;
+      if (a.activity === 'sleep') sleeping++;
+    }
+    let tActive = 0, tVisible = 0, tQueued = 0;
+    for (const t of traffic) {
+      if (!t.active) continue;
+      tActive++;
+      if (t.veh.group.visible) tVisible++;
+      if (t.veh.speed < 0.4) tQueued++;
+    }
+    let hero = 0, heroReady = 0;
+    for (const s2 of this.heroPool) if (s2.agent) { hero++; if (s2.char.assetReady) heroReady++; }
     return {
       npcTotal: agents.length,
-      npcNamed: agents.filter(a => !a.ambient).length,
-      npcAmbient: agents.filter(a => a.ambient).length,
-      npcCrowd: agents.filter(a => a.crowdTier >= 0).length,
-      npcCrowdVisible: agents.filter(a => a.crowdTier >= 0 && a.char.group.visible).length,
-      npcVisible: agents.filter(a => a.char.group.visible).length,
-      npcHero: this.heroPool.filter(s2 => s2.agent).length,
-      npcHeroReady: this.heroPool.filter(s2 => s2.agent && s2.char.assetReady).length,
-      npcSheltering: agents.filter(a => a.activity === 'shelter').length,
-      npcSleeping: agents.filter(a => a.activity === 'sleep').length,
+      npcNamed: named,
+      npcAmbient: agents.length - named,
+      npcCrowd: crowd,
+      npcCrowdVisible: crowdVisible,
+      npcVisible: visible,
+      npcHero: hero,
+      npcHeroReady: heroReady,
+      npcSheltering: sheltering,
+      npcSleeping: sleeping,
       trafficPool: traffic.length,
-      trafficActive: traffic.filter(t => t.active).length,
-      trafficVisible: traffic.filter(t => t.active && t.veh.group.visible).length,
+      trafficActive: tActive,
+      trafficVisible: tVisible,
       trafficTarget: this.trafficTarget,
-      trafficQueued: traffic.filter(t => t.active && t.veh.speed < 0.4).length,
+      trafficQueued: tQueued,
       graphNodes: GRAPH.length,
       lightStates: LIGHTS.map(l => trafficLightState(l.group, this.simTime)),
     };

@@ -82,10 +82,14 @@ export class Environment {
      undefined,()=>{/* canvas IBL fallback stays */});}
 
   this.sun.castShadow=true;
-  // Shadow map re-renders at most every ~40ms (25Hz) or when the snapped sun
-  // cell / preset changes: at 60fps that is every 3rd frame, and the shadow
-  // pass was ~30% of all draw calls. Moving shadows still step at 25Hz,
-  // which reads smooth; static geometry is identical.
+  // Shadow map re-renders on a budget, not every frame: the shadow pass is
+  // a second full scene draw, and refreshing it every 100ms while moving
+  // made every ~6th frame spike (the reported rhythmic stutter). Between
+  // refreshes the shadow matrix stays world-locked, so a longer interval
+  // only lags frustum coverage by the distance travelled — refresh when
+  // the snapped focus cell changes AND the interval for the map size has
+  // elapsed (small Low map: 140ms, 1024px: 200ms, 2048px+: 280ms), or
+  // immediately after a teleport-sized jump (>14m) / preset change.
   this.sun.shadow.autoUpdate=false;this.sun.shadow.needsUpdate=true;
   this.sun.shadow.mapSize.set(2048,2048);
   const sc=this.sun.shadow.camera;
@@ -265,16 +269,24 @@ export class Environment {
   c.fillStyle=base;c.fillRect(0,44,256,52);
   const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;return t;}
 
+ private presetKey='';
  setTimeWeather(time:number,weather:string){this.time=time;this.weather=weather;
   const rain=weather.includes('mưa')||weather.includes('bão');
-  if(rain&&(time>=18.6||time<5))this.applyPreset('rainNight');
-  else if(rain)this.applyPreset('rain'); // grey overcast day, never bright noon
-  else if(time>=5&&time<8)this.applyPreset('dawn');
-  else if(time>=8&&time<16)this.applyPreset('noon');
-  else if(time>=16&&time<18.6)this.applyPreset('sunset'); // 17:21 = bright golden hour
-  else this.applyPreset('night');
-  this.rain.visible=rain;
+  const preset:LightPreset=rain&&(time>=18.6||time<5)?'rainNight'
+   :rain?'rain' // grey overcast day, never bright noon
+   :time>=5&&time<8?'dawn'
+   :time>=8&&time<16?'noon'
+   :time>=16&&time<18.6?'sunset' // 17:21 = bright golden hour
+   :'night';
   const wet=rain||weather.includes('ướt');
+  // Game calls this every fixed step (60/s): re-applying the preset each
+  // time re-parsed ~20 colour strings and rebuilt the conf object per
+  // step — pure GC/CPU churn in the frame loop. Only real changes apply.
+  const key=preset+'|'+(rain?1:0)+'|'+(wet?1:0);
+  if(key===this.presetKey)return;
+  this.presetKey=key;
+  this.applyPreset(preset);
+  this.rain.visible=rain;
   this.puddles.visible=wet;}
 
  applyPreset(p:LightPreset){this.preset=p;
@@ -315,6 +327,7 @@ export class Environment {
 
  private tmpDir=new THREE.Vector3(); private tmpMoon=new THREE.Vector3(-280,320,-440);
  private shadowCell=''; private shadowAge=1;
+ private shadowFocusX=1e9; private shadowFocusZ=1e9; private shadowPreset='';
  update(dt:number,focus:THREE.Vector3,camera:THREE.Camera){
   this.waterMat.uniforms.t.value+=dt;
   const ang=((this.time-6)/12)*Math.PI,elev=Math.sin(ang);
@@ -328,8 +341,14 @@ export class Environment {
   this.sun.target.position.set(fx,focus.y,fz);
   this.shadowAge+=dt;
   const cell=fx+','+fz+','+this.preset;
-  if(cell!==this.shadowCell&&this.shadowAge>=.1){
-    this.shadowCell=cell;this.shadowAge=0;this.sun.shadow.needsUpdate=true;}
+  const mapPx=this.sun.shadow.mapSize.x;
+  const interval=mapPx>=2048?.28:mapPx>=1024?.2:.14;
+  const jumped=Math.hypot(fx-this.shadowFocusX,fz-this.shadowFocusZ)>14;
+  if(this.sun.castShadow&&(jumped||this.preset!==this.shadowPreset
+    ||(cell!==this.shadowCell&&this.shadowAge>=interval))){
+    this.shadowCell=cell;this.shadowAge=0;this.shadowPreset=this.preset;
+    this.shadowFocusX=fx;this.shadowFocusZ=fz;
+    this.sun.shadow.needsUpdate=true;}
   (this.skyMat.uniforms.sunDir.value as THREE.Vector3).copy(dir);
   this.sky.position.copy(camera.position);
   this.farGroup.position.set(camera.position.x,0,camera.position.z);
@@ -353,10 +372,16 @@ export class Environment {
      if(arr[i+1]<0){arr[i+1]=45;arr[i]=(Math.random()-.5)*90;arr[i+2]=(Math.random()-.5)*90;}}
    a.needsUpdate=true;}}
 
+ private shadowSizeApplied=0; private shadowDistApplied=-1;
  setShadow(size:number,dist:number){
+  // applyQuality() calls this on every preset/resize/menu transition:
+  // forcing needsUpdate each time re-rendered the whole shadow pass even
+  // when size/frustum were identical (a hitch on every Auto step).
+  if(size===this.shadowSizeApplied&&dist===this.shadowDistApplied)return;
+  this.shadowSizeApplied=size;this.shadowDistApplied=dist;
   if(this.sun.shadow.mapSize.x!==size){this.sun.shadow.mapSize.set(size,size);
     this.sun.shadow.map?.dispose();(this.sun.shadow as any).map=null;}
-  this.sun.shadow.needsUpdate=true;this.shadowAge=0;
+  this.sun.shadow.needsUpdate=true;this.shadowAge=0;this.shadowFocusX=1e9;
   // Cap the frustum: at medium (1536px) a 220 m span was 14 cm/texel mush with
   // normalBias washing contact away. 84 m half-span keeps street shadows crisp;
   // beyond it fog + baked contact shadows carry the read.
