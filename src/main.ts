@@ -588,6 +588,7 @@ function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');me
  // lock=false — the lobby needs a visible cursor for room management.
  if(lock)relock();}
 let entryBusy=false; // one entry (and one intro) at a time, double-click safe
+let entrySeq=0; // bumped on cancel so a stale entry can never clobber a new one
 // Immediate entry feedback: shown in the same click frame, under the
 // intro (z 89 < 90) so it is what remains if the world is still
 // building after the intro ends — never a silent dead menu.
@@ -598,7 +599,11 @@ const ENTRY_STALL_MS=25000;
 let entryWaitDismissed=false;
 $('#entryRetry').addEventListener('click',()=>location.reload());
 $('#entryBack').addEventListener('click',()=>{
- entryWaitDismissed=true;entryWait.classList.add('hidden');});
+ // Cancel for real: the old handler only hid the overlay, leaving
+ // entryBusy=true and every entry button disabled forever — the next
+ // solo click then died silently on the menu (live P0).
+ entrySeq++;entryBusy=false;entryWaitDismissed=true;
+ entryWait.classList.add('hidden');hideIntro();setEntryButtons(null);});
 function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  for(const id of ['#solo','#create','#join','#recent']){
   const b=$(id) as HTMLButtonElement;
@@ -611,7 +616,10 @@ function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  *  clicking looked like nothing happened for the whole boot. Bounded
  *  by a timeout with a visible error and buttons restored. */
 async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void){
- if(entryBusy)return;entryBusy=true;entryWaitDismissed=false;
+ if(entryBusy){ // never a silent dead click: resurface the wait screen
+  entryWaitDismissed=false;entryWait.classList.remove('hidden');
+  toast('Đang vào Vịnh Dương, đợi một chút nhé.');return;}
+ const seq=++entrySeq;entryBusy=true;entryWaitDismissed=false;
  setEntryButtons(btn,label);
  const waitText=$('#entryWaitText') as HTMLElement;
  const waitBar=$('#entryWaitBar') as HTMLElement;
@@ -626,6 +634,8 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
  // while still letting a slow-but-alive build finish underneath.
  let lastProgress=-1,lastProgressAt=performance.now();
  const progressTick=setInterval(()=>{
+  if(seq!==entrySeq){clearInterval(progressTick);return;}
+  if(!entryWaitDismissed)entryWait.classList.remove('hidden');
   if(game.worldReady)return;
   const pct=Math.round(Math.max(0,Math.min(1,game.bootProgress))*100);
   waitBar.style.width=pct+'%';
@@ -648,10 +658,11 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
   const timeout=new Promise<never>((_,rej)=>{timer=setTimeout(()=>rej(new Error('entry-timeout')),ENTRY_TIMEOUT_MS) as any;});
   try{await Promise.race([Promise.all([introP,game.whenWorldReady()]),timeout]);}
   finally{clearTimeout(timer);}
-  if(entryWaitDismissed)return; // user went back to menu meanwhile
+  if(seq!==entrySeq||entryWaitDismissed)return; // cancelled / back to menu
   waitBar.style.width='100%';
   finish();
  }catch(e:any){
+  if(seq!==entrySeq)return;
   hideIntro();
   if(e?.message==='entry-timeout'){
    waitText.textContent='Dựng thế giới quá lâu trên máy này. Thử lại hoặc về menu nhé.';
@@ -665,12 +676,13 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
   else if(e?.message!=='join-rejected')toast('Không vào được game: '+(e?.message||'lỗi không rõ')+'. Thử lại nhé.');
  }finally{
   clearInterval(progressTick);
-  if(!game.bootError&&entryWaitDismissed===false)entryWait.classList.add('hidden');
-  if(game.worldReady)entryWait.classList.add('hidden');
-  setEntryButtons(null);
-  entryBusy=false;}}
+  if(seq===entrySeq){
+   if(!game.bootError&&entryWaitDismissed===false)entryWait.classList.add('hidden');
+   if(game.worldReady)entryWait.classList.add('hidden');
+   setEntryButtons(null);
+   entryBusy=false;}}}
 $('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;
- identity();
+ try{identity();}catch{/* name/avatar save must never block entry */}
  void runEntry($('#solo'),'Đang vào Vịnh Dương',()=>{},()=>{game.startSolo();enterGame(true);});});
 const netBusy=()=>game.mode==='online'&&(game.net.status==='connecting'||game.net.status==='connected'||game.net.status==='reconnecting');
 $('#create').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;
@@ -869,11 +881,7 @@ game.events.on('state',(st:any)=>{
  if(st?.pointerUnlocked&&game.playing&&!anyOverlayOpen()&&lobby.classList.contains('hidden'))
   openModal(pause);});
 $('#settingsBtn').addEventListener('click',()=>openModal(settings));
-// Replay a menu click made before the bundle/handlers were ready.
-(window as any).__velouraReady=true;
-{const pending=(window as any).__pendingMenuClick as string|null;
- if(pending){(window as any).__pendingMenuClick=null;
-  document.getElementById(pending)?.dispatchEvent(new Event('click'));}}$('#hudSettingsBtn').addEventListener('click',()=>openModal(settings));$('#customizeBtn').addEventListener('click',()=>{buildCustomize();openModal(customize);});
+$('#hudSettingsBtn').addEventListener('click',()=>openModal(settings));$('#customizeBtn').addEventListener('click',()=>{buildCustomize();openModal(customize);});
 $('#garageBtn').addEventListener('click',()=>{buildGarage();openModal(garage);});$('#pauseBtn').addEventListener('click',()=>openModal(pause));
 $('#phoneBtn').addEventListener('click',()=>togglePhone());$('#phoneClose').addEventListener('click',()=>togglePhone(false));
 $('#phoneBack').addEventListener('click',()=>$('#phoneSheet').classList.remove('open'));
@@ -1375,3 +1383,11 @@ setInterval(()=>{const s=game.state();applyExposure();if(settings.classList.cont
  if(game.debug)$('#debug').textContent=`FPS ${s.profiler.fps} (1% low ${s.profiler.low1}, p95 ${s.profiler.p95FrameMs}ms, ${s.profiler.frameSamples} mẫu) frame ${s.profiler.frameMs}ms\nDraw calls ${s.profiler.drawCalls} (TB ${s.profiler.avgDrawCalls}) • Triangles ${s.profiler.triangles.toLocaleString()}\nSim ${s.profiler.simMs}ms Render ${s.profiler.renderMs}ms (CPU submit, không phải GPU time)\nRender ${game.renderer.domElement.width}×${game.renderer.domElement.height} @${game.renderer.getPixelRatio().toFixed(2)} post ${s.postReady?'bật':'tắt'} MSAA ${s.qualitySettings.msaa}x bóng ${s.qualitySettings.shadow}px LOD ${s.qualitySettings.lod}m\nPhơi sáng ${game.renderer.toneMappingExposure.toFixed(2)} (${fmtTime(s.time)} ${s.weather})\nChunks ${s.chunks} NPC ${s.npcCount} Traffic ${s.traffic}\nNetwork ${s.profiler.networkKB}KB/${s.profiler.networkMessages} msg Ping ${s.ping}ms\nQuality ${s.quality}/${s.qualityLevel}${s.autoQuality.ceiling?' trần '+s.autoQuality.ceiling:''} Pos ${s.pos.x},${s.pos.z} Memory ${s.profiler.memoryMB??'n/a'}MB`;
 },240);
 if(/^[A-HJ-NP-Z2-9]{6}$/.test(inviteCode))toast('Bạn được mời vào phòng '+inviteCode+'. Nhập tên rồi bấm Tham gia.');else if(params.get('room'))toast('Link mời có mã phòng không hợp lệ. Hãy xin lại link hoặc mã 6 ký tự.');
+// Replay a menu click made before the bundle/handlers were ready. This
+// MUST stay at the end of the module: it used to sit before the
+// customize/garage handlers attached, so an early Nhân vật click was
+// replayed into nothing and silently lost.
+(window as any).__velouraReady=true;
+{const pending=(window as any).__pendingMenuClick as string|null;
+ if(pending){(window as any).__pendingMenuClick=null;
+  document.getElementById(pending)?.dispatchEvent(new Event('click'));}}
