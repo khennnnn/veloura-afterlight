@@ -79,12 +79,13 @@ const TO=(r:number,t:number,arc=Math.PI*2,seg=20)=>{
   return cachedGeo(`to${r3(r)},${r3(t)},${r3(arc)},${capped},${radial}`,
     ()=>new THREE.TorusGeometry(r,t,radial,capped,arc));
 };
-const CI=(r:number,seg=18)=>cachedGeo(`ci${r3(r)},${seg}`,()=>new THREE.CircleGeometry(r,Math.min(seg,20)));
+const CI=(r:number,seg=18,a0=0,a1=Math.PI*2)=>cachedGeo(`ci${r3(r)},${seg},${r3(a0)},${r3(a1)}`,
+  ()=>new THREE.CircleGeometry(r,Math.min(seg,20),a0,a1));
 const PL=(w:number,h:number)=>cachedGeo(`pl${r3(w)},${r3(h)}`,()=>new THREE.PlaneGeometry(w,h));
 
 /** Side-profile extrusion: points are [z (forward +), y], extruded across X. */
-function profileGeo(pts:[number,number][],width:number,bevel=.04,corner=.07):THREE.BufferGeometry{
-  const key=`pf${width}|${bevel}|${corner}|${pts.flat().map(r3).join(',')}`;
+function profileGeo(pts:[number,number][],width:number,bevel=.04,corner=.07,taperTop=0):THREE.BufferGeometry{
+  const key=`pf${width}|${bevel}|${corner}|${taperTop}|${pts.flat().map(r3).join(',')}`;
   return cachedGeo(key,()=>{
     const shape=roundedShape(pts,corner);
     const depth=Math.max(.02,width-bevel*2);
@@ -92,6 +93,15 @@ function profileGeo(pts:[number,number][],width:number,bevel=.04,corner=.07):THR
     g.rotateY(-Math.PI/2); // shape X (longitudinal) -> world Z, extrusion -> world X
     g.computeBoundingBox();
     const bb=g.boundingBox!; g.translate(-(bb.min.x+bb.max.x)/2,0,0);
+    if(taperTop){ // tumblehome: greenhouse/roof narrower at the top than
+      // at the belt — a uniform-width extrusion is the slab/box read.
+      // Vertex reshape only, triangle count unchanged.
+      const ys=pts.map(q=>q[1]),y0=Math.min(...ys),y1=Math.max(...ys);
+      const pos=g.attributes.position;
+      for(let i=0;i<pos.count;i++){const t=Math.max(0,Math.min(1,(pos.getY(i)-y0)/Math.max(.01,y1-y0)));
+        pos.setX(i,pos.getX(i)*(1-taperTop*Math.pow(t,1.35)));}
+      g.computeVertexNormals();
+    }
     return g;
   });
 }
@@ -110,12 +120,17 @@ function roundedShape(pts:[number,number][],corner:number):THREE.Shape{
   s.closePath(); return s;
 }
 /** Flat side panel (glass, decals) from [z,y] points, facing ±X. */
-function sidePanelGeo(pts:[number,number][],side:number,corner=.03):THREE.BufferGeometry{
-  const key=`spn${side}|${corner}|${pts.flat().map(r3).join(',')}`;
+function sidePanelGeo(pts:[number,number][],side:number,corner=.03,slant=0):THREE.BufferGeometry{
+  const key=`spn${side}|${corner}|${slant}|${pts.flat().map(r3).join(',')}`;
   return cachedGeo(key,()=>{
     const mapped=pts.map(([z,y]):[number,number]=>[side>0?-z:z,y]);
     const g=mergeVertices(new THREE.ShapeGeometry(roundedShape(mapped,corner),4));
     g.rotateY(side>0?Math.PI/2:-Math.PI/2);
+    if(slant){const ys=pts.map(q=>q[1]),y0=Math.min(...ys),y1=Math.max(...ys);
+      const pos=g.attributes.position;
+      for(let i=0;i<pos.count;i++){const t=Math.max(0,Math.min(1,(pos.getY(i)-y0)/Math.max(.01,y1-y0)));
+        pos.setX(i,pos.getX(i)-side*slant*Math.pow(t,1.35));}
+      g.computeVertexNormals();}
     return g;
   });
 }
@@ -366,22 +381,22 @@ function makeMaterials(color:string,own:THREE.Material[]):Record<Bucket,THREE.Ma
   if(!sharedMats)sharedMats={ // identical for the whole fleet: build once, never disposed per vehicle
     plastic:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.68,metalness:.04,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.55}),
     metal:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.3,metalness:.72,envMapIntensity:1.3}),
-    glass:new THREE.MeshPhysicalMaterial({color:'#101c24',roughness:.04,metalness:.1,transparent:true,opacity:.8,
-      clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.7,side:THREE.DoubleSide}),
+    glass:new THREE.MeshPhysicalMaterial({color:'#0b141b',roughness:.07,metalness:.05,transparent:true,opacity:.9,
+      clearcoat:.85,clearcoatRoughness:.08,envMapIntensity:1.05,side:THREE.DoubleSide}),
     interior:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.86,metalness:.02,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.38}),
     lensAmber:new THREE.MeshStandardMaterial({color:C.amber,roughness:.25,metalness:.15,emissive:'#ff8c1a',emissiveIntensity:.45}),
     tire:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.32}),
-    rim:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.34,metalness:.68,envMapIntensity:1.25}),
+    rim:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.42,metalness:.6,envMapIntensity:.9}),
   };
   return {
     ...sharedMats,
-    paint:M(new THREE.MeshPhysicalMaterial({color:paintCol,roughness:.3,metalness:.16,
-      clearcoat:.95,clearcoatRoughness:.16,...(wear?{roughnessMap:wear}:{}),envMapIntensity:1.2})),
-    paintDark:M(new THREE.MeshPhysicalMaterial({color:paintCol.clone().multiplyScalar(.58),roughness:.36,metalness:.16,
-      clearcoat:.8,clearcoatRoughness:.22,...(wear?{roughnessMap:wear}:{}),envMapIntensity:1})),
+    paint:M(new THREE.MeshPhysicalMaterial({color:paintCol,roughness:.54,metalness:.03,
+      clearcoat:.18,clearcoatRoughness:.55,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.22})), // r7: roof/trunk/hood tops still pale vs flanks; peak specular cut, not colour
+    paintDark:M(new THREE.MeshPhysicalMaterial({color:paintCol.clone().multiplyScalar(.55),roughness:.44,metalness:.05,
+      clearcoat:.22,clearcoatRoughness:.5,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.32})),
     // emissive intensity is mutated per vehicle in updateVisual: keep private
-    lensHead:M(new THREE.MeshStandardMaterial({color:'#b9ccd2',roughness:.06,metalness:.35,emissive:'#ffe2ae',emissiveIntensity:.12,envMapIntensity:1.6})),
-    lensBrake:M(new THREE.MeshStandardMaterial({color:C.redLens,roughness:.14,metalness:.25,emissive:'#ff2a1e',emissiveIntensity:.4,envMapIntensity:1.15})),
+    lensHead:M(new THREE.MeshStandardMaterial({color:'#8fa5ad',roughness:.12,metalness:.2,emissive:'#ffe2ae',emissiveIntensity:.08,envMapIntensity:1.1})),
+    lensBrake:M(new THREE.MeshStandardMaterial({color:'#3d0d0a',roughness:.3,metalness:.1,emissive:'#d81f14',emissiveIntensity:.06,envMapIntensity:.55})), // r7 deep red, not candy
   };
 }
 
@@ -405,7 +420,7 @@ function wheelGeometries(r:number,w:number,style:WheelStyle,disc:boolean,rimColo
   // Blocks are longer/fewer than a real tyre's pitch — at gameplay distance
   // the chevron rhythm reads the same; sipe slits were sub-pixel and are gone.
   const knobby=style==='offroad';
-  const blocks=style==='spoke'?0:knobby?16:Math.round(r*64);
+  const blocks=style==='spoke'?0:knobby?16:Math.round(r*60); // r9: pitch +7%, funds arch/mirror fixes
   for(let i=0;i<blocks;i++){
     const a=i/blocks*Math.PI*2, y=Math.cos(a)*(r-.004), z=Math.sin(a)*(r-.004);
     if(knobby){
@@ -555,7 +570,7 @@ export class Vehicle {
     return pivot;
   }
   private spot(x:number,y:number,z:number){
-    const s=new THREE.SpotLight(0xffe2ae,0,48,.47,.55,1.15);
+    const s=new THREE.SpotLight(0xffd9a3,0,48,.47,.8,1.3);
     s.visible=false; // off headlights must not join the shader light loop at all
     s.position.set(x,y,z); s.target.position.set(x*1.4,y-.55,z+20);
     this.group.add(s,s.target); this.headlights.push(s);
@@ -571,8 +586,8 @@ export class Vehicle {
         c.fillStyle='#f4f1e8'; c.font='800 17px Arial'; c.textAlign='center';
         c.fillText('VD',17,32); c.font='700 11px Arial'; c.fillText('2026',17,50);
         c.strokeStyle='#26384f'; c.lineWidth=5; c.strokeRect(4,4,248,64);
-        c.fillStyle='#141c26'; c.font='800 39px Arial';
-        c.fillText(this.plate,146,50);
+        c.fillStyle='#141c26'; c.font=`800 ${this.plate.length>7?30:39}px Arial`;
+        c.fillText(this.plate,146,50,196); // r9: 10-char plate must not overflow the blank
         c.fillStyle='#8b9299';
         for(const [x,y] of [[44,12],[244,12],[44,60],[244,60]]){c.beginPath();c.arc(x,y,4,0,7);c.fill();}
         const tex=new THREE.CanvasTexture(cv); tex.anisotropy=4;
@@ -695,8 +710,8 @@ export class Vehicle {
         // curved stem, sculpted housing, bright chrome mirror face (not dark glass)
         parts.curve('metal',[[sd*(spread-.1),baseY,baseZ],[sd*(spread-.045),baseY+.07,baseZ-.01],[sd*spread,y-.045,z]],.0075,C.darkMetal,8);
         parts.add('metal',CY(.014,.016,.025,10),sd*(spread-.1),baseY,baseZ,0,0,0,1,1,1,C.gunmetal); // pivot nut
-        parts.add('paint',ELL(),sd*(spread+.025),y,z,-.06,-sd*.3,sd*.06,.155,.105,.042);
-        parts.add('metal',ELL(),sd*(spread+.025)-Math.sin(sd*.3)*.02,y,z-.02,-.06,-sd*.3,sd*.06,.135,.088,.018,C.chrome);
+        parts.add('paint',ELL(),sd*(spread+.02),y,z,-.06,-sd*.3,sd*.06,.135,.09,.038); // r9: was red oval paddle
+        parts.add('metal',ELL(),sd*(spread+.02)-Math.sin(sd*.3)*.018,y,z-.018,-.06,-sd*.3,sd*.06,.115,.074,.016,C.chrome);
       }
     };
     const bars=(parts:Parts,y:number,z:number,half:number,rise=.02)=>{
@@ -767,7 +782,7 @@ export class Vehicle {
         [-.2,.59,.155,.21,.74],[-.5,.65,.16,.175,.72],[-.78,.72,.14,.135,.7],[-.95,.775,.08,.085,.68],[-1.0,.79,.03,.045,.7]],18));
       // leg shield: curved apron (ellipsoid front) + side wings + inner panel
       p.add('paint',profileGeo([[.64,.95],[.68,.66],[.65,.4],[.55,.27],[.45,.31],[.47,.62],[.49,.92]],.32,.045,.07));
-      p.add('paint',ELL(),0,.63,.6,-.1,0,0,.34,.56,.13);
+      p.add('paint',ELL(),0,.63,.59,-.1,0,0,.3,.54,.09); // r9 flatter apron, was balloon shield
       p.add('paintDark',ELL(),0,.66,.655,-.1,0,0,.13,.46,.055); // centre spine panel
       p.add('metal',BX(.016,.32,.012),0,.68,.685,-.1,0,0,1,1,1,C.chrome); // shield chrome spine
       for(const sd of[-1,1]){
@@ -818,7 +833,7 @@ export class Vehicle {
       p.add('metal',CY(.035,.035,.05,12),.13,.26,.3,.8,0,.5,1,1,1,C.gunmetal); // oil filler
       // ---- exhaust: header curve + lathed tapered muffler + heat shield
       p.curve('metal',[[.07,.6,.34],[.16,.44,.44],[.225,.3,.32],[.25,.27,.02],[.26,.3,-.26]],.03,'#8f979e',16);
-      p.add('metal',latheGeo([[.018,-.36],[.052,-.345],[.068,-.24],[.075,-.05],[.072,.16],[.058,.3],[.04,.37]],22),.26,.345,-.57,0,0,0,1,1,1,C.chrome);
+      p.add('metal',latheGeo([[.018,-.36],[.052,-.345],[.068,-.24],[.075,-.05],[.072,.16],[.058,.3],[.04,.37]],22),.26,.345,-.57,0,0,0,1,1,1,C.alu); // r9 brushed, chrome muffler = toy
       p.add('metal',CY(.055,.062,.05,20),.26,.345,-.925,Math.PI/2,0,0,1,1,1,C.darkMetal); // end cap
       p.add('plastic',CY(.028,.028,.04,16),.26,.345,-.955,Math.PI/2,0,0,1,1,1,'#0c0d0e'); // outlet
       p.add('metal',ELL(),.326,.365,-.55,0,0,0,.026,.09,.46,C.alu); // heat shield
@@ -860,7 +875,7 @@ export class Vehicle {
       // headlight: sculpted cowl loft, reflector, twin projectors, DRL, glass
       fp.add('paint',loftGeo([[.74,.93,.055,.06,.7],[.66,.95,.125,.095,.72],[.54,.97,.145,.105,.72],[.43,.985,.11,.09,.7],[.38,.99,.06,.06,.7]],18));
       fp.add('plastic',ELL(),0,.945,.665,-.22,0,0,.26,.165,.07,C.plastic);
-      fp.add('metal',ELL(),0,.945,.69,-.22,0,0,.24,.15,.06,C.chrome); // reflector bowl
+      fp.add('metal',ELL(),0,.945,.69,-.22,0,0,.24,.15,.06,'#232a31'); // r9 smoked reflector, chrome bowl = toy eye
       for(const sd of[-1,1]){
         fp.add('metal',TO(.042,.01,Math.PI*2,18),sd*.068,.94,.725,-.22,0,0,1,1,1,C.chrome);
         fp.add('lensHead',CY(.034,.038,.035,16),sd*.068,.94,.72,Math.PI/2-.22,0,0);
@@ -881,9 +896,9 @@ export class Vehicle {
     else if(k==='scooter'){
       const R=.27; this.wheelRadius=R;
       p.add('paint',loftGeo([[.55,.66,.13,.2,.72],[.35,.6,.185,.26,.74],[0,.58,.2,.26,.74],[-.4,.62,.205,.23,.74],[-.72,.7,.18,.17,.72],[-.92,.76,.1,.1,.7],[-.97,.78,.04,.05,.7]],18));
-      p.add('paint',profileGeo([[.61,.97],[.67,.68],[.63,.42],[.53,.28],[.42,.32],[.44,.62],[.46,.93]],.41,.055,.08)); // leg shield
+      p.add('paint',profileGeo([[.61,.97],[.67,.68],[.63,.42],[.53,.28],[.42,.32],[.44,.62],[.46,.93]],.41,.055,.08,.12)); // leg shield, r9 taperTop
       p.add('paintDark',profileGeo([[.64,.92],[.69,.67],[.655,.46],[.6,.36],[.56,.43],[.565,.68],[.57,.9]],.15,.025,.05));
-      p.add('plastic',profileGeo([[.56,.95],[.61,.66],[.57,.42],[.48,.3],[.37,.34],[.38,.64],[.4,.92]],.35,.045,.08),0,0,0,0,0,0,1,1,1,C.plastic2);
+      p.add('plastic',profileGeo([[.56,.95],[.61,.66],[.57,.42],[.48,.3],[.37,.34],[.38,.64],[.4,.92]],.35,.045,.08,.1),0,0,0,0,0,0,1,1,1,C.plastic2);
       p.add('plastic',RB(.44,.055,.58,.025),0,.315,.16,0,0,0,1,1,1,C.plastic); // floorboard
       for(let i=0;i<4;i++)p.add('plastic',BX(.38,.012,.035),0,.348,-.02+i*.13,0,0,0,1,1,1,C.rubber);
       p.add('paintDark',profileGeo([[-.05,.7],[-.5,.78],[-.86,.8],[-.9,.69],[-.72,.54],[-.25,.46],[0,.54]],.395,.045,.08));
@@ -893,7 +908,7 @@ export class Vehicle {
         seam(p,[[sd*.21,.79,-.1],[sd*.22,.82,-.5],[sd*.19,.83,-.84]]);
         p.add('metal',BX(.012,.028,.16),sd*.222,.75,-.32,0,0,0,1,1,1,C.chrome);
       }
-      p.add('paint',ELL(),0,.65,.59,-.1,0,0,.37,.58,.13); // curved leg-shield apron
+      p.add('paint',ELL(),0,.65,.58,-.1,0,0,.33,.56,.09); // r9 flatter leg-shield apron
       p.add('metal',BX(.018,.34,.012),0,.7,.66,-.1,0,0,1,1,1,C.chrome);
       p.curve('metal',[[-.17,.83,-.74],[-.19,.88,-.94],[0,.9,-1.0],[.19,.88,-.94],[.17,.83,-.74]],.015,C.chrome,14);
       tailLight(.76,-.92,.24); signals(p,.7,-.9,.23);
@@ -902,7 +917,7 @@ export class Vehicle {
       p.add('metal',RB(.3,.26,.5,.09),0,.32,-.18,0,0,0,1,1,1,C.alu); // engine/CVT
       p.add('metal',RB(.07,.2,.62,.05),-.2,.33,-.42,0,0,0,1,1,1,C.gunmetal); // CVT case
       p.curve('metal',[[.1,.42,.05],[.22,.3,-.1],[.25,.3,-.35]],.03,C.steel,12);
-      p.add('metal',latheGeo([[.02,-.3],[.055,-.29],[.072,-.18],[.078,0],[.07,.18],[.05,.29]],22),.26,.34,-.6,0,0,0,1,1,1,C.chrome);
+      p.add('metal',latheGeo([[.02,-.3],[.055,-.29],[.072,-.18],[.078,0],[.07,.18],[.05,.29]],22),.26,.34,-.6,0,0,0,1,1,1,C.alu); // r9 brushed muffler
       p.add('metal',CY(.058,.065,.045,20),.26,.34,-.9,Math.PI/2,0,0,1,1,1,C.darkMetal);
       p.add('plastic',CY(.029,.029,.04,16),.26,.34,-.93,Math.PI/2,0,0,1,1,1,'#0c0d0e');
       p.add('metal',ELL(),.33,.36,-.58,0,0,0,.024,.085,.4,C.alu);
@@ -916,7 +931,7 @@ export class Vehicle {
       fp.add('paint',fenderGeo(.322,.19,-1.0,1.15,.022),0,R,.66);
       fp.add('paint',loftGeo([[.66,.97,.07,.07,.7],[.58,1.0,.155,.115,.72],[.46,1.03,.165,.12,.72],[.36,1.05,.11,.09,.7]],18)); // handlebar cowl
       fp.add('plastic',ELL(),0,1.0,.6,-.3,0,0,.3,.17,.09,C.plastic);
-      fp.add('metal',ELL(),0,1.0,.615,-.3,0,0,.28,.155,.07,C.chrome);
+      fp.add('metal',ELL(),0,1.0,.615,-.3,0,0,.28,.155,.07,'#232a31'); // r9 smoked reflector
       for(const sd of[-1,1]){
         fp.add('metal',TO(.044,.01,Math.PI*2,18),sd*.075,.995,.645,-.3,0,0,1,1,1,C.chrome);
         fp.add('lensHead',CY(.036,.04,.035,16),sd*.075,.995,.64,Math.PI/2-.3,0,0);
@@ -930,22 +945,22 @@ export class Vehicle {
     }
     else if(k==='sportbike'){
       const R=.32; this.wheelRadius=R;
-      p.add('paint',profileGeo([[1.0,.6],[.96,.82],[.68,.98],[.32,.94],[.05,.82],[-.3,.8],[-.7,.88],[-.98,1.0],[-1.02,.9],[-.75,.72],[-.3,.58],[.25,.5],[.72,.52],[.96,.52]],.4,.06,.07)); // fairing+tail
+      p.add('paint',profileGeo([[1.0,.6],[.96,.82],[.68,.98],[.32,.94],[.05,.82],[-.3,.8],[-.7,.88],[-.98,1.0],[-1.02,.9],[-.75,.72],[-.3,.58],[.25,.5],[.72,.52],[.96,.52]],.4,.06,.07,.16)); // fairing+tail, r9 taperTop anti-slab
       p.add('paintDark',profileGeo([[.75,.55],[.3,.46],[-.3,.5],[-.6,.62],[-.3,.68],[.35,.64],[.7,.64]],.4,.05,.06)); // belly pan
       p.add('plastic',profileGeo([[.9,.86],[.6,.98],[.35,.9],[.55,.78],[.82,.76]],.44,.03,.05),0,0,0,0,0,0,1,1,1,C.plastic); // intake panel
       p.add('paint',loftGeo([[.62,.86,.14,.13,.72],[.35,.9,.19,.15,.74],[.05,.88,.185,.14,.74],[-.25,.86,.15,.12,.72]],18)); // fuel tank
       p.add('metal',CY(.05,.05,.02,18),0,1.035,.28,-.25,0,0,1,1,1,C.alu); // filler cap
       bikeSeat(-.02,-.82,.875,.94,.135);
       for(const sd of[-1,1]){
-        p.add('plastic',ELL(),sd*.195,.79,.16,-.1,sd*.15,0,.04,.13,.36,C.plastic2); // knee grips
-        seam(p,[[sd*.215,.92,.55],[sd*.23,.82,.1],[sd*.2,.78,-.35]]);
+        p.add('plastic',ELL(),sd*.18,.79,.16,-.1,sd*.15,0,.04,.13,.36,C.plastic2); // knee grips follow taper
+        seam(p,[[sd*.19,.92,.55],[sd*.21,.82,.1],[sd*.19,.78,-.35]]);
       }
       p.add('metal',RB(.36,.34,.55,.08),0,.42,.05,0,0,0,1,1,1,C.gunmetal); // engine
       p.add('plastic',RB(.4,.42,.08,.03),0,.58,.52,.25,0,0,1,1,1,'#14161a'); // radiator
       for(const s of[-1,1]){
         p.tube('metal',[s*.16,.88,.42],[s*.17,.55,-.1],.035,C.alu,10); // frame spar
         p.add('metal',RB(.06,.11,.66,.02),s*.12,.35,-.42,0,0,0,1,1,1,C.darkMetal); // swingarm
-        p.add('plastic',profileGeo([[.5,.78],[.18,.85],[-.15,.8],[.12,.7],[.44,.67]],.025,.01,.04),s*.21,0,0,0,0,0,1,1,1,'#8d99a2'); // side decal
+        p.add('plastic',profileGeo([[.5,.78],[.18,.85],[-.15,.8],[.12,.7],[.44,.67]],.025,.01,.04),s*.185,0,0,0,0,0,1,1,1,'#8d99a2'); // side decal follows taper
       }
       spring(p,[0,.42,-.3],[0,.72,-.18],.05); // monoshock
       p.curve('metal',[[.1,.5,.3],[.2,.34,.25],[.24,.3,-.1],[.25,.36,-.45]],.034,C.steel,14);
@@ -959,7 +974,7 @@ export class Vehicle {
         fp.tube('metal',[s*.085,R,.72],[s*.085,.95,.5],.03,'#b08d4f',12); // USD fork outer
         fp.tube('metal',[s*.085,.62,.615],[s*.085,R,.72],.024,C.chrome,12);
         fp.add('plastic',ELL(),s*.125,.8,.95,-.4,s*.35,0,.19,.09,.09,C.plastic);
-        fp.add('metal',ELL(),s*.125,.8,.97,-.4,s*.35,0,.17,.075,.06,C.chrome);
+        fp.add('metal',ELL(),s*.125,.8,.97,-.4,s*.35,0,.17,.075,.06,'#232a31'); // r9 smoked reflector
         fp.add('lensHead',CY(.032,.036,.04,16),s*.11,.8,.995,Math.PI/2-.4,s*.35,0);
         fp.add('lensAmber',ELL(),s*.225,.74,.9,-.35,s*.45,0,.1,.035,.05);
       }
@@ -973,8 +988,8 @@ export class Vehicle {
     }
     else if(k==='dirtbike'){
       const R=.35; this.wheelRadius=R;
-      p.add('paint',profileGeo([[.55,1.0],[.35,.88],[.05,.84],[-.35,.88],[-.8,.98],[-1.0,.94],[-.85,.8],[-.4,.68],[.1,.62],[.45,.72]],.34,.06,.08)); // tank/shrouds/seat base
-      p.add('plastic',profileGeo([[-.25,.82],[-.75,.92],[-.98,.9],[-.9,.74],[-.45,.64],[-.2,.7]],.38,.03,.05),0,0,0,0,0,0,1,1,1,C.white); // side panels
+      p.add('paint',profileGeo([[.55,1.0],[.35,.88],[.05,.84],[-.35,.88],[-.8,.98],[-1.0,.94],[-.85,.8],[-.4,.68],[.1,.62],[.45,.72]],.34,.06,.08,.14)); // tank/shrouds, r9 taperTop
+      p.add('plastic',profileGeo([[-.25,.82],[-.75,.92],[-.98,.9],[-.9,.74],[-.45,.64],[-.2,.7]],.38,.03,.05,.1),0,0,0,0,0,0,1,1,1,C.white); // side panels taper
       bikeSeat(.32,-.84,.905,.955,.125);
       p.add('paint',loftGeo([[.58,.92,.1,.11,.72],[.38,.95,.16,.13,.74],[.12,.93,.155,.12,.74],[-.08,.9,.12,.1,.72]],16)); // tank
       p.add('metal',RB(.34,.36,.5,.07),0,.45,.02,0,0,0,1,1,1,C.alu);
@@ -998,7 +1013,7 @@ export class Vehicle {
       }
       fp.add('paint',fenderGeo(.43,.25,-.55,1.25,.028),0,R,.74); // high front fender
       fp.add('plastic',RB(.27,.34,.025,.04),0,1.02,.6,-.32,0,0,1,1,1,C.white); // number plate
-      fp.add('metal',ELL(),0,.95,.625,-.32,0,0,.19,.105,.05,C.chrome);
+      fp.add('metal',ELL(),0,.95,.625,-.32,0,0,.19,.105,.05,'#232a31'); // r9 smoked reflector
       fp.add('lensHead',CY(.04,.044,.04,16),0,.95,.645,Math.PI/2-.32,0,0);
       bars(fp,1.14,.42,.36,.03); mirrors(fp,1.28,.4,.36,1.16,.4); dash(fp,1.13,.5,.16);
       const pivot=this.addWheel(0,R,.74,R,.09,'offroad',true,'#565d64',true);
@@ -1059,7 +1074,7 @@ export class Vehicle {
     const s=this.spec, k=s.kind, L=s.length, W=s.width, H=s.height, p=this.newParts('body');
     this.shadowBlob(L+.2,W+.25,.24);
     const low=k==='sportscar'||k==='supercar', tall=k==='suv'||k==='pickup', van=k==='truck'||k==='delivery';
-    const wheelR=low?.35:k==='suv'||k==='pickup'?.395:van?.39:.335;
+    const wheelR=low?.35:k==='pickup'?.4:k==='suv'?.39:van?.385:k==='hatchback'?.325:.345; // r9 per-class tyre diameter
     const wheelW=low?.27:tall||van?.26:.235;
     this.wheelRadius=wheelR;
     const fz=L/2-(low?1.02:van?.95:.92), rz=-L/2+(low?1.0:van?.95:.92);
@@ -1069,7 +1084,7 @@ export class Vehicle {
     const wheelStyle:WheelStyle=low?'sport':k==='pickup'?'offroad':'car';
 
     // ---- lower body: side-profile extrusion with real wheel-arch cut-outs
-    const archR=wheelR+(tall?.13:.105);
+    const archR=wheelR+(tall?.095:.075); // r9 arch gap 13/10.5cm -> 9.5/7.5cm, stance not toy
     const hoodY=low?.76:tall?1.1:van?1.02:.86;
     const noseY=low?.52:tall?.88:van?.72:.66;
     const rearY=k==='hatchback'?.92:low?.84:tall?1.14:van?1.0:.94;
@@ -1094,33 +1109,50 @@ export class Vehicle {
     const g=mergeVertices(new THREE.ExtrudeGeometry(shape,{depth:W-.14,bevelEnabled:true,bevelThickness:.07,bevelSize:.055,bevelSegments:1,curveSegments:10}));
     g.rotateY(-Math.PI/2); g.computeBoundingBox();
     const bb=g.boundingBox!; g.translate(-(bb.min.x+bb.max.x)/2,0,0);
+    { // r6 anti-box reshape (vertex-only, same tri): the raw extrusion is
+      // a uniform-width slab — vertical sides, square plan corners.
+      // Shoulder rolls in above belt-.22, sill tucks under, nose/tail
+      // taper in plan view. Door zone (mid height, between arches)
+      // stays put so seams/handles still sit on the surface.
+      const pos=g.attributes.position, ss=(a:number,b:number,x:number)=>{
+        const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+      for(let i=0;i<pos.count;i++){
+        const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
+        let f=1-.085*ss(belt-.22,belt+.02,y)      // r9 shoulder roll (was .055, slab side)
+               -.065*(1-ss(sill,sill+.2,y));       // sill tuck
+        const ez=Math.abs(z)/(L/2);
+        f*=1-(z>0?.14:.11)*ss(.62,1,ez);           // r9 plan taper, nose > tail
+        pos.setX(i,x*f);
+      }
+      g.computeVertexNormals();
+    }
     return g; });
     p.add('paint',bodyGeo);
     // underbody + inner wheel-well walls (dark, so arches read as openings)
     p.add('plastic',RB(W-.5,.3,L-.7,.06),0,.24,0,0,0,0,1,1,1,'#141619');
     for(const sx of[-1,1])for(const az of[fz,rz]){
-      p.add('plastic',CI(archR-.015,26),sx*(W/2-.3),wheelR,az,0,sx>0?Math.PI/2:-Math.PI/2,0,1,1,1,'#101214');
+      const wellR=archR-.015, wellA=Math.asin(Math.max(-.9,Math.min(.9,(sill-wheelR)/wellR)));
+      p.add('plastic',CI(wellR,20,wellA,Math.PI-2*wellA),sx*(W/2-.3),wheelR,az,0,sx>0?Math.PI/2:-Math.PI/2,0,1,1,1,'#101214'); // r9 clipped at sill, full disc hung 9-11cm under road
       // arch lip / flare
-      p.add(tall?'plastic':'paint',TO(archR+.012,tall?.055:.032,Math.PI,26),sx*(W/2-.015),wheelR,az,0,Math.PI/2,0,1,1,1,tall?C.plastic:undefined);
+      p.add(tall?'plastic':'paint',TO(archR+.01,tall?.038:.022,Math.PI,26),sx*(W/2-.015),wheelR,az,0,Math.PI/2,0,1,1,1,tall?C.plastic:undefined); // r9 slimmer lip, was donut ring
     }
     // rocker / side skirt + chrome side trim + door seams & handles
     for(const sx of[-1,1]){
-      p.add('plastic',RB(.05,.13,Math.abs(fz-rz)-archR*1.7,.03),sx*(W/2-.02),sill+.05,(fz+rz)/2,0,0,0,1,1,1,C.plastic);
-      if(!van&&!low)p.add('metal',BX(.014,.016,L*.46),sx*(W/2+.006),belt-.3,-.08,0,0,0,1,1,1,C.alu); // single side crease highlight
+      p.add('plastic',RB(.05,.09,Math.abs(fz-rz)-archR*1.7,.03),sx*(W/2-.02),sill+.04,(fz+rz)/2,0,0,0,1,1,1,C.plastic); // r9 slimmer rocker band
       const doorZ=van?[fz-.15]:k==='pickup'?[.95,.1]:[.62,-.32];
       for(const dz of doorZ){
-        p.add('plastic',BX(.012,belt-sill-.18,.016),sx*(W/2+.004),(belt+sill)/2,dz,0,0,0,1,1,1,'#15181b');
+        p.add('plastic',BX(.012,belt-sill-.18,.016),sx*(W/2-.012),(belt+sill)/2,dz,0,0,sx*.09,1,1,1,'#15181b'); // r9 lean sign: top was floating off shoulder
         p.add('plastic',BX(.012,.014,.82),sx*(W/2+.004),sill+.17,dz-.41,0,0,0,1,1,1,'#15181b'); // door bottom shut-line
-        p.add('plastic',RB(.02,.055,.24,.02),sx*(W/2+.002),belt-.13,dz-.28,0,0,0,1,1,1,'#1a1e22'); // handle recess
-        p.add('metal',RB(.03,.024,.14,.011),sx*(W/2+.013),belt-.125,dz-.28,0,0,0,1,1,1,C.chrome);
-        p.add('metal',CY(.011,.011,.02,10),sx*(W/2+.016),belt-.125,dz-.17,0,0,Math.PI/2,1,1,1,C.gunmetal); // keyhole
+        p.add('plastic',RB(.02,.055,.24,.02),sx*(W/2-.03),belt-.13,dz-.28,0,0,0,1,1,1,'#1a1e22'); // handle recess follows shoulder
+        p.add('paint',RB(.03,.024,.14,.011),sx*(W/2-.018),belt-.125,dz-.28); // r9 body-colour handle, chrome dash = toy
+        p.add('metal',CY(.011,.011,.02,10),sx*(W/2-.014),belt-.125,dz-.17,0,0,Math.PI/2,1,1,1,C.gunmetal); // keyhole
       }
       // pressed character line + lower door crease (curves, not straight trim)
-      p.curve('plastic',[[sx*(W/2+.006),belt-.2,fz+.32],[sx*(W/2+.01),belt-.16,fz-.5],[sx*(W/2+.01),belt-.15,-.2],[sx*(W/2+.008),belt-.18,rz-.35]],.004,'#1d2126',16);
-      p.add('lensAmber',RB(.02,.035,.13,.012),sx*(W/2+.008),belt-.24,fz-.42); // side repeater
+      p.curve('plastic',[[sx*(W/2-.012),belt-.2,fz+.32],[sx*(W/2-.008),belt-.16,fz-.5],[sx*(W/2-.008),belt-.15,-.2],[sx*(W/2-.01),belt-.18,rz-.35]],.004,'#1d2126',16);
+      p.add('lensAmber',RB(.02,.028,.09,.012),sx*(W/2),belt-.24,fz-.42); // side repeater
       if(sx>0&&!van){ // fuel filler door on the rear haunch
-        p.add('plastic',TO(.07,.004,Math.PI*2,20),W/2+.01,belt-.24,rz+.58,0,Math.PI/2,0,1,1,1,'#15181b');
-        p.add('paint',CI(.067,20),W/2+.008,belt-.24,rz+.58,0,Math.PI/2,0);
+        p.add('plastic',TO(.07,.004,Math.PI*2,20),W/2+.002,belt-.24,rz+.58,0,Math.PI/2,0,1,1,1,'#15181b');
+        p.add('paint',CI(.067,20),W/2,belt-.24,rz+.58,0,Math.PI/2,0);
       }
     }
     // hood creases
@@ -1129,14 +1161,14 @@ export class Vehicle {
     // ---- sculpted volumes over the slab extrusion: haunches, hood crown,
     // rounded nose/tail, trunk deck — this is what kills the toy-box read
     for(const sx of[-1,1]){
-      p.add('paint',ELL(),sx*(W/2-.05),belt-.28,fz,0,0,sx*.03,.13,.37,1.18); // front haunch
-      p.add('paint',ELL(),sx*(W/2-.045),belt-.26,rz,0,0,sx*.03,.14,.4,1.22); // rear haunch
-      p.add('paint',ELL(),sx*(W/2-.07),sill+.27,(fz+rz)/2,0,0,0,.13,.24,Math.abs(fz-rz)-.8); // door lower swell
+      p.add('paint',ELL(),sx*(W/2-.07),belt-.28,fz,0,0,sx*.04,.16,.3,.95); // r9 front haunch, barely proud (sausage bulge in shot)
+      p.add('paint',ELL(),sx*(W/2-.075),belt-.26,rz,0,0,sx*.04,.17,.32,1.0); // r9 rear haunch, barely proud
+      p.add('paint',ELL(),sx*(W/2-.085),sill+.27,(fz+rz)/2,0,0,0,.15,.15,Math.abs(fz-rz)-.8); // door lower swell, flush
     }
-    if(!van)p.add('paint',ELL(),0,hoodY-.055,fz-.18,-.035,0,0,W*.72,.09,1.5); // hood crown
-    p.add('paint',ELL(),0,noseY-.05,L/2-.28,-.08,0,0,W*.86,.4,.32); // rounded nose (fascia sits proud of it)
-    if(k==='sedan'||low)p.add('paint',ELL(),0,rearY-.05,-L/2+.42,.05,0,0,W*.8,.11,.85); // trunk deck
-    if(!van&&k!=='pickup')p.add('paint',ELL(),0,rearY-.3,-L/2+.26,.06,0,0,W*.88,.46,.3); // rounded tail
+    if(!van)p.add('paint',ELL(),0,hoodY-.09,fz-.18,-.035,0,0,W*.58,.07,1.5); // hood crown (r7 flatter: plateau caught sky)
+    p.add('paint',ELL(),0,noseY-.05,L/2-.28,-.08,0,0,W*.78,.4,.32); // rounded nose (fascia sits proud of it)
+    if(k==='sedan'||low)p.add('paint',ELL(),0,rearY-.1,-L/2+.42,.05,0,0,W*.7,.085,.8); // trunk deck (r7: flat top read white slab)
+    if(!van&&k!=='pickup')p.add('paint',ELL(),0,rearY-.3,-L/2+.26,.06,0,0,W*.8,.46,.3); // rounded tail
     // cowl panel + washer jets at the windshield base
     if(!van){p.add('plastic',RB(W*.72,.035,.22,.015),0,belt-.015,(low?.72:k==='suv'?1.05:.95)+.06,-.18,0,0,1,1,1,C.plastic);
       for(const sx of[-1,1])p.add('plastic',RB(.05,.025,.04,.01),sx*W*.22,belt+.005,(low?.72:k==='suv'?1.05:.95)+.08,0,0,0,1,1,1,C.plastic);}
@@ -1145,21 +1177,21 @@ export class Vehicle {
     const cabW=W*(low?.8:.84);
     if(k==='pickup'){
       // cab with glasshouse, open bed behind
-      p.add('paint',profileGeo([[1.62,1.12],[1.28,1.72],[.95,1.82],[.05,1.82],[-.12,1.7],[-.14,1.12]],cabW,.06,.1));
-      p.add('glass',profileGeo([[1.56,1.2],[1.26,1.66],[.98,1.74],[.12,1.74],[-.05,1.64],[-.06,1.2]],cabW+.015,.03,.08));
-      p.add('paint',profileGeo([[1.32,1.66],[1.05,1.8],[.1,1.82],[-.1,1.72],[.05,1.66],[1.0,1.64]],cabW*.9,.03,.06));
+      p.add('paint',profileGeo([[1.62,1.12],[1.28,1.72],[.95,1.82],[.05,1.82],[-.12,1.7],[-.14,1.12]],cabW,.06,.1,.1)); // r9 cab taperTop
+      p.add('glass',profileGeo([[1.56,1.2],[1.26,1.66],[.98,1.74],[.12,1.74],[-.05,1.64],[-.06,1.2]],cabW+.015,.03,.08,.08)); // r9 glass taperTop
+      p.add('paint',profileGeo([[1.32,1.66],[1.05,1.8],[.1,1.82],[-.1,1.72],[.05,1.66],[1.0,1.64]],cabW*.9,.03,.06,.06));
       for(const sx of[-1,1]){
-        p.add('paint',BX(.05,.62,.09),sx*(cabW/2+.01),1.44,1.34,-.62,0,0); // A-pillar
-        p.add('plastic',BX(.04,.56,.07),sx*(cabW/2+.012),1.46,.52,0,0,0,1,1,1,C.plastic); // B-pillar
-        p.add('paint',BX(.05,.62,.1),sx*(cabW/2+.01),1.44,-.08,0,0,0);
+        p.add('paint',BX(.05,.62,.09),sx*(cabW/2-.015),1.44,1.34,-.62,0,sx*.12); // A-pillar leans with taper
+        p.add('plastic',BX(.04,.56,.07),sx*(cabW/2-.01),1.46,.52,0,0,sx*.12,1,1,1,C.plastic); // B-pillar
+        p.add('paint',BX(.05,.62,.1),sx*(cabW/2-.015),1.44,-.08,0,0,sx*.12);
       }
       // bed: walls, floor ribs, tailgate, wheel boxes
       const bedZ=-1.42, bedL=2.2;
-      p.add('plastic',RB(W-.3,.05,bedL,.02),0,1.175,bedZ,0,0,0,1,1,1,'#22262a');
-      for(let i=0;i<5;i++)p.add('plastic',BX(W-.38,.022,.07),0,1.205,bedZ-bedL/2+.25+i*.42,0,0,0,1,1,1,'#2e3338');
+      p.add('plastic',RB(W-.3,.05,bedL,.02),0,1.175,bedZ,0,0,0,1,1,1,'#191c1f'); // r9 dark bed floor
+      for(let i=0;i<5;i++)p.add('plastic',BX(.07,.022,bedL-.3),-.72+i*.36,1.205,bedZ,0,0,0,1,1,1,'#22262b'); // r9 longitudinal bed ribs, cross bars read as planks
       for(const sx of[-1,1]){
-        p.add('paint',RB(.09,.42,bedL,.03),sx*(W/2-.1),1.06,bedZ);
-        p.add('plastic',RB(.13,.05,bedL,.02),sx*(W/2-.1),1.29,bedZ,0,0,0,1,1,1,C.plastic); // bed rail cap
+        p.add('paint',RB(.09,.42,bedL,.03),sx*(W/2-.07),1.06,bedZ); // r9 bed wall flush with flank
+        p.add('plastic',RB(.13,.05,bedL,.02),sx*(W/2-.07),1.29,bedZ,0,0,0,1,1,1,C.plastic); // bed rail cap
       }
       p.add('paint',RB(W-.16,.44,.08,.03),0,1.06,bedZ-bedL/2+.02);
       p.add('plastic',RB(.3,.05,.03,.015),0,1.18,bedZ-bedL/2-.03,0,0,0,1,1,1,C.plastic); // tailgate handle
@@ -1168,9 +1200,9 @@ export class Vehicle {
     }else if(van){
       const cabFront=L/2-.12, cargoRear=-L/2+.06, cargoFront=k==='truck'?1.15:1.5;
       // cab
-      p.add('paint',profileGeo([[cabFront,.62],[cabFront-.06,1.18],[cabFront-.62,H-.12],[cargoFront+.25,H-.08],[cargoFront+.1,.95],[cargoFront+.35,.62]],W*.94,.06,.1));
-      p.add('glass',profileGeo([[cabFront+.015,1.2],[cabFront-.5,H-.16],[cargoFront+.32,H-.15],[cargoFront+.2,1.2]],W*.955,.03,.07));
-      for(const sx of[-1,1])p.add('plastic',BX(.04,H-1.25,.07),sx*(W*.45+.01),(H+1.15)/2,cargoFront+.42,0,0,0,1,1,1,C.plastic);
+      p.add('paint',profileGeo([[cabFront,.62],[cabFront-.06,1.18],[cabFront-.62,H-.12],[cargoFront+.25,H-.08],[cargoFront+.1,.95],[cargoFront+.35,.62]],W*.94,.06,.1,.07)); // r9 cab taperTop
+      p.add('glass',profileGeo([[cabFront+.015,1.2],[cabFront-.5,H-.16],[cargoFront+.32,H-.15],[cargoFront+.2,1.2]],W*.955,.03,.07,.07)); // r9 glass taperTop
+      for(const sx of[-1,1])p.add('plastic',BX(.04,H-1.25,.07),sx*(W*.44),(H+1.15)/2,cargoFront+.42,0,0,sx*.07,1,1,1,C.plastic); // pillar leans with taper
       // cargo box with panel ribs, roof, rear doors
       const cargoL=cargoFront-cargoRear, cargoZ=(cargoFront+cargoRear)/2, cargoTop=H-.04;
       p.add('paint',RB(W-.06,cargoTop-.78,cargoL,.045),0,(cargoTop+.78)/2,cargoZ);
@@ -1189,6 +1221,8 @@ export class Vehicle {
         for(const sx of[-1,1]){
           p.add('plastic',BX(.014,1.05,.018),sx*(W/2+.002),1.32,.55,0,0,0,1,1,1,'#15181b');
           p.add('plastic',BX(.014,.018,1.15),sx*(W/2+.002),1.86,-.02,0,0,0,1,1,1,'#15181b');
+          p.add('plastic',BX(.014,1.05,.018),sx*(W/2+.002),1.32,-.59,0,0,0,1,1,1,'#15181b'); // r9 sliding-door rear edge
+          p.add('plastic',BX(.014,.018,1.15),sx*(W/2+.002),.8,-.02,0,0,0,1,1,1,'#15181b'); // r9 sliding-door sill edge
           p.add('metal',RB(.03,.03,.2,.012),sx*(W/2+.012),1.28,.42,0,0,0,1,1,1,C.chrome);
         }
       }else{ // truck: fuel tank, side guards, steps
@@ -1206,108 +1240,104 @@ export class Vehicle {
       const roofFront=low?.12:k==='suv'?.55:.3;
       const roofRear=k==='hatchback'?-1.05:k==='suv'?-1.55:low?-.62:-.85;
       const glassRear=k==='hatchback'?-1.78:k==='suv'?-1.95:low?-1.35:-1.62;
-      p.add('glass',profileGeo([[wsBase,belt-.04],[roofFront+.18,roofY-.05],[roofRear,roofY-.03],[glassRear,belt+.02],[glassRear+.25,belt-.1],[wsBase-.3,belt-.1]],cabW,.055,.12));
+      p.add('glass',profileGeo([[wsBase,belt-.04],[roofFront+.18,roofY-.05],[roofRear,roofY-.03],[glassRear,belt+.02],[glassRear+.25,belt-.1],[wsBase-.3,belt-.1]],cabW,.055,.12,.15)); // tumblehome
       // roof panel following the arc (3 segments) + shark-fin antenna
       p.add(k==='supercar'?'plastic':'paint',
-        profileGeo([[roofFront+.18,roofY-.09],[roofFront+.02,roofY+.005],[(roofFront+roofRear)/2,roofY+.02],[roofRear,roofY],[roofRear-.18,roofY-.08],[roofRear+.08,roofY-.11],[roofFront,roofY-.1]],cabW*.84,.03,.06),
+        profileGeo([[roofFront+.18,roofY-.09],[roofFront+.02,roofY+.005],[(roofFront+roofRear)/2,roofY+.02],[roofRear,roofY],[roofRear-.18,roofY-.08],[roofRear+.08,roofY-.11],[roofFront,roofY-.1]],cabW*.86,.03,.06,.1),
         0,0,0,0,0,0,1,1,1,C.plastic);
       p.add('paint',profileGeo([[roofRear+.26,roofY+.015],[roofRear+.06,roofY+.085],[roofRear-.1,roofY+.015]],.055,.02,.025));
       // pillars + window chrome + side glass division
       for(const sx of[-1,1]){
         const gx=sx*(cabW/2+.012);
-        p.add('paint',sidePanelGeo([[wsBase-.02,belt-.02],[roofFront+.12,roofY-.01],[roofFront+.3,roofY-.02],[wsBase+.16,belt-.02]],sx,.02),gx,0,0);
-        p.add('plastic',BX(.035,roofY-belt,.065),gx,(roofY+belt)/2,-.18,0,0,0,1,1,1,C.plastic); // B-pillar
-        p.add('paint',sidePanelGeo([[roofRear+.02,roofY-.01],[glassRear+.08,belt-.01],[glassRear+.48,belt-.01],[roofRear+.38,roofY-.03]],sx,.02),gx,0,0); // C-pillar
-        p.add('metal',BX(.02,.025,Math.abs(wsBase-glassRear)*.92),gx,belt+.015,(wsBase+glassRear)/2,0,0,0,1,1,1,C.chrome);
+        p.add('paint',sidePanelGeo([[wsBase-.02,belt-.02],[roofFront+.12,roofY-.01],[roofFront+.3,roofY-.02],[wsBase+.16,belt-.02]],sx,.02,cabW*.075),gx,0,0);
+        p.add('plastic',BX(.035,roofY-belt,.065),gx-sx*cabW*.037,(roofY+belt)/2,-.18,0,0,sx*.15,1,1,1,C.plastic); // B-pillar leans with tumblehome
+        p.add('paint',sidePanelGeo([[roofRear+.02,roofY-.01],[glassRear+.08,belt-.01],[glassRear+.48,belt-.01],[roofRear+.38,roofY-.03]],sx,.02,cabW*.075),gx,0,0); // C-pillar
         if(k==='suv'){ // roof rails + side steps
           p.curve('metal',[[sx*cabW*.42,roofY+.07,.62],[sx*cabW*.42,roofY+.1,-.5],[sx*cabW*.42,roofY+.07,-1.6]],.024,C.alu,10);
+          for(const rz2 of[.55,-.5,-1.55])p.add('plastic',BX(.045,.06,.09),sx*cabW*.42,roofY+.03,rz2,0,0,0,1,1,1,C.plastic); // r9 rail feet, rail floated
           p.add('plastic',RB(.16,.05,1.9,.02),sx*(W/2+.02),.34,0,0,0,0,1,1,1,C.plastic);
         }
       }
       // rear spoiler / lip
       if(k==='sportscar')p.add('plastic',RB(W*.82,.045,.3,.02),0,1.0,-L/2+.28,-.1,0,0,1,1,1,C.plastic);
       if(k==='supercar'){
-        for(const sx of[-1,1])p.add('plastic',RB(.07,.3,.34,.03),sx*W*.34,.98,-L/2+.42,.25,0,0,1,1,1,C.plastic);
-        p.add('plastic',RB(W*.9,.05,.42,.02),0,1.14,-L/2+.4,-.12,0,0,1,1,1,C.plastic);
-        for(const sx of[-1,1])p.add('plastic',profileGeo([[.35,.72],[-.25,.78],[-.55,.62],[.05,.52]],.05,.02,.05),sx*(W/2-.01),0,0,0,0,0,1,1,1,'#14161a'); // side intake
+        for(const sx of[-1,1])p.add('plastic',RB(.06,.22,.3,.03),sx*W*.34,.95,-L/2+.42,.25,0,0,1,1,1,C.plastic); // r9 lower wing pylons
+        p.add('plastic',RB(W*.88,.045,.4,.02),0,1.08,-L/2+.4,-.12,0,0,1,1,1,C.plastic); // r9 wing below roofline
+        for(const sx of[-1,1])p.add('plastic',profileGeo([[.28,.7],[-.18,.74],[-.42,.6],[.02,.54]],.05,.02,.05),sx*(W/2-.01),0,0,0,0,0,1,1,1,'#1a1d20'); // r9 smaller side intake, was black door slab
       }
       if(k==='hatchback')p.add('paint',RB(cabW*.85,.05,.34,.02),0,roofY+.02,roofRear-.12,.22,0,0);
-      p.add(k==='supercar'?'plastic':'paint',ELL(),0,roofY-.02,(roofFront+roofRear)/2,0,0,0,cabW*.88,.1,Math.abs(roofFront-roofRear)+.3,
-        k==='supercar'?C.plastic:undefined); // crowned roof
+      p.add(k==='supercar'?'plastic':'paint',ELL(),0,roofY-.055,(roofFront+roofRear)/2,0,0,0,cabW*.78,.09,Math.abs(roofFront-roofRear)+.3,
+        k==='supercar'?C.plastic:undefined); // crowned roof (r7 scale .15->.09 below)
       for(const sx of[-1,1]){
         const gx=sx*(cabW/2+.018);
         // chrome window surround following the glasshouse curve
-        p.curve('metal',[[gx,belt+.03,wsBase-.05],[gx,roofY-.06,roofFront+.1],[gx,roofY-.04,(roofFront+roofRear)/2],[gx,roofY-.07,roofRear+.05],[gx,belt+.03,glassRear+.15]],.011,C.chrome,18);
+        p.curve('metal',[[gx,belt+.03,wsBase-.05],[gx-sx*cabW*.07,roofY-.06,roofFront+.1],[gx-sx*cabW*.075,roofY-.04,(roofFront+roofRear)/2],[gx-sx*cabW*.07,roofY-.07,roofRear+.05],[gx,belt+.03,glassRear+.15]],.011,C.chrome,18);
         // wiper arm + blade parked at the cowl
-        p.tube('plastic',[sx*.32,belt+.015,wsBase+.02],[sx*.52,belt+.3,wsBase-.3],.009,C.plastic,6);
-        p.tube('plastic',[sx*.4,belt+.2,wsBase-.2],[sx*.66,belt+.36,wsBase-.38],.013,C.rubber,6);
+        p.tube('plastic',[sx*.3,belt+.01,wsBase+.02],[sx*.52,belt+.055,wsBase-.05],.009,C.plastic,6); // r9 wiper parked at cowl
+        p.tube('plastic',[sx*.24,belt+.075,wsBase-.09],[sx*.66,belt+.095,wsBase-.13],.013,C.rubber,6); // blade near-horizontal
       }
       // rear-window defroster lines
       for(let i=0;i<4;i++){const t=.18+i*.2;
-        p.add('metal',BX(cabW*.68,.006,.008),0,belt+.06+(roofY-belt-.12)*t,glassRear+.12+(roofRear-glassRear)*t,0,0,0,1,1,1,'#6d767e');}
-      this.carInterior(p,W,belt,wsBase-.28,low?.5:.58);
+        p.add('metal',BX(cabW*.54,.004,.006),0,belt+.06+(roofY-belt-.12)*t,glassRear+.1+(roofRear-glassRear)*t,0,0,0,1,1,1,'#1c2228');} // r7 defroster inside glass tone, was 3 black vents
+      this.carInterior(p,W,belt,wsBase-.28,k==='supercar'?.32:k==='sportscar'?.36:k==='sedan'?.52:k==='hatchback'?.56:k==='suv'?.64:.58,low?.86:k==='sedan'||k==='hatchback'?.92:1); // r9 headrests under roofline
     }
 
     // ---- front fascia: grille mesh, swept lamps, bumper, intake
     const lampY=van?.98:low?.6:tall?.92:.68, lampX=W*.335, grilleY=van?lampY-.13:lampY-.02;
     if(!low){
-      p.add('metal',RB(W*.52,.27,.07,.06),0,grilleY,L/2-.015,0,0,0,1,1,1,C.chrome); // grille surround
-      p.add('plastic',RB(W*.47,.22,.08,.05),0,grilleY,L/2+.005,0,0,0,1,1,1,'#14171a'); // mesh backing
-      for(let i=0;i<11;i++){const gx=-W*.2+i*W*.04; // vertical slats
-        p.add('metal',BX(.016,.2,.02),gx,grilleY,L/2+.045,0,0,0,1,1,1,C.chrome);}
-      for(let i=0;i<2;i++)p.add('metal',BX(W*.42,.016,.02),0,grilleY-.06+i*.12,L/2+.05,0,0,0,1,1,1,C.chrome);
-      p.add('metal',TO(.058,.011,Math.PI*2,20),0,grilleY,L/2+.06,0,0,0,1,1,1,C.chrome); // emblem ring
-      p.add('paintDark',CY(.048,.048,.02,20),0,grilleY,L/2+.052,Math.PI/2,0,0);
+      p.add('metal',RB(W*.44,.21,.07,.06),0,grilleY,L/2-.03,0,0,0,1,1,1,C.gunmetal); // grille surround (r7: chrome frame = toy fascia)
+      p.add('plastic',RB(W*.39,.17,.08,.05),0,grilleY,L/2-.01,0,0,0,1,1,1,'#101317'); // mesh backing, recessed
+      for(let i=0;i<3;i++)p.add('metal',BX(W*.34,.014,.02),0,grilleY-.055+i*.055,L/2+.03,0,0,0,1,1,1,C.gunmetal); // r9 dark horizontal bars, vertical alu teeth = toy radiator
+      p.add('metal',TO(.046,.009,Math.PI*2,20),0,grilleY,L/2+.045,0,0,0,1,1,1,C.alu); // emblem ring
+      p.add('paintDark',CY(.038,.038,.02,20),0,grilleY,L/2+.04,Math.PI/2,0,0);
       p.add('metal',BX(.014,.07,.014),0,grilleY,L/2+.066,0,0,.5,1,1,1,C.chrome);
       p.add('metal',BX(.014,.07,.014),0,grilleY,L/2+.066,0,0,-.5,1,1,1,C.chrome);
     }else{
-      p.add('plastic',ELL(),0,lampY-.2,L/2-.02,0,0,0,W*.66,.17,.14,'#111317'); // low intake mouth
-      for(let i=0;i<7;i++)p.add('plastic',BX(.024,.12,.03),-W*.27+i*W*.09,lampY-.2,L/2+.04,0,0,0,1,1,1,C.trimGrey);
-      p.add('metal',BX(W*.5,.014,.02),0,lampY-.13,L/2+.045,0,0,0,1,1,1,C.chrome);
+      p.add('plastic',ELL(),0,lampY-.2,L/2-.02,0,0,0,W*.66,.17,.14,'#111317'); // low intake mouth, r9 plain dark (fins = teeth)
+      p.add('metal',BX(W*.5,.014,.02),0,lampY-.13,L/2+.045,0,0,0,1,1,1,C.gunmetal);
     }
     for(const sx of[-1,1]){
       // swept headlamp: housing, reflector, twin projectors, DRL curve, glass
-      p.add('plastic',ELL(),sx*lampX,lampY,L/2-.09,-.05,-sx*.38,0,.56,.19,.24,C.plastic);
-      p.add('metal',ELL(),sx*lampX,lampY,L/2-.045,-.05,-sx*.38,0,.52,.16,.18,C.chrome);
+      p.add('plastic',ELL(),sx*lampX,lampY,L/2-.12,-.05,-sx*.38,0,W*.27,.17,.22,C.plastic); // r9 lamp scaled to body, was black slug wing
+      p.add('metal',ELL(),sx*lampX,lampY,L/2-.105,-.05,-sx*.38,0,W*.24,.12,.1,'#232a31'); // r7 smoked reflector: chrome oval = protruding toy eye
       for(const off of[-.11,.09]){
         const px=sx*lampX+off, pz=L/2+.01-Math.abs(off)*.12;
-        p.add('metal',TO(.045,.01,Math.PI*2,18),px,lampY-.015,pz,-.05,-sx*.2,0,1,1,1,C.chrome);
+        p.add('metal',TO(.042,.009,Math.PI*2,18),px,lampY-.015,pz,-.05,-sx*.2,0,1,1,1,C.gunmetal); // r9 projector ring dark
         p.add('lensHead',CY(.037,.042,.045,16),px,lampY-.015,pz-.005,Math.PI/2-.05,-sx*.2,0);
-        p.add('lensHead',SP(.021),px,lampY-.015,pz+.02,0,0,0,1,1,.55);
+        p.add('lensHead',SP(.018),px,lampY-.015,pz+.018,0,0,0,1,1,.55);
       }
-      p.curve('lensHead',[[sx*(lampX-.2),lampY+.055,L/2+.005],[sx*lampX,lampY+.068,L/2+.025],[sx*(lampX+.2),lampY+.05,L/2-.06]],.009,undefined,10); // DRL blade
-      p.add('lensAmber',ELL(),sx*(lampX+.23),lampY-.01,L/2-.14,-.05,-sx*.7,0,.13,.1,.07); // indicator wrap
+      p.curve('lensHead',[[sx*(lampX-W*.1),lampY+.035,L/2-.03],[sx*lampX,lampY+.045,L/2-.015],[sx*(lampX+W*.1),lampY+.03,L/2-.08]],.008,undefined,10); // DRL blade tucked in housing
+      p.add('lensAmber',ELL(),sx*(lampX+W*.12),lampY-.01,L/2-.16,-.05,-sx*.7,0,.1,.075,.06); // indicator wrap
       // fog lamp in its own housing with chrome ring + lower intake mesh
-      p.add('plastic',ELL(),sx*W*.36,sill+.22,L/2-.07,0,-sx*.2,0,.24,.12,.11,C.plastic);
-      p.add('metal',TO(.05,.009,Math.PI*2,18),sx*W*.36,sill+.22,L/2+.045,0,-sx*.15,0,1,1,1,C.chrome);
+      p.add('plastic',ELL(),sx*W*.36,sill+.22,L/2-.07,0,-sx*.2,0,.2,.11,.11,C.plastic);
+      p.add('metal',TO(.046,.008,Math.PI*2,18),sx*W*.36,sill+.22,L/2+.045,0,-sx*.15,0,1,1,1,C.gunmetal); // r9 fog ring dark
       p.add('lensHead',CY(.042,.046,.04,16),sx*W*.36,sill+.22,L/2+.03,Math.PI/2,-sx*.15,0);
       p.add('glass',ELL(),sx*W*.36,sill+.22,L/2+.055,0,-sx*.15,0,.1,.1,.04);
     }
     // lower intake mesh + splitter + chrome lip
-    p.add('plastic',RB(W*.6,.13,.07,.035),0,sill+.1,L/2-.01,0,0,0,1,1,1,'#111317');
-    for(let i=0;i<9;i++)p.add('plastic',BX(.018,.1,.025),-W*.24+i*W*.06,sill+.1,L/2+.03,0,0,0,1,1,1,C.trimGrey);
-    p.add('plastic',RB(W*.94,low?.11:.15,.18,.05),0,sill+.035,L/2-.04,0,0,0,1,1,1,C.plastic); // splitter / valance
-    p.add('metal',BX(W*.7,.016,.03),0,sill+.1,L/2+.055,0,0,0,1,1,1,C.chrome);
+    p.add('plastic',RB(W*.6,.13,.07,.035),0,sill+.1,L/2-.01,0,0,0,1,1,1,'#111317'); // r9 plain dark intake, vertical teeth removed
+    p.add('plastic',RB(W*.86,low?.1:.12,.14,.05),0,sill+.035,L/2-.06,0,0,0,1,1,1,C.plastic); // splitter / valance, no shelf lip
+    p.add('metal',BX(W*.7,.013,.03),0,sill+.1,L/2+.05,0,0,0,1,1,1,C.alu); // splitter lip alu
     if(tall)p.add('metal',RB(W*.55,.16,.06,.03),0,sill+.12,L/2+.03,.25,0,0,1,1,1,C.alu); // skid plate
     p.add('plastic',CY(.035,.035,.015,14),W*.28,sill+.3,L/2+.045,Math.PI/2,0,0,1,1,1,C.plastic2); // tow-eye cover
-    this.plateMesh(0,van?.62:.44,L/2+.07,false,.54);
+    this.plateMesh(0,van?.62:low?.32:.44,L/2+.07,false,.5); // r9 VN plate proportion, low nose plate lower
     // ---- rear fascia
     if(van||k==='pickup'){
       for(const sx of[-1,1]){
-        p.add('plastic',ELL(),sx*(W/2-.15),1.02,-L/2-.005,0,0,0,.15,.54,.09,C.plastic);
-        p.add('lensBrake',ELL(),sx*(W/2-.15),1.08,-L/2-.04,0,0,0,.11,.36,.06);
-        p.add('lensAmber',ELL(),sx*(W/2-.15),.84,-L/2-.04,0,0,0,.11,.1,.06);
-        p.add('lensHead',ELL(),sx*(W/2-.15),.72,-L/2-.035,0,0,0,.1,.07,.05); // reverse
+        p.add('plastic',RB(.13,.5,.07,.03),sx*(W/2-.14),1.02,-L/2-.01,0,0,0,1,1,1,C.plastic); // r9 rectangular lamp stack, was oval dots
+        p.add('lensBrake',RB(.09,.3,.05,.02),sx*(W/2-.14),1.1,-L/2-.04);
+        p.add('lensAmber',RB(.09,.09,.05,.02),sx*(W/2-.14),.88,-L/2-.04);
+        p.add('lensHead',RB(.09,.07,.05,.02),sx*(W/2-.14),.76,-L/2-.04); // reverse
       }
     }else{
       // full-width lamp bar: segmented cells, chrome divider, reverse + amber
-      p.add('plastic',RB(W*.84,.17,.1,.05),0,rearY-.17,-L/2+.005,0,0,0,1,1,1,C.plastic);
+      p.add('plastic',RB(W*.84,.13,.1,.05),0,rearY-.17,-L/2+.005,0,0,0,1,1,1,C.plastic); // r7 slimmer lamp bar
       for(const sx of[-1,1])for(let i=0;i<3;i++)
-        p.add('lensBrake',RB(W*.128,.1,.055,.028),sx*(W*.13+i*W*.135),rearY-.17,-L/2-.04,0,sx*.06,0);
-      p.add('metal',BX(W*.78,.016,.02),0,rearY-.115,-L/2-.055,0,0,0,1,1,1,C.chrome);
+        p.add('lensBrake',RB(W*.128,.072,.055,.028),sx*(W*.13+i*W*.135),rearY-.17-i*.007,-L/2-.04+i*.01,0,sx*(.06+i*.07),0); // segments wrap the corner
+      p.add('metal',BX(W*.78,.011,.02),0,rearY-.128,-L/2-.05,0,0,0,1,1,1,C.alu);
       for(const sx of[-1,1]){
-        p.add('lensAmber',ELL(),sx*W*.415,rearY-.17,-L/2-.03,0,sx*.45,0,.13,.1,.07);
-        p.add('lensHead',ELL(),sx*W*.06,rearY-.2,-L/2-.05,0,0,0,.09,.045,.05); // reverse lamps
+        p.add('lensAmber',ELL(),sx*W*.415,rearY-.17,-L/2-.03,0,sx*.45,0,.1,.075,.06);
+        p.add('lensHead',ELL(),sx*W*.06,rearY-.2,-L/2-.05,0,0,0,.07,.035,.045); // reverse lamps
         p.add('lensBrake',RB(.22,.04,.03,.015),sx*W*.36,sill+.26,-L/2-.045); // bumper reflector
       }
       p.add('plastic',BX(.035,.11,.05),0,rearY-.17,-L/2-.04,0,0,0,1,1,1,C.plastic);
@@ -1319,31 +1349,32 @@ export class Vehicle {
       p.add('paintDark',ELL(),0,rearY-.46,-L/2+.03,0,0,0,W*.56,.34,.1); // plate recess panel
       p.add('lensHead',BX(.2,.018,.02),0,rearY-.27,-L/2-.045); // plate light
     }
-    p.add('plastic',RB(W*.94,low?.16:.2,.16,.05),0,sill+.08,-L/2+.03,0,0,0,1,1,1,C.plastic);
+    p.add('plastic',RB(W*.86,low?.14:.16,.16,.05),0,sill+.08,-L/2+.03,0,0,0,1,1,1,C.plastic); // rear valance slimmer
     if(low||k==='sedan')for(let i=0;i<5;i++)p.add('plastic',BX(.028,.14,.2),-W*.24+i*W*.12,sill+.07,-L/2+.01,.15,0,0,1,1,1,'#111317'); // diffuser fins
     // muffler box + oval chrome tips (dual on sedan/SUV/sport, single van/pickup)
     p.add('metal',ELL(),0,sill+.14,-L/2+.28,0,0,0,W*.5,.2,.42,C.gunmetal);
     const exhaustXs=low||k==='suv'||k==='sedan'||k==='hatchback'?[-W*.34,W*.34]:[-W*.32];
     for(const ex of exhaustXs){
-      p.add('metal',CY(.045,.052,.16,18),ex,sill+.15,-L/2-.04,Math.PI/2,0,0,1.25,1,1,C.chrome);
-      p.add('plastic',CY(.036,.036,.025,16),ex,sill+.15,-L/2-.115,Math.PI/2,0,0,1.25,1,1,'#0b0c0d');
-      p.add('metal',TO(.047,.007,Math.PI*2,18),ex,sill+.15,-L/2-.115,0,0,0,1.25,1,1,C.chrome);
+      p.add('metal',CY(.038,.044,.15,18),ex,sill+.15,-L/2-.04,Math.PI/2,0,0,1.25,1,1,C.alu); // r9 brushed tip, chrome cannon shrunk
+      p.add('plastic',CY(.03,.03,.025,16),ex,sill+.15,-L/2-.11,Math.PI/2,0,0,1.25,1,1,'#0b0c0d');
+      p.add('metal',TO(.04,.006,Math.PI*2,18),ex,sill+.15,-L/2-.11,0,0,0,1.25,1,1,C.alu);
     }
-    this.plateMesh(0,van?.66:rearY-.42,-L/2-.06,true,.54);
+    this.plateMesh(0,van?.66:rearY-.42,-L/2-.035,true,.5); // r9 plate seated on recess, was floating
     // mirrors: sculpted housing, bright chrome face, indicator strip
-    const mirrorZ=van?L/2-.75:k==='pickup'?1.42:low?.52:.78, mirrorY=van?1.62:belt+.2;
+    const mirrorZ=van?L/2-.75:k==='pickup'?1.42:low?.62:.88, mirrorY=van?1.62:belt+(low?.16:.2); // r9 at A-pillar
+    const mirrorX=W/2+(van?.08:.065); // r9 mirror tip +16cm/side (van +19), was +27 Dumbo ears
     for(const sx of[-1,1]){
-      p.curve('plastic',[[sx*(W/2-.07),mirrorY-.09,mirrorZ+.03],[sx*(W/2+.03),mirrorY-.05,mirrorZ],[sx*(W/2+.1),mirrorY-.02,mirrorZ]],.024,C.plastic,8);
-      p.add('paint',ELL(),sx*(W/2+.15),mirrorY,mirrorZ,0,-sx*.2,0,.24,van?.34:.15,.13);
-      p.add('plastic',ELL(),sx*(W/2+.15),mirrorY-.01,mirrorZ-.045,0,-sx*.2,0,.21,van?.3:.125,.07,C.plastic);
-      p.add('metal',ELL(),sx*(W/2+.15),mirrorY,mirrorZ-.075,0,-sx*.2,0,.19,van?.27:.11,.035,C.chrome);
-      p.add('lensAmber',BX(.17,.02,.018),sx*(W/2+.15),mirrorY-.055,mirrorZ+.062,0,-sx*.2,0);
-      p.add('lensHead',CY(.014,.014,.012,10),sx*(W/2+.15),mirrorY-(van?.16:.07),mirrorZ,0,0,0); // puddle light
+      p.curve('plastic',[[sx*(van?W/2-.07:cabW/2),mirrorY-.12,mirrorZ+.05],[sx*(W/2-.02),mirrorY-.06,mirrorZ+.01],[sx*(mirrorX-.03),mirrorY-.02,mirrorZ]],.022,C.plastic,8); // mount anchored, was floating
+      p.add('paint',ELL(),sx*mirrorX,mirrorY,mirrorZ,0,-sx*.2,0,van?.22:.19,van?.3:low?.11:.135,.115);
+      p.add('plastic',ELL(),sx*mirrorX,mirrorY-.01,mirrorZ-.04,0,-sx*.2,0,van?.19:.165,van?.26:.11,.06,C.plastic);
+      p.add('metal',ELL(),sx*mirrorX,mirrorY,mirrorZ-.065,0,-sx*.2,0,van?.17:.145,van?.23:.095,.03,C.chrome);
+      p.add('lensAmber',BX(.13,.018,.018),sx*mirrorX,mirrorY-.05,mirrorZ+.055,0,-sx*.2,0);
+      p.add('lensHead',CY(.014,.014,.012,10),sx*mirrorX,mirrorY-(van?.14:.065),mirrorZ,0,0,0); // puddle light
     }
     // wheels (left side flipped so rim face points outboard)
     for(const sx of[-1,1])for(const az of[fz,rz]){
-      const rear=az<0;
-      this.addWheel(sx*(W/2-wheelW/2+.015),wheelR,az,wheelR,wheelW*(rear&&low?1.14:1),
+      const rear=az<0, ww=wheelW*(rear&&low?1.14:1);
+      this.addWheel(sx*(W/2-ww/2+.015),wheelR,az,wheelR,ww, // r9 staggered rear centred, was poking out
         wheelStyle,true,rimColor,!rear,sx<0);
     }
     this.spot(-lampX,lampY,L/2+.08); this.spot(lampX,lampY,L/2+.08);
@@ -1351,10 +1382,10 @@ export class Vehicle {
   }
 
   /** Cabin interior visible through the tinted glass. */
-  private carInterior(p:Parts,W:number,belt:number,dashZ:number,cushionY:number){
+  private carInterior(p:Parts,W:number,belt:number,dashZ:number,cushionY:number,seatScale=1){
     const seatZ=dashZ-.58;
-    this.seatUnit(p,-.42,seatZ,cushionY);
-    this.seatUnit(p,.42,seatZ,cushionY);
+    this.seatUnit(p,-.42,seatZ,cushionY,C.leather,seatScale); // r9 scaled seat: headrest was through low roof
+    this.seatUnit(p,.42,seatZ,cushionY,C.leather,seatScale);
     // dashboard, screen, vents, steering wheel, console
     p.add('interior',RB(W*.8,.2,.36,.07),0,belt-.02,dashZ+.08,-.12,0,0,1,1,1,C.dash);
     p.add('plastic',RB(.34,.2,.025,.015),.02,belt+.1,dashZ-.02,-.28,0,0,1,1,1,'#10161c');
@@ -1427,8 +1458,8 @@ export class Vehicle {
     // console with windshield, wheel, gauges, throttle
     p.add('plastic',RB(1.05,.78,.62,.09),0,1.28,.55,-.1,0,0,1,1,1,'#c9c4b8');
     p.add('plastic',RB(1.0,.16,.5,.05),0,1.66,.48,-.35,0,0,1,1,1,C.dash);
-    p.add('glass',RB(1.08,.44,.025,.06),0,1.9,.7,-.48,0,0);
-    p.add('metal',RB(1.16,.045,.05,.015),0,2.16,.61,-.42,0,0,1,1,1,C.chrome);
+    p.add('glass',RB(1.08,.4,.025,.06),0,1.82,.7,-.48,0,0); // r9 lower windshield sail
+    p.add('metal',RB(1.16,.045,.05,.015),0,2.02,.63,-.42,0,0,1,1,1,C.chrome);
     p.add('interior',TO(.21,.026,Math.PI*2,26),-.32,1.62,.18,-1.05,0,0,1,1,1,'#23262a');
     p.tube('plastic',[-.32,1.5,.38],[-.32,1.6,.2],.03,C.dash,8);
     for(const gx of[.08,.3])p.add('plastic',CY(.055,.055,.025,16),gx,1.7,.4,-.9,0,0,1,1,1,'#16222a');
@@ -1437,11 +1468,11 @@ export class Vehicle {
     p.add('plastic',SP(.035),.58,1.74,.21,0,0,0,1,1,1,C.rubber);
     // helm seats on pedestals + stern bench
     for(const sx of[-.42,.42]){
-      p.add('metal',CY(.07,.09,.42,14),sx,.95,-.55,0,0,0,1,1,1,C.alu);
-      this.seatUnit(p,sx,-.55,1.18,'#2c454f',1.05);
+      p.add('metal',CY(.07,.09,.3,14),sx,.88,-.55,0,0,0,1,1,1,C.alu);
+      this.seatUnit(p,sx,-.55,1.02,'#37474e',.92); // r9 helm seat not a teal throne (headrest was 2.09m)
     }
-    p.add('interior',RB(1.7,.16,.55,.06),0,1.02,-2.35,0,0,0,1,1,1,'#2c454f');
-    p.add('interior',RB(1.7,.55,.14,.06),0,1.32,-2.62,-.15,0,0,1,1,1,'#2c454f');
+    p.add('interior',RB(1.7,.16,.55,.06),0,1.02,-2.35,0,0,0,1,1,1,'#37474e');
+    p.add('interior',RB(1.7,.55,.14,.06),0,1.32,-2.62,-.15,0,0,1,1,1,'#37474e');
     // outboard motor: cowling, shaft, fin, propeller
     p.add('plastic',RB(.52,.72,.66,.16),0,1.12,-L/2-.28,0,0,0,1,1,1,'#22262b');
     p.add('paint',RB(.54,.16,.6,.06),0,1.38,-L/2-.28);
@@ -1467,7 +1498,7 @@ export class Vehicle {
       p.tube('plastic',[sx*(W/2-.12),1.04,fz2],[sx*(W/2+.02),.78,fz2],.008,C.rubber,6);
       p.add('plastic',ELL(),sx*(W/2+.05),.58,fz2,0,0,0,.17,.42,.17,'#274b66');
     }
-    for(const sx of[-1,1])p.tube('metal',[sx*.53,1.72,.82],[sx*.53,2.12,.62],.018,C.chrome,8);
+    for(const sx of[-1,1])p.tube('metal',[sx*.53,1.68,.82],[sx*.53,2.0,.64],.018,C.chrome,8);
     p.add('plastic',RB(.5,.06,.3,.02),0,1.5,-L/2-.28,0,0,0,1,1,1,C.plastic); // outboard top vent
     for(let i=0;i<3;i++)p.add('plastic',BX(.4,.015,.04),0,1.53,-L/2-.38+i*.1,0,0,0,1,1,1,'#101214');
     for(const sx of[-1,1])p.tube('metal',[sx*.18,.75,-L/2-.05],[sx*.18,.15,-L/2-.18],.014,C.steel,8);
@@ -1511,15 +1542,15 @@ export class Vehicle {
     const steerAngle=this.spec.wheels===2?.5:.42;
     for(const f of this.frontWheels)f.rotation.y=(f.userData.baseYaw??0)+this.steer*steerAngle;
     const brakeMat=this.mats.lensBrake as THREE.MeshStandardMaterial;
-    brakeMat.emissiveIntensity=braking?2.6:.4;
+    brakeMat.emissiveIntensity=braking?2.4:.1;
     const headMat=this.mats.lensHead as THREE.MeshStandardMaterial;
-    headMat.emissiveIntensity=lightsOn?2.3:.12;
+    headMat.emissiveIntensity=lightsOn?2.1:.08;
     this.headlights.forEach((l,i)=>{
       const on=lightsOn&&i<realLights;
       // Single-beam mode compensates with a wider cone + more intensity
       // so the road pool keeps its size/brightness.
       const single=realLights===1&&this.headlights.length>1;
-      l.intensity=on?(single?78:55):0;
+      l.intensity=on?(single?50:36):0;
       l.angle=single?.58:.47;
       l.visible=on;});
     // suspension: pitch under accel/brake, roll in corners, small road bob
