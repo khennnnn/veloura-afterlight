@@ -515,8 +515,12 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
   if (Array.isArray(vehiclesRaw.states)) {
     for (const raw of vehiclesRaw.states.slice(0, 32)) {
       if (!isPlainObj(raw) || typeof raw.id !== 'string') continue;
+      const stateId = sanitizeText(raw.id, 40);
+      if (!stateId) continue;
+      const dup = states.findIndex(x => x.id === stateId);
+      if (dup >= 0) states.splice(dup, 1); // duplicate id: last copy wins
       states.push({
-        id: sanitizeText(raw.id, 40),
+        id: stateId,
         x: snapNum(raw.x, -WORLD_LIMIT, WORLD_LIMIT, 0),
         z: snapNum(raw.z, -WORLD_LIMIT, WORLD_LIMIT, 0),
         yaw: snapNum(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
@@ -560,9 +564,13 @@ export function sanitizeRoomWorldSnapshot(v: unknown): RoomWorldSnapshotV1 | nul
  *  config wins wholesale rather than growing past the cap merge by merge. */
 function mergedVehicleConfig(
   stored: Record<string, unknown>, incoming: Record<string, unknown>,
+  incomingNewer = true,
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
-  for (const src of [stored, incoming])
+  // The newer snapshot's config wins per vehicle; the older side only
+  // fills vehicles it alone knows. A stale copy rejoining later used
+  // to resurrect its old paint/upgrades over the room's newer ones.
+  for (const src of incomingNewer ? [stored, incoming] : [incoming, stored])
     for (const [k, val] of Object.entries(src))
       if (!DANGEROUS_KEY.has(k)) merged[k] = val;
   try {
@@ -623,8 +631,10 @@ export function mergeRoomWorldSnapshot(
   const union = (a: string[], b: string[], cap: number) =>
     [...new Set([...a, ...b])].slice(0, cap);
   const debtPaid = stored.story.debtPaid || incoming.story.debtPaid;
+  const otherSide = further === stored ? incoming : stored;
   const story: RoomWorldStory = {
-    rel: { ...further.story.rel },
+    // Further side authoritative; keys only the other side earned fill in.
+    rel: { ...otherSide.story.rel, ...further.story.rel },
     clues: union(stored.story.clues, incoming.story.clues, 40),
     keepsakes: union(stored.story.keepsakes, incoming.story.keepsakes, 12),
     debt: debtPaid ? 0 : Math.min(stored.story.debt, incoming.story.debt),
@@ -634,6 +644,14 @@ export function mergeRoomWorldSnapshot(
     beatsSeen: union(stored.story.beatsSeen, incoming.story.beatsSeen, 80),
   };
   const newer = incoming.savedAt >= stored.savedAt ? incoming : stored;
+  const older = newer === incoming ? stored : incoming;
+  // Vehicle states merge per id (newer wins per vehicle, older-only
+  // vehicles are kept): wholesale newer-states dropped every parked
+  // car the newer sender had not spawned/seen yet.
+  const stateById = new Map<string, RoomWorldSnapshotV1['vehicles']['states'][number]>();
+  for (const st of older.vehicles.states) stateById.set(st.id, st);
+  for (const st of newer.vehicles.states) stateById.set(st.id, st);
+  const vehicleStates = [...stateById.values()].slice(0, 32);
   let housing = stored.housing;
   let housingAccepted = false;
   if (JSON.stringify(incoming.housing) !== JSON.stringify(stored.housing)) {
@@ -647,7 +665,10 @@ export function mergeRoomWorldSnapshot(
       savedAt: Math.max(stored.savedAt, incoming.savedAt),
       roomCode: stored.roomCode || incoming.roomCode,
       campaign: {
-        chapter: further.campaign.chapter,
+        // Chapter derived from the merged mission (6/chapter): a stale
+        // stored chapter could disagree with the furthest mission.
+        chapter: Math.min(6, Math.floor(
+          Math.max(stored.campaign.mission, incoming.campaign.mission) / 6) + 1),
         mission: Math.max(stored.campaign.mission, incoming.campaign.mission),
         choices,
       },
@@ -656,8 +677,9 @@ export function mergeRoomWorldSnapshot(
       jobs, story, housing,
       vehicles: {
         owned: union(stored.vehicles.owned, incoming.vehicles.owned, 32),
-        config: mergedVehicleConfig(stored.vehicles.config, incoming.vehicles.config),
-        states: newer.vehicles.states.length ? newer.vehicles.states : stored.vehicles.states,
+        config: mergedVehicleConfig(stored.vehicles.config,
+          incoming.vehicles.config, incoming.savedAt >= stored.savedAt),
+        states: vehicleStates,
       },
       world: { ...newer.world },
     },
@@ -1074,4 +1096,37 @@ export function sanitizeRoomSnapshot(v: unknown): RoomSnapshot | null {
           .filter((k): k is string => typeof k === 'string' && PROGRESS_KEY.test(k)))].slice(0, 512) }
       : {}),
   };
+}
+
+/** Remote-player velocity for extrapolation, from SERVER snapshot times.
+ *  Arrival-time deltas lie under jitter: snapshots bunch up (5ms apart
+ *  after a stall) while the position delta still covers a full 66ms
+ *  server tick, so delta/arrivalDt capped at 32 m/s and extrapolation
+ *  overshot a sprinting partner by ~4m, then rubber-banded back on the
+ *  next snapshot. Server-time deltas stay true through bunching and
+ *  packet loss (a dropped snapshot just widens both delta and dt).
+ *  Horizontal speed is capped near sprint (8.2) + margin — a seated
+ *  remote rides the vehicle interpolation, never this velocity — and
+ *  the estimate is smoothed against the previous one so a single
+ *  quantization step cannot flip the extrapolation direction. */
+export function remoteVelocity(
+  prev: Vec3, pos: Vec3, prevServerMs: number, serverMs: number,
+  prevVel?: Vec3,
+): Vec3 {
+  const fallback = prevVel ? { ...prevVel } : { x: 0, y: 0, z: 0 };
+  if (!Number.isFinite(prevServerMs) || !Number.isFinite(serverMs)) return fallback;
+  const dt = (serverMs - prevServerMs) / 1000;
+  if (dt < 0.02 || dt > 1) return fallback; // duplicate/stale or long stall: keep last estimate
+  let vx = (pos.x - prev.x) / dt;
+  let vz = (pos.z - prev.z) / dt;
+  const vy = Math.max(-14, Math.min(14, (pos.y - prev.y) / dt));
+  const h = Math.hypot(vx, vz);
+  if (h > 11) { vx *= 11 / h; vz *= 11 / h; }
+  if (prevVel) {
+    const a = 0.55;
+    vx = prevVel.x + (vx - prevVel.x) * a;
+    vz = prevVel.z + (vz - prevVel.z) * a;
+    return { x: vx, y: prevVel.y + (vy - prevVel.y) * a, z: vz };
+  }
+  return { x: vx, y: vy, z: vz };
 }
