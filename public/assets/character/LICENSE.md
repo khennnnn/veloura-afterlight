@@ -2,7 +2,7 @@
 
 `minh.glb` (male), `vy.glb` (female) and their `-lod.glb` variants are
 original hero characters for VELOURA: AFTERLIGHT, rebuilt locally on
-2026-12-18, iteration 9 wide-clump hair pass 2026-12-19 with the hero pipeline in `tools/character/` (see its
+2026-12-18, iteration 9 wide-clump hair pass 2026-12-19, iteration 11 anatomical-plane sculpt + baby-hair hairline rebake 2026-12-20 (round5) with the hero pipeline in `tools/character/` (see its
 README for the full process and the Blender Studio Human Base Meshes
 CC0 evaluation — inspected as a sculpt base, not shipped, because it
 has no rig/clothes/hair/textures).
@@ -54,10 +54,10 @@ talk_gestures.
 
 SHA-256 of shipped files (recomputed 2026-12-20 against the GLBs in
 this folder; recompute again whenever a GLB is regenerated):
-- minh.glb `22afb13b9fee35ef4ab28cb869e9ad9ec02122a32c10bad94d9f14d8994a010c`
-- minh-lod.glb `a880af9c7c28ee191fd58bc9d1389c0655f4f59cd8724dbd88ae3375da65df65`
-- vy.glb `a449d4d285157754871ab87a8b224a65255731ca35ffe9e6cf1c5a266f90498a`
-- vy-lod.glb `31536102aa720bdd1feb2c2e779840d9b6d005f935f34293b71ec746297d8dde`
+- minh.glb `6f7406baf23c8336e5a68f666fa8eb632514b1de6d24d89f0be8e67a70e7afe7`
+- minh-lod.glb `1ea21399f787e30d4e70561f1ec8558b5e9100f96353ed38dbd412fd8c71bd81`
+- vy.glb `7bdf37cb1a26db53a412028bdca588af717bbd380bcd6b4e23dee08aa8b793d1`
+- vy-lod.glb `f4ce359d7254a697d6f9bcd2eec964f37125a537ec166cf7d2be8387863ac399`
 
 ## Licences
 
