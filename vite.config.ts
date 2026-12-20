@@ -42,5 +42,40 @@ export default defineConfig({
   plugins: [{
     name: 'veloura-asset-version',
     transformIndexHtml: (html: string) => html.replaceAll('__ASSET_VERSION__', ASSET_VERSION),
+  }, {
+    // Round9 boot/entry: (1) the full stylesheet (62KB raw) was a
+    // render-blocking <link> even though index.html already inlines the
+    // critical menu CSS — first paint waited on it for refinements the
+    // inline block already covers. Load it async (preload + onload
+    // swap, noscript fallback); it still arrives in parallel with the
+    // backdrop, long before the Game chunk evaluates. (2) Publish the
+    // lazy chunk URLs so boot.ts can modulepreload Game+main while
+    // three downloads/evaluates: staged import() alone serialized the
+    // three downloads (network idle during each eval stage). Eval
+    // stays staged in boot.ts; modulepreload only fetches/compiles.
+    name: 'veloura-boot-entry',
+    enforce: 'post' as const,
+    transformIndexHtml: {
+      order: 'post' as const,
+      handler(html: string, ctx: { bundle?: Record<string, any> }) {
+        let out = html.replace(
+          /<link rel="stylesheet" crossorigin href="([^"]+)">/,
+          '<link rel="preload" as="style" crossorigin href="$1" onload="this.onload=null;this.rel=\'stylesheet\'">' +
+          '<noscript><link rel="stylesheet" crossorigin href="$1"></noscript>',
+        );
+        if (ctx.bundle) {
+          const chunks = Object.values(ctx.bundle).filter((c: any) => c.type === 'chunk');
+          const lazy = chunks
+            .filter((c: any) => ['three', 'Game', 'main'].includes(c.name)
+              || /\/src\/game\/Game\.ts$/.test(c.facadeModuleId || '')
+              || /\/src\/main\.ts$/.test(c.facadeModuleId || ''))
+            .map((c: any) => c.fileName);
+          if (lazy.length)
+            out = out.replace('</head>',
+              `<script>window.__velouraChunkUrls=${JSON.stringify(lazy)}</script></head>`);
+        }
+        return out;
+      },
+    },
   }],
 });
