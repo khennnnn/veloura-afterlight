@@ -60,6 +60,7 @@ export class NetClient {
   messages = 0;
   droppedSim = 0;
   artificialLatency = 0; // ms, one-way, applied in both directions
+  artificialJitter = 0; // ms, uniform ± variation on the simulated delay (order preserved)
   packetLoss = 0; // 0..1, outbound inputs + inbound snapshots
   onSnapshot: (s: RoomSnapshot) => void = () => {};
   onNotice: (m: string) => void = () => {};
@@ -88,6 +89,13 @@ export class NetClient {
   private watchdogTimer = 0;
   private welcomeTimer = 0;
   private dropStartedAt = 0;
+  /** Flap guard: a welcome resets reconnectAttempt, so a server that
+   *  accepts then drops every few seconds (free-tier restart loop) was
+   *  retried at the minimum 900ms forever — each retry a join + cloud
+   *  fetch/save + partner notice. Short-lived connections escalate the
+   *  backoff until one survives 20s. */
+  private welcomedAt = 0;
+  private flapStreak = 0;
   private tokenSavedAt = 0;
   private backupSavedAt = 0;
   private lastProgressKeys: string[] = [];
@@ -179,6 +187,8 @@ export class NetClient {
     this.everWelcomed = false;
     this.reconnectAttempt = 0;
     this.dropStartedAt = 0;
+    this.welcomedAt = 0;
+    this.flapStreak = 0;
     this.lastError = '';
     this.restoredRoom = false;
     this.persistentRoom = false;
@@ -267,14 +277,17 @@ export class NetClient {
         || typeof (msg as { type?: unknown }).type !== 'string') return;
       // Simulated inbound network: delay snapshots/pongs, drop snapshots.
       // Welcome/error/notice/signal stay immediate so session state is sane.
-      if ((msg.type === 'snapshot' || msg.type === 'pong') && (this.artificialLatency > 0 || this.packetLoss > 0)) {
+      if ((msg.type === 'snapshot' || msg.type === 'pong') && (this.artificialLatency > 0 || this.artificialJitter > 0 || this.packetLoss > 0)) {
         if (msg.type === 'snapshot' && this.packetLoss > 0 && Math.random() < this.packetLoss) {
           this.droppedSim++;
           return;
         }
-        if (this.artificialLatency > 0) {
+        if (this.artificialLatency > 0 || this.artificialJitter > 0) {
           const now = performance.now();
-          const at = Math.max(now + this.artificialLatency, this.lastInAt + 1);
+          // Jitter varies each packet's delay; the monotonic floor keeps
+          // order while arrivals bunch and gap like a real jittery link.
+          const delay = Math.max(0, this.artificialLatency + (Math.random() * 2 - 1) * this.artificialJitter);
+          const at = Math.max(now + delay, this.lastInAt + 1);
           this.lastInAt = at;
           setTimeout(() => { if (gen === this.generation) this.deliver(msg); }, at - now);
           return;
@@ -309,6 +322,7 @@ export class NetClient {
       this.reconnectToken = msg.reconnectToken;
       this.welcomed = true;
       this.everWelcomed = true;
+      this.welcomedAt = Date.now();
       this.reconnectAttempt = 0;
       this.dropStartedAt = 0;
       this.lastError = '';
@@ -610,6 +624,11 @@ export class NetClient {
         : 'Mất kết nối quá lâu, ghế trong phòng đã hết thời gian giữ. Bấm Thử lại để vào lại phòng.');
       return;
     }
+    if (this.welcomedAt) {
+      const stableMs = Date.now() - this.welcomedAt;
+      this.flapStreak = stableMs >= 20_000 ? 0 : Math.min(6, this.flapStreak + 1);
+      this.welcomedAt = 0;
+    }
     this.reconnectAttempt++;
     this.setStatus('reconnecting');
     if (this.reconnectAttempt === 1) {
@@ -621,7 +640,12 @@ export class NetClient {
             : 'Mất kết nối máy chủ. Đang thử nối lại, ghế của bạn được giữ trong 2 phút.'
           : 'Chưa nối được máy chủ. Đang thử lại…');
     }
-    const delay = Math.min(8_000, 900 * Math.pow(1.6, this.reconnectAttempt - 1)) + Math.random() * 250;
+    const baseDelay = Math.min(8_000,
+      900 * Math.pow(1.6, this.reconnectAttempt - 1 + this.flapStreak));
+    // Proportional jitter: both players drop together on a server restart,
+    // and a flat <=250ms jitter kept their retries synchronized (join +
+    // cloud-fetch thundering herd every backoff step).
+    const delay = baseDelay + Math.random() * Math.min(1_000, baseDelay * 0.25);
     const join: JoinMessage = this.code
       ? { type: 'join', code: this.code, name: this.lastJoin.name, avatar: this.lastJoin.avatar, appearance: this.lastJoin.appearance }
       : this.lastJoin;
@@ -719,9 +743,10 @@ export class NetClient {
       if (this.outbox.length < 32) this.outbox.push(msg);
       return false;
     }
-    if (this.artificialLatency > 0 && msg.type !== 'leave') {
+    if ((this.artificialLatency > 0 || this.artificialJitter > 0) && msg.type !== 'leave') {
       const now = performance.now();
-      const at = Math.max(now + this.artificialLatency, this.lastOutAt + 1);
+      const delay = Math.max(0, this.artificialLatency + (Math.random() * 2 - 1) * this.artificialJitter);
+      const at = Math.max(now + delay, this.lastOutAt + 1);
       this.lastOutAt = at;
       const gen = this.generation;
       setTimeout(() => { if (gen === this.generation) this.rawSend(msg); }, at - now);
