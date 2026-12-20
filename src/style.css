@@ -71,7 +71,10 @@ select{
 }
 select option{color:#1c1e1c;background:#ece9e0}
 label{font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;gap:6px}
-input[type=color]{height:42px;padding:4px;cursor:pointer}
+input[type=color]{height:42px;padding:4px;cursor:pointer;width:100%}
+/* Grid labels (settings/customize/garage): controls fill the column
+   instead of shrinking to intrinsic width (tiny colour swatches). */
+.grid label>input,.grid label>select{width:100%}
 input[type=range]{padding:0;accent-color:var(--brass);cursor:pointer}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--brass);cursor:pointer}
 
@@ -329,6 +332,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 #micBtn.on::after{
   content:"";position:absolute;top:5px;right:5px;width:5px;height:5px;box-shadow:0 0 0 1.5px rgba(10,12,11,.65);border-radius:50%;background:var(--moss);
 }
+/* Solo: mic has no peer — visibly disabled, but still clickable so the
+   attempt can toast why (aria-disabled, not the disabled attribute). */
+#micBtn.is-disabled{opacity:.42;cursor:not-allowed;color:#8f8a7c}
+#micBtn.is-disabled:hover{background:transparent;border-color:transparent;color:#8f8a7c;backdrop-filter:none}
+#micBtn.is-disabled:active{transform:none}
 
 /* minimap + bắc + legend */
 #minimapWrap{position:absolute;left:var(--edge-x);bottom:var(--edge);width:var(--map)}
@@ -400,21 +408,34 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 #pursuit .bar i{display:block;height:100%;width:100%;transform:scaleX(0);transform-origin:0 50%;border-radius:99px;
  background:linear-gradient(90deg,#d8a24a,#e54835);transition:transform .24s linear}
 #toast{
+  /* Notification only: must never intercept clicks (an invisible/
+     fading toast over the lobby blocked Vào thành phố at 960x540). */
+  pointer-events:none;
   z-index:45;left:50%;bottom:clamp(96px,15vh,122px);transform:translate(-50%,6px);
   width:max-content;max-width:min(440px,86vw);padding:7px 14px 7px 12px;border-radius:10px;
   display:flex;align-items:center;gap:9px;
   background:rgba(16,18,17,.78);
   border:1px solid var(--line-soft);box-shadow:0 14px 36px rgba(0,0,0,.42),inset 0 1px 0 rgba(236,233,224,.06);
   backdrop-filter:blur(14px) saturate(1.08);
-  text-align:left;font-size:12px;line-height:1.45;color:var(--ink);opacity:0;transition:opacity .25s ease,transform .25s var(--ease);
+  text-align:left;font-size:12px;line-height:1.45;color:var(--ink);opacity:0;transition:opacity .25s ease,transform .25s var(--ease),bottom .3s var(--ease);
 }
 #toast::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--brass);flex:none;box-shadow:0 0 10px rgba(194,160,109,.8)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
+/* Queued toasts behind the current one: small +n badge, and the toast
+   lifts above the subtitle instead of stacking on it. */
+#toast[data-queue]:not([data-queue=""])::after{content:attr(data-queue);
+  flex:none;font-size:10px;font-weight:750;color:var(--brass-soft);
+  border:1px solid var(--line);border-radius:99px;padding:1px 6px}
+body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
 #controlsHint{
   position:absolute;left:50%;bottom:14px;transform:translateX(-50%);
   display:flex;gap:11px;align-items:center;white-space:nowrap;pointer-events:none;
   font-size:11px;font-weight:560;letter-spacing:.02em;color:rgba(234,229,215,.92);text-shadow:0 1px 2px rgba(0,0,0,.95),0 1px 9px rgba(0,0,0,.55);
+  transition:opacity 1.4s ease;
 }
+/* After the learning window the hint fades to a quiet reminder
+   (still readable, no longer shouting over the city). */
+#controlsHint.faded{opacity:.3}
 #controlsHint span{display:inline-flex;align-items:center;gap:6px}
 #controlsHint kbd{background:rgba(17,19,18,.55);color:var(--brass-soft);border:1px solid var(--line);border-bottom-width:2px}
 @media (max-width:900px){
@@ -680,6 +701,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
   .speed-bar{width:62px}
   #prompt{bottom:46px;font-size:12.5px}
   #toast{bottom:86px;font-size:12px;max-width:min(440px,74vw)}
+  body.has-subtitle #toast{bottom:190px}
   #debug{top:calc(var(--edge) + 92px);max-height:calc(100dvh - 156px)}
   .modal .panel{padding:17px}
   /* LUMA thấp: vẫn đủ status + widget + 12 app + dock, không cuộn */
@@ -780,7 +802,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 .mech-meter.warn .bar i{background:var(--brass)}
 .mech-meter.danger .bar i{background:#d96a55}
 .mech-meter b{color:var(--ink);font-variant-numeric:tabular-nums}
-#mechPanel{position:absolute;left:50%;bottom:clamp(118px,19vh,168px);transform:translateX(-50%);z-index:19;
+#mechPanel{position:absolute;left:50%;bottom:clamp(118px,19vh,168px);transform:translateX(-50%);z-index:19;transition:bottom .3s var(--ease);
   width:min(480px,92vw);padding:12px 16px 11px;border-radius:13px;pointer-events:none;
   background:linear-gradient(165deg,rgba(20,22,20,.92),rgba(14,16,15,.86));
   border:1px solid var(--brass-line);box-shadow:var(--shadow);backdrop-filter:blur(16px)}
@@ -791,6 +813,15 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
   background:rgba(236,233,224,.09);border:1px solid var(--line-soft)}
 #mechZone{position:absolute;top:0;bottom:0;background:rgba(157,184,148,.5)}
 #mechPerfect{position:absolute;top:0;bottom:0;background:rgba(216,196,156,.85)}
+/* Colorblind-safe mech HUD: zone/perfect/meter states must not rely
+   on green-vs-brass-vs-red alone (Okabe-Ito sky/orange/vermillion,
+   separated by lightness too). */
+body.colorblind-objective #mechZone{background:rgba(86,180,233,.55)}
+body.colorblind-objective #mechPerfect{background:rgba(240,228,66,.9)}
+body.colorblind-objective .mech-meter .bar i{background:#56b4e9}
+body.colorblind-objective .mech-meter.warn .bar i{background:#e69f00}
+body.colorblind-objective .mech-meter.danger .bar i{background:#d55e00}
+body.colorblind-objective #mechFeedback{color:#56b4e9}
 #mechNeedle{position:absolute;top:-2px;bottom:-2px;width:4px;margin-left:-2px;border-radius:2px;
   background:#f4f0e4;box-shadow:0 0 10px rgba(244,240,228,.8)}
 #mechPanelFoot{margin-top:9px;font-size:12.5px;color:var(--muted);text-align:center;line-height:1.7}
@@ -861,7 +892,7 @@ button:disabled{opacity:.45;cursor:not-allowed;transform:none!important}
 .swatch{width:28px;height:28px;padding:0;border-radius:50%;flex:none;
   border:2px solid rgba(236,233,224,.25)}
 .swatch.sel{border-color:var(--brass-soft);box-shadow:0 0 0 2px rgba(216,196,156,.4)}
-#housingHud{position:absolute;left:50%;bottom:clamp(96px,15vh,140px);transform:translateX(-50%);
+#housingHud{position:absolute;left:50%;bottom:clamp(96px,15vh,140px);transform:translateX(-50%);transition:bottom .3s var(--ease);
   z-index:18;display:flex;gap:12px;align-items:center;max-width:min(640px,92vw);
   padding:2px 4px;pointer-events:none;white-space:nowrap;overflow:hidden;
   background:none;border:none;box-shadow:none;backdrop-filter:none;
@@ -1088,16 +1119,26 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
   font-size:12.5px;font-weight:750;letter-spacing:.14em;text-transform:uppercase}
 #mobileGateClose:hover{background:rgba(194,160,109,.18);border-color:var(--brass-soft)}
 
-/* NPC/mission dialogue: small bottom subtitle, never modal or movement lock */
-#subtitle{position:absolute;left:50%;bottom:clamp(128px,16vh,168px);transform:translate(-50%,8px);z-index:44;
- max-width:min(680px,86vw);padding:8px 14px;border-radius:10px;text-align:center;pointer-events:none;
+/* NPC/mission dialogue: small bottom subtitle, never modal or movement lock.
+   Font size scales with the player's subtitle-size setting
+   (--subtitle-scale, 0.8–1.6, set from main.ts; default 1 = old sizes). */
+#subtitle{position:absolute;left:50%;bottom:clamp(128px,16vh,168px);transform:translate(-50%,8px);z-index:26;
+ max-width:min(calc(680px * var(--subtitle-scale,1)),92vw);padding:8px 14px;border-radius:10px;text-align:center;pointer-events:none;
  background:rgba(10,12,11,.72);border:1px solid rgba(236,233,224,.14);box-shadow:0 10px 28px rgba(0,0,0,.35);
  opacity:0;visibility:hidden;transition:opacity .25s ease,transform .25s ease,visibility 0s linear .25s}
 #subtitle.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .25s ease,transform .25s ease}
-#subtitle b{display:block;color:var(--brass);font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin-bottom:2px}
-#subtitle span{color:#f2eee3;font-size:14px;line-height:1.45;text-shadow:0 1px 2px #000}
-#subtitle.mission{max-width:min(760px,90vw);background:rgba(10,12,11,.82)}
-#subtitle.mission span{font-size:15px}
+#subtitle b{display:block;color:var(--brass-soft);font-size:calc(11px * var(--subtitle-scale,1));letter-spacing:.08em;text-transform:uppercase;margin-bottom:2px}
+#subtitle span{color:#f2eee3;font-size:calc(14px * var(--subtitle-scale,1));line-height:1.45;text-shadow:0 1px 2px #000}
+#subtitle.mission{max-width:min(calc(760px * var(--subtitle-scale,1)),94vw);background:rgba(10,12,11,.82)}
+#subtitle.mission span{font-size:calc(15px * var(--subtitle-scale,1))}
+/* Remappable main keys (settings): label + capture button per action */
+.keybind-remap{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:7px 18px;margin-bottom:10px}
+.keybind-remap .kb-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--muted)}
+.keybind-remap .kb-btn{min-width:92px;padding:6px 10px;border-radius:8px;cursor:pointer;
+ background:rgba(236,233,224,.06);border:1px solid rgba(194,160,109,.45);color:var(--ink);
+ font:inherit;font-size:12px;font-weight:700;letter-spacing:.04em}
+.keybind-remap .kb-btn:hover{background:rgba(194,160,109,.16)}
+.keybind-remap .kb-btn.listening{border-color:var(--brass-soft);background:rgba(194,160,109,.24);color:#fff}
 
 /* QA6H r5 accessibility/settings/HUD/resize fixes */
 label output{color:var(--brass-soft);font-weight:700;font-variant-numeric:tabular-nums}
@@ -1151,3 +1192,37 @@ body.perf-hud .mech-meter{background:rgba(13,15,14,.68)}
 .hud-card,#mechHud,#mechPanel,#minimapWrap{contain:layout style}
 #mechZone,#mechPerfect{left:0;width:100%;transform-origin:0 50%}
 #mechNeedle{left:0;will-change:transform}
+
+/* QA8H r8+r12 UI: subtitle stacking, 960px mech HUD, focus.
+   The has-subtitle toast lift was a fixed offset sized for scale 1:
+   at subtitle-scale 1.6 the taller subtitle grew under the toast.
+   r8 lifted toast/#mechPanel/#housingHud to the SAME anchor, so any
+   two of them stacked on each other while a subtitle showed. r12
+   staggers them by presence (body classes from main.ts): housing
+   lowest above the subtitle, mech panel above housing, toast
+   topmost above whichever of the other two is actually on screen. */
+body.has-subtitle{--subtitle-lift:calc(clamp(128px,16vh,168px) + 72px * var(--subtitle-scale,1))}
+body.has-subtitle #housingHud{bottom:var(--subtitle-lift)}
+body.has-subtitle #mechPanel{bottom:var(--subtitle-lift)}
+body.has-subtitle.has-housing-hud #mechPanel{bottom:calc(var(--subtitle-lift) + 36px)}
+body.has-subtitle #toast{bottom:var(--subtitle-lift)}
+body.has-subtitle.has-housing-hud #toast{bottom:calc(var(--subtitle-lift) + 36px)}
+body.has-subtitle.has-mech-panel #toast{bottom:calc(var(--subtitle-lift) + 136px)}
+body.has-subtitle.has-housing-hud.has-mech-panel #toast{bottom:calc(var(--subtitle-lift) + 172px)}
+/* Subtitle held behind a modal/LUMA layer: hidden outright (its
+   z-index already sits below modal/phone) and its timer is paused
+   in main.ts, so the line resumes instead of expiring unseen. */
+body.subtitle-held #subtitle{opacity:0;visibility:hidden}
+/* 901–1100px (incl. 960x540): centred mech timer still met the stats
+   row; the old drop only applied at <=900px. */
+@media (max-width:1100px){
+  #mechHud{top:calc(var(--edge) + 72px)}
+}
+/* Focus ring for every keyboard-reachable control, not only
+   button/input/select/a (textarea + tabindex targets were bare). */
+textarea:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{
+  outline:2px solid var(--brass-soft);outline-offset:2px}
+@media (forced-colors:active){
+  textarea:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{
+    outline:2px solid Highlight;outline-offset:2px}
+}

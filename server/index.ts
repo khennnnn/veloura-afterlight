@@ -21,9 +21,10 @@
 // configured at client build time — see the TURN note in shared/protocol.ts.
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { isIP } from 'node:net';
 import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -44,6 +45,8 @@ type Client = {
   msgWindowStart: number; msgCount: number;
   interactWindowStart: number; interactCount: number;
   housingWindowStart: number; housingCount: number;
+  signalWindowStart: number; signalCount: number; signalBytes: number; lastSignalNoticeAt: number;
+  lastLockAt: number; lastAppearanceSaveAt: number;
   moveCredit: number; creditAt: number;
   lastSeatNoticeAt: number;
   lastHousingNoticeAt: number;
@@ -70,6 +73,14 @@ type Room = {
   // revoke dropped silently left the guest able to enter a home the
   // owner believed was closed to them.
   pendingRevokes: Map<string, { from: string; homeIndex: number; at: number }[]>;
+  // Partner chop splits earned while the partner was disconnected (seat
+  // held, still aboard): the §M notice is the payment, so dropping it
+  // silently lost the partner's share. Queued and delivered once on join.
+  pendingChopSplits: Map<string, { message: string; at: number }[]>;
+  // Last successful chop sale per seat (server mirror of the client
+  // 480s chop cooldown; also persisted via a `chop:<playerId>` progress
+  // key so a restart/backup restore does not reset it).
+  chopAt: Map<string, number>;
   // Persistent room (solo-first, second player optional, code reusable
   // the next day): shared-state revision + disk/client-backup restore.
   persistent: boolean;
@@ -80,6 +91,11 @@ type Room = {
   leftPlayers: Set<string>; // explicit leave: seat claimable by a new partner
   restoredAt: number;       // when this room was recreated from a backup
   dirtySinceRestore: boolean;
+  // Seat that founded the room (creator, or host flag of the record the
+  // room was restored from). Live host migrates to whoever is connected,
+  // so the host flag alone cannot tell the founding host returning with a
+  // newer backup from a guest who was merely promoted while alone.
+  foundingHostId: string;
   lastSavedPayload: string;
   // Shared RoomSnapshotV1 (campaign/story/housing/vehicles/world), stored
   // per room code on disk + in client backups, sent on join. Personal
@@ -104,7 +120,16 @@ const rooms = new Map<string, Room>();
 const PORT = process.env.PORT !== undefined && isFiniteNumber(Number(process.env.PORT)) && Number(process.env.PORT) >= 0 ? Number(process.env.PORT) : 8787;
 const INTERACT_LOCK_MS = 2500;
 const MAX_PROGRESS_KEYS = 512;
-const MAX_SIGNAL_BYTES = 32768;
+/** Signal relay byte budget per 10s window (count budget is 90): the count
+ *  cap alone relayed 90 x 16KB SDP offers per window (~144KB/s) into the
+ *  peer socket, and ws buffers without bound behind a slow/dead peer.
+ *  Legit voice negotiation is a few KB of SDP + small ICE candidates. */
+const MAX_SIGNAL_BYTES_PER_WINDOW = 256 * 1024;
+/** A socket with this much unsent data is hopelessly behind (snapshots
+ *  already skip at 256KB): terminate it so ws cannot buffer notices/
+ *  signals unboundedly behind a peer that stopped reading. The seat is
+ *  grace-held and the client reconnect path recovers the session. */
+const MAX_SEND_BUFFERED = 1024 * 1024;
 const SNAPSHOT_SKIP_BUFFERED = 262144; // slow consumer: skip a tick, next snapshot is fresher anyway
 // Whole round (30s prep + 120s seek): masking only the prep phase
 // handed the seeker the hider's exact position for the entire search.
@@ -213,11 +238,33 @@ async function supaRequest(path: string, init: { method?: string; body?: unknown
     if (init.prefer) headers.prefer = init.prefer;
     const res = await fetch(supa.baseUrl + path, {
       method: init.method || 'GET', headers, signal: controller.signal,
+      // Never follow redirects: fetch strips Authorization cross-origin
+      // but forwards custom headers, so a redirecting endpoint could
+      // harvest the apikey secret header at a third-party origin.
+      redirect: 'error',
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
-    const text = await res.text();
     if (!res.ok) { supaFail(`http-${res.status}`); return null; }
-    if (text.length > 1024 * 1024) { supaFail('response-too-large'); return null; }
+    // Stream with a hard cap: res.text() buffered the whole body before
+    // the size check, so a broken/hostile endpoint could balloon memory
+    // inside the timeout window.
+    let text = '';
+    if (res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 1024 * 1024) {
+          await reader.cancel().catch(() => {});
+          supaFail('response-too-large'); return null;
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    }
     let json: unknown = null;
     if (text) { try { json = JSON.parse(text); } catch { supaFail('bad-json'); return null; } }
     supaOk();
@@ -392,8 +439,10 @@ const THEFT_KINDS = new Set(['motorbike', 'scooter', 'sportbike', 'dirtbike',
   'sedan', 'hatchback', 'suv', 'pickup', 'sportscar', 'supercar', 'truck', 'delivery']);
 const CHOP_SHOPS = [{ x: 205, z: -52 }, { x: -196, z: 66 }];
 /** Max partner share of a chop sale by kind: half of the best possible
- *  quote (price x 10.5%, capped at 5,500 dirty — mirrors life.ts
- *  chopQuote/CHOP_MAX_DIRTY). The seller's claimed partnerDirty is never
+ *  quote (price x 4.5%, capped at 1,800 dirty, so at most 900 — mirrors
+ *  life.ts chopQuote/CHOP_MAX_DIRTY after the round-13 rebalance; the
+ *  old 10.5% / 5,500 / 2,750 ceilings must not be claimable by a
+ *  modified client). The seller's claimed partnerDirty is never
  *  trusted beyond this, and only counts when the partner is aboard. */
 const THEFT_PRICES: Record<string, number> = {
   motorbike: 4200, scooter: 6800, sportbike: 28500, dirtbike: 16400,
@@ -401,7 +450,40 @@ const THEFT_PRICES: Record<string, number> = {
   sportscar: 118000, supercar: 260000, truck: 47000, delivery: 34000,
 };
 const maxPartnerDirty = (kind: string) =>
-  Math.floor(Math.min(5500, (THEFT_PRICES[kind] || 0) * 0.105) / 2);
+  Math.floor(Math.min(1800, (THEFT_PRICES[kind] || 0) * 0.045) / 2);
+/** Traffic that can actually be stopped/stolen in the client sim
+ *  (npc.ts corridors). A theft-spawn claiming any other kind — supercar,
+ *  truck, sportbike… — is a mint attempt: the server has no traffic sim,
+ *  so the kind whitelist is the authority boundary. */
+const TRAFFIC_THEFT_KINDS = new Set(['motorbike', 'scooter', 'sedan',
+  'hatchback', 'suv', 'delivery']);
+/** Heat derived server-side from the reported circumstances (mirrors
+ *  life.ts theftWanted), never the client's claimed heat: claiming
+ *  heat=1 after a witnessed alarm inflated the chop quote. */
+function theftHeat(kind: string, source: 'parked' | 'traffic',
+  alarm: unknown, witnesses: unknown): number {
+  let heat = alarm === true ? 2 : 1;
+  if (isFiniteNumber(witnesses) && witnesses >= 3) heat++;
+  if (source === 'traffic' && alarm === true) heat++;
+  if ((THEFT_PRICES[kind] || 0) >= 100000 && alarm === true) heat++;
+  return Math.max(1, Math.min(5, heat));
+}
+/** Legit lockpick condition is 84–97; 100 (or repairing a damaged car by
+ *  claiming) is clamped, and a claim can never raise condition above
+ *  the vehicle's actual health / previously recorded condition. */
+const theftCondition = (claimed: unknown, ceiling = 97) =>
+  clamp(isFiniteNumber(claimed) ? Math.round(claimed) : 88, 5, Math.min(97, ceiling));
+/** Chop payout ceiling from server-held kind/heat/condition (mirrors
+ *  life.ts chopQuote, wanted/repeat unknown server-side = 0, so this is
+ *  the best legit quote). Cap applies BEFORE the multipliers exactly as
+ *  in chopQuote: capping after them would let a damaged/hot cap-class
+ *  car claim up to the full 1,800 the client would never quote. */
+function serverChopCap(v: VehicleState): number {
+  const price = THEFT_PRICES[v.kind] || 0;
+  const conditionMul = .35 + .65 * (clamp(v.condition ?? 88, 0, 100) / 100);
+  const heatMul = 1 - Math.min(.38, Math.max(0, (v.heat || 1) - 1) * .07);
+  return Math.round(Math.min(1800, price * .045) * conditionMul * heatMul);
+}
 function vehicles(): VehicleState[] {
   return CANONICAL_VEHICLES.map((s, i) => ({
     id: 'veh-' + i, kind: s.k, pos: { x: s.x, y: 0, z: s.z }, yaw: i * .7, speed: 0, steer: 0,
@@ -439,11 +521,12 @@ function makeRoom(name: string, chosenCode?: string, persistent = true, epoch?: 
     vehicles: vehicles(), mission: mission(), created: Date.now(),
     world: { time: 17.35, weather: 'nắng nhẹ', npcSeed: Math.floor(Math.random() * 1e9) },
     weatherHoldUntil: 0, interactions: new Map(), events: [], progress: new Map(),
-    bothReadyNotified: false, pendingRevokes: new Map(),
+    bothReadyNotified: false, pendingRevokes: new Map(), pendingChopSplits: new Map(), chopAt: new Map(),
     persistent, epoch: epoch || randomBytes(12).toString('base64url'),
     version: 0, updatedAt: Date.now(),
     tokenHashes: new Map(), leftPlayers: new Set(),
-    restoredAt: 0, dirtySinceRestore: false, lastSavedPayload: '', worldSnapshot: null,
+    restoredAt: 0, dirtySinceRestore: false, foundingHostId: '',
+    lastSavedPayload: '', worldSnapshot: null,
     cloudDirty: false, cloudForce: false, cloudSaving: false, cloudVersion: 0,
     cloudLastPayload: '', cloudLastSavedAt: 0, cloudRetryAt: 0, cloudFailures: 0,
     cloudBlocked: '',
@@ -497,12 +580,27 @@ function applyRestore(room: Room, data: RoomRestoreData) {
       const v = room.vehicles.find(x => x.id === saved.id);
       if (v) { v.pos = { ...saved.pos }; v.yaw = saved.yaw; v.color = saved.color; v.health = saved.health; v.speed = 0; v.steer = 0; v.driver = null; v.passenger = null;
         v.stolen = saved.stolen; v.stolenBy = saved.stolenBy; v.sourceId = saved.sourceId;
-        v.heat = saved.heat; v.condition = saved.condition; v.soldUntil = saved.soldUntil; }
-      else if (saved.stolen && THEFT_KINDS.has(saved.kind) && room.vehicles.length < 16) {
+        v.heat = saved.heat ? clamp(Math.round(saved.heat), 1, 5) : undefined;
+        v.condition = saved.condition ? theftCondition(saved.condition) : undefined;
+        v.soldUntil = saved.soldUntil; }
+      else if (saved.stolen && /^stolen-traffic-\d{1,3}$/.test(saved.id)
+          && TRAFFIC_THEFT_KINDS.has(saved.kind)
+          && saved.sourceId === saved.id.slice('stolen-'.length)
+          && room.vehicles.length < 16) {
+        // Only a real stopped-traffic theft can restore as a dynamic
+        // vehicle; a forged backup must not inject a supercar to chop.
         room.vehicles.push({ ...saved, pos: { ...saved.pos }, speed: 0, steer: 0,
-          driver: null, passenger: null });
+          driver: null, passenger: null,
+          heat: clamp(Math.round(saved.heat || 1), 1, 5),
+          condition: theftCondition(saved.condition) });
       }
     }
+    // A dynamic stolen vehicle absent from this (newer/trusted) record was
+    // chopped/impounded on the other copy: keeping the local one would let
+    // it be chopped a second time after the merge (duplicate payout).
+    const savedIds = new Set(data.vehicles.map(v => v.id));
+    room.vehicles = room.vehicles.filter(v =>
+      !(/^stolen-traffic-\d{1,3}$/.test(v.id) && !savedIds.has(v.id)));
     reviveSoldVehicles(room);
   }
   room.world = { ...data.world };
@@ -540,6 +638,11 @@ function applyRestore(room: Room, data: RoomRestoreData) {
       room.tokenHashes.set(saved.id, saved.tokenHash);
     if (saved.left) room.leftPlayers.add(saved.id); else room.leftPlayers.delete(saved.id);
   }
+  // Fresh restore (or every old seat evicted by a trusted record): the
+  // record's host seat founds the room for restore-authority purposes.
+  // An existing founding seat is never rewritten by a backup's host flag.
+  if (!room.foundingHostId)
+    room.foundingHostId = data.players.find(p => p.host)?.id ?? data.players[0]?.id ?? '';
   if (data.worldSnapshot) {
     // Shared progress from a backup merges conflict-safe into whatever the
     // room already has; housing only moves when the backup is at least as
@@ -641,16 +744,18 @@ function saveRooms() {
   const diskKey = records.map(r => `${r.version}:${r.savedAt}:${recordPayloadKey(r)}`).join('\n');
   if (diskKey === lastDiskKey && existsSync(DATA_FILE)) return;
   try {
-    mkdirSync(dirname(DATA_FILE), { recursive: true });
+    mkdirSync(dirname(DATA_FILE), { recursive: true, mode: 0o700 });
     const tmp = DATA_FILE + '.tmp';
-    writeFileSync(tmp, JSON.stringify({ v: ROOM_BACKUP_VERSION, savedAt: now, rooms: records }));
+    // 0600: the snapshot carries every room's seat token hashes; the
+    // default umask left it group/world-readable on shared hosts.
+    writeFileSync(tmp, JSON.stringify({ v: ROOM_BACKUP_VERSION, savedAt: now, rooms: records }), { mode: 0o600 });
     renameSync(tmp, DATA_FILE);
     lastDiskKey = diskKey;
     // Keep a same-generation .bak: atomic rename protects against torn
     // writes, but a later corrupt/truncated DATA_FILE (disk fault, bad
     // manual edit) used to lose every room on restart even though the
     // previous write was fine. loadRooms falls back to .bak/.tmp.
-    try { copyFileSync(DATA_FILE, DATA_FILE + '.bak'); } catch { /* bonus copy */ }
+    try { copyFileSync(DATA_FILE, DATA_FILE + '.bak'); chmodSync(DATA_FILE + '.bak', 0o600); } catch { /* bonus copy */ }
   } catch (err) {
     console.error('VELOURA: không lưu được snapshot phòng:', err instanceof Error ? err.message : err);
   }
@@ -687,6 +792,40 @@ function applyMergedRecord(room: Room, merged: RoomRestoreData) {
   } else {
     room.mission.completed = [...new Set([...room.mission.completed, ...merged.mission.completed])].slice(0, 32);
   }
+  // Vehicles: the merged record is newer, so unoccupied vehicles take its
+  // state (position/health/stolen/soldUntil) and dynamic stolen vehicles
+  // absent from it were sold/impounded there — keeping them would allow a
+  // second chop payout. A vehicle with anyone seated (connected or seat-
+  // held) is left alone: the live session owns it until they get out.
+  if (merged.vehicles.length) {
+    const mergedIds = new Set(merged.vehicles.map(v => v.id));
+    for (const live of [...room.vehicles]) {
+      if (/^stolen-traffic-\d{1,3}$/.test(live.id) && !mergedIds.has(live.id)
+          && !live.driver && !live.passenger)
+        room.vehicles = room.vehicles.filter(v => v.id !== live.id);
+    }
+    for (const saved of merged.vehicles) {
+      const live = room.vehicles.find(v => v.id === saved.id);
+      if (live) {
+        if (live.driver || live.passenger) continue;
+        live.pos = { ...saved.pos }; live.yaw = saved.yaw; live.color = saved.color;
+        live.health = saved.health; live.speed = 0; live.steer = 0;
+        live.stolen = saved.stolen; live.stolenBy = saved.stolenBy; live.sourceId = saved.sourceId;
+        live.heat = saved.heat ? clamp(Math.round(saved.heat), 1, 5) : undefined;
+        live.condition = saved.condition ? theftCondition(saved.condition) : undefined;
+        live.soldUntil = saved.soldUntil;
+      } else if (saved.stolen && /^stolen-traffic-\d{1,3}$/.test(saved.id)
+          && TRAFFIC_THEFT_KINDS.has(saved.kind)
+          && saved.sourceId === saved.id.slice('stolen-'.length)
+          && room.vehicles.length < 16) {
+        room.vehicles.push({ ...saved, pos: { ...saved.pos }, speed: 0, steer: 0,
+          driver: null, passenger: null,
+          heat: clamp(Math.round(saved.heat || 1), 1, 5),
+          condition: theftCondition(saved.condition) });
+      }
+    }
+    reviveSoldVehicles(room);
+  }
   for (const saved of merged.players) {
     const live = room.players.get(saved.id);
     if (!live) {
@@ -714,6 +853,146 @@ function applyMergedRecord(room: Room, merged: RoomRestoreData) {
   room.version = Math.max(room.version, merged.version);
   room.updatedAt = Date.now();
   room.lastSavedPayload = '';
+}
+
+/** A seat-proven client backup is still client-authored: seat proof only
+ *  shows the presenter holds a seat, not that the backup's contents are
+ *  honest. A guest can read both seat ids + token hashes from snapshots
+ *  and forge a high-version backup that (verified round 11) minted server
+ *  money to the 1M sanitize cap — the connected host's client credits the
+ *  snapshot delta to its local wallet — overwrote the host's housing
+ *  (bypassing the room-snapshot housing gate), crowned itself host,
+ *  locked the room, marked the host left, erased progress/mission
+ *  completion for a duplicate reward, and, with both players offline,
+ *  omitted the host seat so applyRestore evicted it. When the server
+ *  already knows the room (RAM or cloud row), the known record therefore
+ *  stays authoritative for membership, host/left flags, lock/name/world
+ *  (host-only fields), mission reward, and the server economy: the only
+ *  server money/xp that exists is the 850 start + one 650/120 mission
+ *  reward, so a backup may at most bring a seat to known + that reward
+ *  when it newly completes the mission. Shared progress still unions
+ *  (never regresses), housing moves only for the host or the homeowner
+ *  uid (same gate as room-snapshot), and a vehicle cannot become
+ *  stolen/sold or appear as a dynamic theft car via backup alone.
+ *  Restoring a room the server does not know at all remains
+ *  backup-trusted by design (no copy exists to check against).
+ *
+ *  Two narrow exceptions, computed by the caller from server-known
+ *  context (never from backup contents alone), keep legitimate newer
+ *  backups working — the blanket guard broke both:
+ *  - allowHostFields: founding host arrives with a strictly newer backup
+ *    covering every known seat while the room is still in its
+ *    just-restored, not-yet-played window (guest restored an older copy
+ *    first and was promoted live host, so the returning founding host
+ *    looks like a guest in the known record). Its world/name/lock win;
+ *    host/left flags and economy stay known/capped.
+ *  - allowSeatReplacement: founding host (RAM) or record host (cloud)
+ *    presents a strictly newer FULL record while nobody is connected,
+ *    retaining only their own known seat plus one new seat. The omitted
+ *    partner seat is dropped and the new seat enters economy-capped.
+ *    An omit-only record, a guest presenter, or anyone connected keeps
+ *    known membership — the round-11 eviction stays blocked. */
+function guardClientRestoreOverKnown(
+  candidate: RoomRestoreData, known: RoomRestoreData, presenterHash: string,
+  opts: { allowHostFields?: boolean; allowSeatReplacement?: boolean } = {},
+): RoomRestoreData {
+  const presenter = known.players.find(p => p.tokenHash === presenterHash);
+  const presenterIsHost = !!presenter?.host;
+  const missionNewlyDone = candidate.mission.completed.includes(known.mission.id)
+    && !known.mission.completed.includes(known.mission.id);
+  const players = known.players.map(kp => {
+    const cp = candidate.players.find(p => p.id === kp.id && p.tokenHash === kp.tokenHash);
+    const own = kp.tokenHash === presenterHash;
+    const moneyCap = kp.money > 1500 ? kp.money
+      : Math.min(1500, kp.money + (missionNewlyDone ? known.mission.reward : 0));
+    const xpCap = kp.xp > 120 ? kp.xp
+      : Math.min(120, kp.xp + (missionNewlyDone ? 120 : 0));
+    const money = Math.min(Math.max(kp.money, cp?.money ?? kp.money), moneyCap);
+    const xp = Math.min(Math.max(kp.xp, cp?.xp ?? kp.xp), xpCap);
+    const out = {
+      ...kp,
+      ...(cp && own ? {
+        name: cp.name, avatar: cp.avatar, appearance: cp.appearance,
+        pos: cp.pos, yaw: cp.yaw,
+      } : {}),
+      host: kp.host, money, xp,
+      level: Math.min(Math.max(kp.level, cp?.level ?? kp.level),
+        Math.max(kp.level, 1 + Math.floor(xp / 300))),
+    };
+    if (!kp.left) delete out.left; else out.left = true;
+    return out;
+  });
+  // Seat replacement (see header): exactly one known seat omitted, the
+  // presenter's own seat retained by id+hash, exactly one new seat id.
+  // A same-id/different-hash seat is NOT a replacement — it is the
+  // token-steal shape, and the known seat above already survived it.
+  let replacementApplied = false;
+  if (opts.allowSeatReplacement && candidate.players.length === MAX_PLAYERS) {
+    const omitted = known.players.filter(kp =>
+      !candidate.players.some(cp => cp.id === kp.id));
+    const retained = players.filter(p =>
+      candidate.players.some(cp => cp.id === p.id && cp.tokenHash === p.tokenHash));
+    const fresh = candidate.players.filter(cp =>
+      !known.players.some(kp => kp.id === cp.id));
+    if (omitted.length === 1 && retained.length === 1 && fresh.length === 1
+      && retained[0].tokenHash === presenterHash) {
+      const cp = fresh[0];
+      // New seat cannot mint beyond the server economy (850 + 650/120),
+      // nor beyond what the seat it replaces already held.
+      const money = Math.min(cp.money, Math.max(1500, omitted[0].money));
+      const xp = Math.min(cp.xp, Math.max(120, omitted[0].xp));
+      const seat = {
+        ...cp, host: false, money, xp,
+        level: Math.min(cp.level, Math.max(omitted[0].level, 1 + Math.floor(xp / 300))),
+      };
+      if (!cp.left) delete seat.left; else seat.left = true;
+      players.splice(0, players.length, retained[0], seat);
+      replacementApplied = true;
+    }
+  }
+  const hostFieldsAllowed = presenterIsHost || !!opts.allowHostFields || replacementApplied;
+  const progressByKey = new Map<string, RoomRestoreData['progress'][number]>();
+  // Known keys first (incl. chop:<id> cooldowns): a forged backup must
+  // not evict them from the 512 cap with invented keys.
+  for (const p of [...known.progress, ...candidate.progress])
+    if (!progressByKey.has(p.key)) progressByKey.set(p.key, p);
+  const knownVehicles = new Map(known.vehicles.map(v => [v.id, v]));
+  const vehicles = candidate.vehicles.flatMap(v => {
+    const kv = knownVehicles.get(v.id);
+    if (!kv) return []; // no new/dynamic vehicle identities via backup
+    if (kv.stolen) return [v];
+    const { stolen, stolenBy, heat, condition, soldUntil, ...rest } = v;
+    return [rest];
+  });
+  let worldSnapshot = candidate.worldSnapshot;
+  if (worldSnapshot) {
+    const knownHousing = known.worldSnapshot?.housing ?? null;
+    const allowHousing = hostFieldsAllowed
+      || (!!knownHousing?.uid && worldSnapshot.housing?.uid === knownHousing.uid);
+    worldSnapshot = {
+      ...worldSnapshot,
+      savedAt: Math.min(worldSnapshot.savedAt, Date.now()),
+      ...(allowHousing ? {} : { housing: knownHousing }),
+    };
+  }
+  return {
+    ...candidate,
+    // A forged version/savedAt must not lock out every later legit backup.
+    version: Math.min(candidate.version, known.version + 1000),
+    savedAt: Math.min(candidate.savedAt, Date.now()),
+    ...(hostFieldsAllowed ? {} : {
+      roomName: known.roomName, locked: known.locked, world: { ...known.world },
+    }),
+    mission: {
+      ...candidate.mission, reward: known.mission.reward,
+      completed: [...new Set([...known.mission.completed,
+        ...candidate.mission.completed])].slice(0, 32),
+    },
+    vehicles,
+    progress: [...progressByKey.values()].slice(0, MAX_PROGRESS_KEYS),
+    players,
+    ...(worldSnapshot ? { worldSnapshot } : {}),
+  };
 }
 
 async function saveCloudRoom(room: Room): Promise<void> {
@@ -918,10 +1197,11 @@ function snapshot(room: Room, forPlayerId = '', includeProgress = true,
     events: [...room.events], // copy, never splice: every recipient gets the same events
     version: room.version, savedAt: room.updatedAt, persistent: room.persistent,
     roomEpoch: room.epoch,
-    // progressKeys can hold 512 strings: sending a large set in every 66ms
-    // snapshot was pure bandwidth + client JSON-parse/GC churn. Small sets
-    // (<=64) ride every snapshot; large sets ride join, progress changes
-    // and a ~2s cadence tick, and clients retain the last set received.
+    // progressKeys can hold 512 strings: sending the set in every 66ms
+    // snapshot was pure bandwidth + client JSON-parse/GC churn (even a
+    // 30-key set roughly doubled the frame). Keys ride join, progress
+    // changes (needsProgress) and a ~2s cadence tick; clients retain the
+    // last set received, so omitting it from other ticks loses nothing.
     ...(includeProgress ? { progressKeys: [...room.progress.keys()] } : {}),
   };
 }
@@ -955,12 +1235,16 @@ function maskedWorldSnapshot(room: Room, forPlayerId: string,
 
 function send(c: Client | WebSocket, data: unknown) {
   const ws = (c as Client).ws ?? (c as WebSocket);
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
+  if (ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > MAX_SEND_BUFFERED) { ws.terminate(); return; }
+  ws.send(JSON.stringify(data));
 }
 /** Pre-stringified frame shared by every recipient (tick snapshot, room
  *  broadcast): stringify once instead of once per player. */
 function sendRaw(c: Client, frame: string) {
-  if (c.ws.readyState === WebSocket.OPEN) c.ws.send(frame);
+  if (c.ws.readyState !== WebSocket.OPEN) return;
+  if (c.ws.bufferedAmount > MAX_SEND_BUFFERED) { c.ws.terminate(); return; }
+  c.ws.send(frame);
 }
 function broadcast(room: Room, data: unknown) {
   const frame = JSON.stringify(data);
@@ -1003,11 +1287,19 @@ function removePlayer(room: Room, playerId: string): PlayerState | null {
   if (room.hideSeek && (room.hideSeek.seeker === playerId || room.hideSeek.hider === playerId)) room.hideSeek = undefined;
   if (room.swapIntent?.playerId === playerId) room.swapIntent = undefined;
   room.players.delete(playerId);
+  if (room.foundingHostId === playerId) {
+    // Founding seat gone for good (leave-claim / forget / trusted-record
+    // eviction): succession passes to the remaining seat, so a later
+    // partner replacement by that seat is not blocked forever.
+    const remaining = [...room.players.values()];
+    room.foundingHostId = remaining.find(p => p.host)?.id ?? remaining[0]?.id ?? '';
+  }
   room.clients.delete(playerId);
   room.disconnectedAt.delete(playerId);
   room.tokenHashes.delete(playerId);
   room.leftPlayers.delete(playerId);
   room.pendingRevokes.delete(playerId);
+  room.pendingChopSplits.delete(playerId);
   room.bothReadyNotified = false;
   if (room.players.size === 0 && !room.persistent) { rooms.delete(room.code); return null; }
   scheduleSave();
@@ -1074,6 +1366,7 @@ function addPlayer(room: Room, ws: WebSocket, rawName: unknown, rawAvatar: unkno
   // client re-publishes its real mic state when voice is (re)enabled.
   player.mic = false;
   player.seq = 0; // client seq restarts after a page refresh
+  if (!room.foundingHostId) room.foundingHostId = player.id; // creator / first seat
   room.disconnectedAt.delete(player.id);
   room.leftPlayers.delete(player.id);
   room.tokenHashes.set(player.id, tokenHash(token));
@@ -1084,6 +1377,8 @@ function addPlayer(room: Room, ws: WebSocket, rawName: unknown, rawAvatar: unkno
     msgWindowStart: Date.now(), msgCount: 0,
     interactWindowStart: Date.now(), interactCount: 0,
     housingWindowStart: Date.now(), housingCount: 0,
+    signalWindowStart: Date.now(), signalCount: 0, signalBytes: 0, lastSignalNoticeAt: 0,
+    lastLockAt: 0, lastAppearanceSaveAt: 0,
     moveCredit: CREDIT_CAP_FOOT, creditAt: Date.now(), lastSeatNoticeAt: 0, lastHousingNoticeAt: 0,
     lastRoomSnapshotAt: 0, needsProgress: false,
   };
@@ -1110,6 +1405,11 @@ function addPlayer(room: Room, ws: WebSocket, rawName: unknown, rawAvatar: unkno
         send(client, { type: 'housing', from: r.from, data: { kind: 'revoke', homeIndex: r.homeIndex } });
       }
     }
+  }
+  const queuedSplits = room.pendingChopSplits.get(player.id);
+  if (queuedSplits?.length) {
+    room.pendingChopSplits.delete(player.id); // exactly-once: receiver adds dirty per notice, no dedupe
+    for (const q of queuedSplits) send(client, { type: 'notice', message: q.message });
   }
   if (promoted && promoted.id !== player.id) notice(room, `${promoted.name} trở thành chủ phòng.`);
   scheduleSave();
@@ -1441,14 +1741,24 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
     case 'weather':
     case 'time': {
       if (!player.host) { send(client, { type: 'notice', message: 'Chỉ chủ phòng mới đổi được thời gian/thời tiết của phòng.' }); break; }
+      // Change-only save: repeating the same weather/time at the
+      // interact cap used to schedule a disk/cloud write per message.
+      let worldChanged = false;
       if (action === 'weather') {
-        if (isWeatherKind(data.weather)) { room.world.weather = data.weather; room.weatherHoldUntil = now + WEATHER_HOLD_MS; }
+        if (isWeatherKind(data.weather)) {
+          worldChanged = room.world.weather !== data.weather;
+          room.world.weather = data.weather; room.weatherHoldUntil = now + WEATHER_HOLD_MS;
+        }
       } else if (isFiniteNumber(data.time)) {
-        room.world.time = ((data.time % 24) + 24) % 24;
+        const nextTime = ((data.time % 24) + 24) % 24;
+        worldChanged = Math.abs(nextTime - room.world.time) > 0.01;
+        room.world.time = nextTime;
       }
-      room.dirtySinceRestore = true;
-      room.updatedAt = now;
-      scheduleSave();
+      if (worldChanged) {
+        room.dirtySinceRestore = true;
+        room.updatedAt = now;
+        scheduleSave();
+      }
       break;
     }
     case 'progress': {
@@ -1496,18 +1806,28 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
       // it — so a partner race cannot chop (pay out) the same car twice.
       const near = (x: number, z: number, r: number) =>
         Math.hypot(player.pos.x - x, player.pos.z - z) <= r;
-      const heat = isFiniteNumber(data.heat) ? clamp(Math.round(data.heat), 1, 5) : 1;
-      const condition = isFiniteNumber(data.condition) ? clamp(data.condition, 5, 100) : 88;
+      // Claimed heat is ignored (derived per-kind below); claimed
+      // condition is clamped to the legit lockpick range.
+      const claimedCondition = theftCondition(data.condition);
       const ack = (event: string, v: VehicleState, extra = '') =>
         send(client, { type: 'notice',
-          message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || heat}|${v.stolenBy || ''}${extra}|server` });
-      const peerNotice = (event: string, v: VehicleState, extra = '') => {
+          message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || 1}|${v.stolenBy || ''}${extra}|server` });
+      const peerNotice = (event: string, v: VehicleState, extra = '', queueSplit = false) => {
         const peer = connectedPeer(room, player.id);
+        if (!peer && queueSplit) {
+          const target = [...room.players.values()].find(p => p.id !== player.id);
+          if (target) {
+            const list = room.pendingChopSplits.get(target.id) || [];
+            list.push({ message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || 1}|${v.stolenBy || ''}${extra}|${player.id}`, at: now });
+            room.pendingChopSplits.set(target.id, list.slice(-4));
+          }
+          return;
+        }
         // Same field layout as ack (incl. stolenBy slot) so the receiver's
         // partnerDirty index lines up — without it the split amount sat
         // one slot early and the partner was never actually paid.
         if (peer) send(peer, { type: 'notice',
-          message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || heat}|${v.stolenBy || ''}${extra}|${player.id}` });
+          message: `§M|${event}|${v.id}|${v.kind}|${v.sourceId || ''}|${v.heat || 1}|${v.stolenBy || ''}${extra}|${player.id}` });
       };
       const reject = (event: string, id: string, why: string) =>
         send(client, { type: 'notice', message: `§M|${event}|${id}|${why}|server` });
@@ -1518,24 +1838,28 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
         const x = isFiniteNumber(data.x) ? clamp(data.x, -WORLD_LIMIT, WORLD_LIMIT) : NaN;
         const z = isFiniteNumber(data.z) ? clamp(data.z, -WORLD_LIMIT, WORLD_LIMIT) : NaN;
         const id = sourceId ? 'stolen-' + sourceId : '';
-        if (!THEFT_KINDS.has(kind) || !sourceId || !Number.isFinite(x) || !Number.isFinite(z)
+        if (!TRAFFIC_THEFT_KINDS.has(kind) || !sourceId || !Number.isFinite(x) || !Number.isFinite(z)
             || !near(x, z, 18)) { reject('theft-reject', id || 'traffic', 'invalid'); break; }
         let v = room.vehicles.find(v => v.id === id);
-        if (v && v.stolen && !v.soldUntil) { ack('theft-ack', v); break; } // idempotent retry
+        if (v && v.stolen && !v.soldUntil) {
+          ack('theft-ack', v, '|' + theftCondition(v.condition)); break; } // idempotent retry, server kind/heat/condition
+        if (v) { reject('theft-reject', id, 'cap'); break; } // never a duplicate id
         if (room.vehicles.length >= 16
             || room.vehicles.filter(v => v.stolen && !v.soldUntil).length >= 6) {
           reject('theft-reject', id, 'cap'); break;
         }
         const color = typeof data.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.color)
           ? data.color.toLowerCase() : '#8a8f94';
+        const condition = claimedCondition;
         v = { id, kind, pos: { x, y: 0, z },
           yaw: normalizeYaw(data.yaw), speed: 0, steer: 0,
           driver: null, passenger: null, color,
           plate: sanitizeText(data.plate, 12, 'VD-2026'), health: condition,
-          stolen: true, stolenBy: player.id, sourceId, heat, condition };
+          stolen: true, stolenBy: player.id, sourceId,
+          heat: theftHeat(kind, 'traffic', data.alarm, data.witnesses), condition };
         room.vehicles.push(v);
         room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
-        ack('theft-ack', v); peerNotice('theft-stolen', v);
+        ack('theft-ack', v, '|' + condition); peerNotice('theft-stolen', v, '|' + condition);
         break;
       }
       const v = room.vehicles.find(v => v.id === target);
@@ -1550,11 +1874,16 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
         }
         const already = !!v.stolen;
         v.stolen = true; v.stolenBy = v.stolenBy || player.id;
-        v.heat = Math.max(v.heat || 0, heat); v.condition = condition;
-        v.health = condition;
+        v.heat = Math.max(v.heat || 0,
+          theftHeat(v.kind, 'parked', data.alarm, data.witnesses));
+        // Condition cannot exceed actual health, nor repair an already
+        // recorded hot vehicle by re-claiming it.
+        v.condition = theftCondition(data.condition,
+          Math.min(v.health || 97, v.condition ?? 97));
+        v.health = Math.min(v.health || v.condition, v.condition);
         room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
-        ack('theft-ack', v);
-        if (!already) peerNotice('theft-stolen', v);
+        ack('theft-ack', v, '|' + v.condition);
+        if (!already) peerNotice('theft-stolen', v, '|' + v.condition);
         break;
       }
       if (!v.stolen) { reject('theft-reject', v.id, 'not-stolen'); break; }
@@ -1565,10 +1894,23 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
         if (!atShop || (!aboard && !near(v.pos.x, v.pos.z, 18)) || Math.abs(v.speed) > 4) {
           reject('theft-chop-reject', v.id, !atShop ? 'shop' : 'far'); break;
         }
+        // Server mirror of the client chop cooldown (life.ts
+        // CHOP_COOLDOWN_SEC=480). Without it a modified client standing
+        // at a chop shop could theft-spawn a fresh traffic car and chop
+        // it every second (verified: 4 sales in 1.2s), minting dirty
+        // money for itself and — with the partner aboard — partnerDirty
+        // on the honest partner. The in-RAM map survives progress-key
+        // FIFO eviction; the persisted progress key survives restarts.
+        const lastChop = Math.max(room.chopAt.get(player.id) || 0,
+          room.progress.get('chop:' + player.id)?.at || 0);
+        if (now - lastChop < 480_000) {
+          reject('theft-chop-reject', v.id, 'cooldown'); break;
+        }
         const partnerAboard = [v.driver, v.passenger]
           .some(id => id && id !== player.id);
         const partnerDirty = partnerAboard && isFiniteNumber(data.partnerDirty)
-          ? clamp(Math.round(data.partnerDirty), 0, maxPartnerDirty(v.kind)) : 0;
+          ? clamp(Math.round(data.partnerDirty), 0,
+              Math.min(maxPartnerDirty(v.kind), Math.floor(serverChopCap(v) / 2))) : 0;
         const sold = { ...v, pos: { ...v.pos } };
         if (/^veh-\d$/.test(v.id)) {
           v.soldUntil = now + 20 * 60_000; v.speed = 0; v.steer = 0;
@@ -1580,9 +1922,13 @@ function handleInteract(room: Room, client: Client, player: PlayerState, msg: Ex
           for (const p of room.players.values())
             if (p.vehicleId === v.id) p.vehicleId = null;
         }
+        room.chopAt.set(player.id, now);
+        if (room.progress.has('chop:' + player.id) || room.progress.size < MAX_PROGRESS_KEYS)
+          room.progress.set('chop:' + player.id, { by: player.id, at: now });
+        (room as any).progressDirty = true;
         room.dirtySinceRestore = true; room.updatedAt = now; scheduleSave();
-        ack('theft-chop-ack', sold, '|' + partnerDirty);
-        peerNotice('theft-chopped', sold, '|' + partnerDirty);
+        ack('theft-chop-ack', sold, '|' + partnerDirty + '|' + theftCondition(sold.condition));
+        peerNotice('theft-chopped', sold, '|' + partnerDirty + '|' + theftCondition(sold.condition), partnerDirty > 0);
         break;
       }
       // theft-impound (police bust / owner recovery)
@@ -1654,6 +2000,10 @@ function disconnectPlayer(room: Room, client: Client) {
 // Static compression: the bundle (~1.76MB), character GLBs (~2.4MB each)
 // and HDRI (~1.06MB) used to ship raw — brotli cuts them 48-72%, gzip
 // 43-69%, which is the single biggest first-load win on a slow link.
+// Preferred source is the build-time precompressed sibling
+// (scripts/precompress-dist.mjs, brotli q10 — ~5-9% smaller than the
+// runtime q6 below, zero first-request CPU after a spin-down); the
+// runtime path remains as fallback when no fresh sibling exists.
 // Compressed bodies are cached per file version (path+size+mtime), so the
 // ~30-60ms brotli-6 cost is paid once per deploy, not per player; the
 // cache is byte-capped so a spray of distinct files cannot grow it
@@ -1720,11 +2070,16 @@ async function compressedBody(
 // ws:/wss: (VITE_WS_URL may point at a separate game server; TURN/STUN
 // are not fetch-governed), and 'wasm-unsafe-eval' for the meshopt GLB
 // decoder. frame-ancestors/X-Frame-Options stop clickjacking embeds.
-const SECURITY_HEADERS = {
+const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'same-origin',
   'permissions-policy': 'microphone=(self), camera=(), geolocation=()',
   'x-frame-options': 'SAMEORIGIN',
+  // Assets (GLB/HDRI/bundle) are not embeddable cross-origin: stops
+  // hotlink bandwidth theft; the game has no popup/opener flow, so COOP
+  // same-origin costs nothing and isolates the browsing context.
+  'cross-origin-resource-policy': 'same-origin',
+  'cross-origin-opener-policy': 'same-origin',
   'content-security-policy': [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
@@ -1744,15 +2099,26 @@ const SECURITY_HEADERS = {
     "frame-ancestors 'self'",
   ].join('; '),
 };
+/** Per-request headers: HSTS only when the platform proxy says the
+ *  public leg was HTTPS (Render terminates TLS; a spoofed
+ *  X-Forwarded-Proto on a direct deployment only pins the spoofer's own
+ *  browser). Never send it on plain-http local dev. */
+function securityHeaders(req: { headers: Record<string, string | string[] | undefined> }): Record<string, string> {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https'
+    ? { ...SECURITY_HEADERS, 'strict-transport-security': 'max-age=31536000; includeSubDomains' }
+    : SECURITY_HEADERS;
+}
 const http = createServer(async (req, res) => {
+  const secHeaders = securityHeaders(req);
   let url: URL;
   try { url = new URL(req.url || '/', 'http://localhost'); }
-  catch { res.writeHead(400, SECURITY_HEADERS); res.end(); return; }
+  catch { res.writeHead(400, { ...secHeaders, 'cache-control': 'no-store' }); res.end(); return; }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { ...SECURITY_HEADERS, allow: 'GET, HEAD' }); res.end(); return;
+    res.writeHead(405, { ...secHeaders, allow: 'GET, HEAD', 'cache-control': 'no-store' }); res.end(); return;
   }
   if (url.pathname === '/health') {
-    res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'application/json; charset=utf-8' });
+    res.writeHead(200, { ...secHeaders, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     // Persistence status is mode/state only — never the Supabase URL/key.
     res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: true, rooms: rooms.size, persistentRooms: [...rooms.values()].filter(r => r.persistent).length, worldSnapshots: [...rooms.values()].filter(r => r.worldSnapshot).length, players: [...rooms.values()].reduce((a, r) => a + r.players.size, 0), persistence: persistenceStatus(), uptime: process.uptime() }));
     return;
@@ -1792,7 +2158,7 @@ const http = createServer(async (req, res) => {
     // encoding is part of the tag so a br body never validates a gzip one.
     const etag = `W/"${info.size}-${Math.round(info.mtimeMs)}-${encoding ?? 'id'}"`;
     const headers: Record<string, string> = {
-      ...SECURITY_HEADERS,
+      ...secHeaders,
       'content-type': types[ext] || 'application/octet-stream',
       'cache-control': cache, etag,
       ...(compressible ? { vary: 'Accept-Encoding' } : {}),
@@ -1807,7 +2173,18 @@ const http = createServer(async (req, res) => {
     let body: Buffer = raw;
     if (encoding) {
       try {
-        const packed = await compressedBody(realFile, info.size, info.mtimeMs, encoding, raw);
+        // Build-time sibling first: must be at least as new as the source
+        // (a hand-edited dist file must never serve stale compressed
+        // bytes) and actually smaller; anything else falls through to
+        // runtime compression of the bytes just read.
+        let packed: Buffer | null = null;
+        try {
+          const sibling = realFile + (encoding === 'br' ? '.br' : '.gz');
+          const sibInfo = await stat(sibling);
+          if (sibInfo.isFile() && sibInfo.mtimeMs >= info.mtimeMs
+            && sibInfo.size < raw.length) packed = await readFile(sibling);
+        } catch { /* no sibling: runtime compression below */ }
+        packed ??= await compressedBody(realFile, info.size, info.mtimeMs, encoding, raw);
         // Never ship a "compressed" body that is not actually smaller.
         if (packed.length < raw.length) {
           body = packed;
@@ -1819,12 +2196,15 @@ const http = createServer(async (req, res) => {
     res.writeHead(200, headers);
     res.end(req.method === 'HEAD' ? undefined : body);
   } catch {
-    if (!res.headersSent) res.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
+    if (!res.headersSent) res.writeHead(404, { ...secHeaders, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     res.end(req.method === 'HEAD' ? undefined : 'VELOURA đang chạy. Hãy dựng bản client hoặc dùng Vite dev.');
   }
 });
 http.headersTimeout = 10_000;
 http.requestTimeout = 30_000;
+// Bound simultaneous TCP connections (HTTP + upgraded WS): without it a
+// slowloris/socket flood exhausts FDs long before the WS budgets apply.
+http.maxConnections = clamp(Math.floor(Number(process.env.VELOURA_MAX_HTTP_CONNECTIONS)) || 2048, 64, 100000);
 
 // Payload cap must cover the largest legitimate client message: a join
 // carrying a full room backup (512 progress keys + shared world snapshot,
@@ -1836,19 +2216,75 @@ http.requestTimeout = 30_000;
 // tens of sockets, not thousands. Without a cap, unauthenticated socket
 // spam (each with a 256-message queue of up to 384KB frames) is a trivial
 // memory/FD exhaustion path, and per-socket join limits are bypassed by
-// simply opening more sockets. Per-IP identity uses the first
-// X-Forwarded-For hop when present (Render-style proxy: the socket peer
-// is the proxy for everyone, so peer-only counting would cap the whole
-// player base at one IP's budget); a direct deployment can spoof XFF to
-// evade the per-IP budget, but the global cap still bounds total damage.
+// simply opening more sockets. Per-IP identity comes from
+// X-Forwarded-For (Render-style proxy: the socket peer is the proxy for
+// everyone, so peer-only counting would cap the whole player base at
+// one IP's budget) — but the FIRST hop is attacker-controlled: a client
+// sending its own XFF header keeps it as hop 1 while the proxy appends
+// the real address after it, so first-hop counting let one machine
+// mint unlimited per-IP budgets (verified: 7 sockets under a cap of 4
+// with rotating spoofed first hops). The trustworthy entry is the one
+// appended by our own proxy: VELOURA_TRUSTED_PROXY_HOPS entries from
+// the right (default 1 = Render edge; 0 = ignore XFF entirely on a
+// direct deployment; 2 = e.g. Cloudflare in front of Render). The
+// entry must parse as an IP or the socket peer is used instead.
 const MAX_WS_CONNECTIONS = clamp(Math.floor(Number(process.env.VELOURA_MAX_WS_CONNECTIONS)) || 512, 16, 100000);
 const MAX_WS_PER_IP = clamp(Math.floor(Number(process.env.VELOURA_MAX_WS_PER_IP)) || 32, 4, 10000);
+const TRUSTED_PROXY_HOPS = (() => {
+  const n = Number(process.env.VELOURA_TRUSTED_PROXY_HOPS);
+  return process.env.VELOURA_TRUSTED_PROXY_HOPS === undefined || !Number.isFinite(n)
+    ? 1 : clamp(Math.floor(n), 0, 5);
+})();
 const wsPerIp = new Map<string, number>();
 const joinPerIp = new Map<string, { windowStart: number; count: number }>();
+const createPerIp = new Map<string, { windowStart: number; count: number }>();
 function clientIp(req: { headers: Record<string, string | string[] | undefined>; socket: { remoteAddress?: string } }): string {
+  const peer = req.socket.remoteAddress || 'unknown';
+  if (!TRUSTED_PROXY_HOPS) return peer.slice(0, 64);
   const xff = req.headers['x-forwarded-for'];
-  const first = (Array.isArray(xff) ? xff[0] : xff || '').split(',')[0].trim();
-  return (first || req.socket.remoteAddress || 'unknown').slice(0, 64);
+  const hops = (Array.isArray(xff) ? xff.join(',') : xff || '')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  const candidate = hops[hops.length - TRUSTED_PROXY_HOPS] || '';
+  return (isIP(candidate) ? candidate : peer).slice(0, 64);
+}
+/** Cross-site WebSocket hijacking guard: browsers always send Origin
+ *  on WS upgrades, so a page on another site must not be able to open
+ *  game sockets from a visitor's browser (room spam / code guessing
+ *  under the visitor's IP). Same-host origins pass (the shipped
+ *  single-service deployment), loopback origins pass for Vite dev
+ *  (5173 -> 8787), split deployments list their frontend origin in
+ *  VELOURA_ALLOWED_ORIGINS (comma-separated exact origins). Requests
+ *  with no Origin (non-browser clients, tests) are not a browser
+ *  drive-by and pass; the per-IP/global budgets still bound them. */
+const ALLOWED_ORIGINS = new Set((process.env.VELOURA_ALLOWED_ORIGINS || '')
+  .split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean));
+function originAllowed(req: { headers: Record<string, string | string[] | undefined> }): boolean {
+  const origin = req.headers.origin;
+  if (!origin || Array.isArray(origin)) return !origin;
+  let url: URL;
+  try { url = new URL(origin); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (ALLOWED_ORIGINS.has(url.origin)) return true;
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host && url.host.toLowerCase() === host) return true;
+  return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname.toLowerCase());
+}
+/** Room-creation budget per IP (create + restore-of-unknown-room):
+ *  persistent rooms write disk + Supabase rows with 30-day retention,
+ *  so unauthenticated creation is a storage-exhaustion / disk-eviction
+ *  vector (the persisted slice keeps only the 200 newest). 30/min is
+ *  far above any household's real create rate. */
+function createBudgetOk(ip: string, nowMs: number): boolean {
+  let entry = createPerIp.get(ip);
+  if (!entry || nowMs - entry.windowStart > 60000) {
+    entry = { windowStart: nowMs, count: 0 };
+    createPerIp.set(ip, entry);
+    if (createPerIp.size > 4096) {
+      for (const [k, v] of createPerIp) if (nowMs - v.windowStart > 60000) createPerIp.delete(k);
+      while (createPerIp.size > 4096) createPerIp.delete(createPerIp.keys().next().value!);
+    }
+  }
+  return ++entry.count <= 30;
 }
 const wss = new WebSocketServer({
   server: http, path: '/ws', maxPayload: 384 * 1024,
@@ -1866,6 +2302,7 @@ const wss = new WebSocketServer({
     zlibDeflateOptions: { level: 1 },
   },
   verifyClient: (info, done) => {
+    if (!originAllowed(info.req)) { done(false, 403, 'Origin not allowed'); return; }
     if (wss.clients.size >= MAX_WS_CONNECTIONS) { done(false, 503, 'Server busy'); return; }
     if ((wsPerIp.get(clientIp(info.req)) || 0) >= MAX_WS_PER_IP) { done(false, 429, 'Too many connections'); return; }
     done(true);
@@ -1973,6 +2410,7 @@ wss.on('connection', (ws, req) => {
         client = null;
       };
       if (msg.type === 'create') {
+        if (!createBudgetOk(ip, nowMs)) { sendError(ws, 'rate-limited', 'Tạo phòng quá nhiều lần. Hãy đợi một phút rồi thử lại.'); return; }
         if (rooms.size >= 5000) { sendError(ws, 'server-full', 'Máy chủ đang quá tải phòng. Hãy thử lại sau ít phút.'); return; }
         const chosen = typeof msg.code === 'string' && msg.code.trim()
           ? msg.code.trim().toUpperCase() : undefined;
@@ -2067,7 +2505,15 @@ wss.on('connection', (ws, req) => {
           ? tokenHash(msg.reconnectToken) : '';
         if (cloudRecord && restore
           && restoreSeatProof(restore, cloudRecord.players, presenterHash)) {
-          candidate = mergeRoomRestoreData(cloudRecord, restore) || cloudRecord;
+          candidate = guardClientRestoreOverKnown(
+            mergeRoomRestoreData(cloudRecord, restore) || cloudRecord,
+            cloudRecord, presenterHash, {
+              // Nobody is connected to a room that is not in RAM; the
+              // cloud record's host seat may carry a newer full record
+              // in which the partner seat was replaced.
+              allowSeatReplacement: restore.version > cloudRecord.version
+                && cloudRecord.players.some(p => p.host && p.tokenHash === presenterHash),
+            });
         } else candidate = cloudRecord || restore;
         if (!candidate) {
           sendError(ws, 'room-not-found', 'Không tìm thấy phòng. Kiểm tra lại mã, hoặc vào bằng máy/trình duyệt đã từng chơi phòng này để khôi phục.');
@@ -2075,6 +2521,9 @@ wss.on('connection', (ws, req) => {
         }
         // Same room cap as create: forged backups for distinct codes must
         // not grow RAM/tick load without bound through the restore path.
+        // Restoring an unknown room is room creation (disk + cloud row),
+        // so it draws from the same per-IP creation budget.
+        if (!createBudgetOk(ip, Date.now())) { sendError(ws, 'rate-limited', 'Tạo/khôi phục phòng quá nhiều lần. Hãy đợi một phút rồi thử lại.'); return; }
         if (rooms.size >= 5000) { sendError(ws, 'server-full', 'Máy chủ đang quá tải phòng. Hãy thử lại sau ít phút.'); return; }
         room = restoreRoom(candidate);
         restored = true;
@@ -2115,10 +2564,33 @@ wss.on('connection', (ws, req) => {
         if (usableCloud && usableRestore && restoreProven)
           candidate = mergeRoomRestoreData(usableCloud, usableRestore) || usableCloud;
         else candidate = usableCloud || (restoreProven ? usableRestore : null);
+        const anyoneConnected = [...room.players.values()].some(p => p.connected);
+        if (candidate && restoreProven && usableRestore) {
+          // Client backup contributed: union it with the RAM record first
+          // (progress/mission never regress), then guard it against the
+          // known room — seat proof is not content honesty (see
+          // guardClientRestoreOverKnown).
+          const knownRecord = roomRecord(room);
+          const presenterSeat = knownRecord.players.find(p => p.tokenHash === presenterHash);
+          const presenterIsFounding = !!presenterSeat
+            && presenterSeat.id === room.foundingHostId;
+          const backupNewer = usableRestore.version > room.version;
+          const coversKnownSeats = knownRecord.players.every(kp =>
+            usableRestore.players.some(p => p.id === kp.id && p.tokenHash === kp.tokenHash));
+          const restoreWindow = !!room.restoredAt
+            && Date.now() - room.restoredAt < 10 * 60_000 && !room.dirtySinceRestore;
+          candidate = guardClientRestoreOverKnown(
+            mergeRoomRestoreData(knownRecord, candidate) || candidate,
+            knownRecord, presenterHash, {
+              allowHostFields: presenterIsFounding && backupNewer
+                && restoreWindow && coversKnownSeats,
+              allowSeatReplacement: presenterIsFounding && backupNewer
+                && !anyoneConnected,
+            });
+        }
         if (usableCloud) room.cloudVersion = Math.max(room.cloudVersion, usableCloud.version);
         if (candidate && candidate.version > room.version) {
           const trusted = !!usableCloud || restoreProven;
-          const anyoneConnected = [...room.players.values()].some(p => p.connected);
           if (trusted && (!anyoneConnected
             || (room.restoredAt && Date.now() - room.restoredAt < 10 * 60_000 && !room.dirtySinceRestore))) {
             applyRestore(room, candidate);
@@ -2175,36 +2647,75 @@ wss.on('connection', (ws, req) => {
       }
       case 'lock':
         if (player.host) {
-          room.locked = msg.locked === true;
-          room.updatedAt = Date.now();
-          scheduleSave();
-          notice(room, room.locked ? 'Chủ phòng đã khóa phòng.' : 'Chủ phòng đã mở khóa phòng.');
+          // State always applies (a dropped unlock would strand the
+          // partner outside a room the host believes is open); only the
+          // notice + persistence write are throttled, since alternating
+          // lock at the flood cap broadcast + saved per message. The
+          // periodic 5s save persists the final state regardless.
+          if (room.locked !== (msg.locked === true)) {
+            room.locked = msg.locked === true;
+            room.updatedAt = Date.now();
+            if (Date.now() - client.lastLockAt >= 1000) {
+              client.lastLockAt = Date.now();
+              scheduleSave();
+              notice(room, room.locked ? 'Chủ phòng đã khóa phòng.' : 'Chủ phòng đã mở khóa phòng.');
+            }
+          }
         } else send(client, { type: 'notice', message: 'Chỉ chủ phòng mới khóa/mở khóa phòng được.' });
         break;
       case 'mic': player.mic = msg.mic === true; break;
-      case 'appearance':
-        player.appearance = sanitizeAppearance(msg.appearance);
-        room.updatedAt = Date.now();
-        scheduleSave();
+      case 'appearance': {
+        const next = sanitizeAppearance(msg.appearance);
+        if (JSON.stringify(next) !== JSON.stringify(player.appearance)) {
+          player.appearance = next;
+          // Alternating two appearances at the flood cap scheduled a
+          // disk/cloud save per message; the look applies instantly, the
+          // persistence write coalesces to one per 2s per client.
+          if (Date.now() - client.lastAppearanceSaveAt >= 2000) {
+            client.lastAppearanceSaveAt = Date.now();
+            room.updatedAt = Date.now();
+            scheduleSave();
+          }
+        }
         break;
+      }
       case 'ping':
         if (isFiniteNumber(msg.lastPing)) player.ping = clamp(Math.round(msg.lastPing), 0, 2000);
         if (isFiniteNumber(msg.t)) send(client, { type: 'pong', t: msg.t, serverTime: Date.now() });
         break;
       case 'signal': {
+        // Signal budget: voice negotiation bursts a few dozen ICE/offer/
+        // answer frames, but the global 90/s flood cap alone let a modified
+        // client relay up to ~90x32KB/s of SDP-shaped junk at the partner.
+        const nowSignal = Date.now();
+        if (nowSignal - client.signalWindowStart > 10000) {
+          client.signalWindowStart = nowSignal; client.signalCount = 0; client.signalBytes = 0;
+        }
+        const signalClient = client;
+        const signalLimited = () => {
+          if (nowSignal - signalClient.lastSignalNoticeAt > 10000) {
+            signalClient.lastSignalNoticeAt = nowSignal;
+            send(signalClient, { type: 'notice', message: 'Tín hiệu thoại/điểm đến quá nhanh, một phần đã bị chặn. Hãy đợi vài giây rồi thử lại.' });
+          }
+        };
+        if (++client.signalCount > 90) { signalLimited(); break; }
         // Voice (offer/answer/ice/bye) and the shared waypoint travel on the
         // same relay. Only the sanitized shape is forwarded — unknown kinds,
         // extra fields, non-finite/out-of-world waypoint coordinates and
         // oversized SDP/ICE are rejected instead of reaching the teammate.
-        if (JSON.stringify(msg.data ?? null).length > MAX_SIGNAL_BYTES) {
-          send(client, { type: 'notice', message: 'Tín hiệu quá lớn, đã bị chặn.' });
-          break;
-        }
+        // Sanitize BEFORE any size accounting: stringifying the raw payload
+        // first threw RangeError (stack overflow, error-log spam) on
+        // deep-nested JSON within the frame cap; the sanitizer only reads
+        // shallow fields, and its output is bounded by construction.
         const data = sanitizeSignalData(msg.data);
         if (!data) {
           send(client, { type: 'notice', message: 'Tín hiệu không hợp lệ, đã bị chặn.' });
           break;
         }
+        // Byte budget on the sanitized relay payload (safe to stringify:
+        // shallow, SDP/ICE already capped by the sanitizer).
+        client.signalBytes += JSON.stringify(data).length;
+        if (client.signalBytes > MAX_SIGNAL_BYTES_PER_WINDOW) { signalLimited(); break; }
         const peer = [...room.clients.values()].find(c => c.playerId !== client!.playerId && room.players.get(c.playerId)?.connected);
         if (!peer) {
           // Never fake success: the sender must know it went nowhere. A bye
@@ -2249,12 +2760,15 @@ wss.on('connection', (ws, req) => {
         // advance shared progress without overwriting the room's home.
         const nowSnap = Date.now();
         if (nowSnap - client.lastRoomSnapshotAt < 1500) break; // client throttles to ~4s/20s
+        // Stamp the throttle BEFORE sanitizing: invalid snapshots used
+        // to skip the stamp, so a client could force a full 384KB
+        // sanitize+merge attempt at the 90 msg/s flood cap.
+        client.lastRoomSnapshotAt = nowSnap;
         const incoming = sanitizeRoomWorldSnapshot(msg.snapshot);
         if (!incoming || (incoming.roomCode && incoming.roomCode !== room.code)) {
           send(client, { type: 'notice', message: 'Bản lưu tiến trình phòng không hợp lệ, đã bị chặn.' });
           break;
         }
-        client.lastRoomSnapshotAt = nowSnap;
         incoming.roomCode = room.code;
         const storedUid = room.worldSnapshot?.housing?.uid || '';
         const allowHousing = player.host
@@ -2263,10 +2777,16 @@ wss.on('connection', (ws, req) => {
         const { snapshot: merged, conflicts } = mergeRoomWorldSnapshot(
           room.worldSnapshot, incoming, { allowHousing });
         room.worldSnapshot = merged;
-        room.updatedAt = nowSnap;
-        room.dirtySinceRestore = true;
-        scheduleSave();
         const afterKey = roomWorldSnapshotKey(merged);
+        // An unchanged periodic snapshot must not touch updatedAt / dirty /
+        // disk+cloud saves: clients re-send every few seconds forever, and
+        // each one used to schedule a persistence write (and refresh the
+        // retention clock) despite zero shared-state change.
+        if (afterKey !== beforeKey) {
+          room.updatedAt = nowSnap;
+          room.dirtySinceRestore = true;
+          scheduleSave();
+        }
         if (afterKey !== beforeKey) {
           const peer = connectedPeer(room, client.playerId);
           if (peer) send(peer, { type: 'room-snapshot', snapshot: maskedWorldSnapshot(room, peer.playerId, merged) });
@@ -2310,6 +2830,12 @@ wss.on('connection', (ws, req) => {
           player.mic = false;
           clearVehicleSeats(room, player.id);
           player.vehicleId = null;
+          // Same teardown as disconnect/remove: a stale swap intent or
+          // hide-and-seek round involving the leaver otherwise masked
+          // the (claimable) seat and blocked a new round until expiry.
+          if (room.swapIntent?.playerId === player.id) room.swapIntent = undefined;
+          if (room.hideSeek && (room.hideSeek.seeker === player.id || room.hideSeek.hider === player.id))
+            room.hideSeek = undefined;
           room.leftPlayers.add(player.id);
           room.bothReadyNotified = false;
           room.updatedAt = Date.now();
@@ -2382,7 +2908,12 @@ setInterval(() => {
     }
     if (recipients.length) {
       reviveSoldVehicles(room, now);
-      const includeProgress = tickCount % 30 === 0 || room.progress.size <= 64
+      // Small key sets (early room, <=256B serialized) still ride every
+      // tick so a client's latest snapshot is self-contained; larger sets
+      // are the bandwidth problem and go cadence/change-only above.
+      let progressBytes = 0;
+      for (const k of room.progress.keys()) progressBytes += k.length + 3;
+      const includeProgress = tickCount % 30 === 0 || progressBytes <= 256
         || recipients.some(c => c.needsProgress);
       // Recipient copies differ only when hide-and-seek masking applies to
       // the seeker; everyone else shares one build + one stringify.

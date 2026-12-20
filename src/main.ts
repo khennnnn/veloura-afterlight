@@ -3,14 +3,32 @@ import { assetUrl } from './core/assetVersion';
 import { Game } from './game/Game';
 import { navArrowRotation, compassBearingDeg, clampNavPoint } from './game/nav';
 import { VEHICLES, type VehicleKind } from './entities/vehicle';
-import { JOBS, MINIGAMES, HOMES, FURNITURE } from './game/content';
+import { JOBS, MINIGAMES, HOMES, FURNITURE, SIDE_MISSIONS } from './game/content';
 import { CLOTHING, BANKS, HOSPITALS, CLOTHING_SHOP, treatmentCost, launderQuote } from './game/life';
-import { DISTRICTS } from './world/city';
-import { NPCS } from './world/npc';
+import { DISTRICTS, CityBuilder } from './world/city';
+import { Environment } from './world/environment';
+import * as THREE from 'three';
+import { NPCS, NPCSystem } from './world/npc';
 import type { Appearance } from '../shared/protocol';
-import { exposureForTime, effectivePixelRatio } from './core/systems';
+import { exposureForTime, effectivePixelRatio, KEYBIND_ACTIONS, KEYBIND_DEFAULTS, isBindableKey, keyLabel, remapKeyText, sanitizeKeybinds, type KeybindAction } from './core/systems';
 import { lockPointer } from './core/foundation';
 
+// Round7 eval slicing: this module used to evaluate in one task with
+// the three/Game graph (2.8s longtask at 4x CPU throttle — menu frozen,
+// clicks/typing queued behind it). boot.ts now evaluates three and the
+// Game graph as separate stages, and the checkpoints below yield a
+// macrotask between UI-wiring sections so the browser can paint and
+// handle input (and world-boot slices can run) while wiring finishes.
+// Order is unchanged; menu clicks are recorded + blocked by the
+// index.html early-click queue until __velouraReady at the end, and
+// every rAF/interval starter below only references consts defined
+// before it, so a yield can never expose half-wired UI to input.
+const yieldMain=():Promise<void>=>new Promise(resolve=>{
+ if(typeof MessageChannel!=='undefined'){const ch=new MessageChannel();
+  ch.port1.onmessage=()=>resolve();ch.port2.postMessage(0);}
+ else setTimeout(resolve,0);});
+performance.mark('veloura:ui-start');
+await yieldMain();
 const app=document.getElementById('app')!;
 const el=(html:string)=>{const d=document.createElement('div');d.innerHTML=html;return d.firstElementChild as HTMLElement;};
 // Cinematic menu backdrop: sharp pre-rendered still declared in
@@ -34,7 +52,22 @@ if(!menuBackdrop.isConnected)app.appendChild(menuBackdrop);
 // and leave a pretty menu whose buttons sat on "Đang tải…" forever.
 // Say what happened and offer the only real remedy.
 let game:Game;
-try{game=new Game(app);}
+try{
+ // Staged construction (round7): environment (sky/sea/canvas IBL),
+ // city/NPC shells, WebGL context and Game wiring each get their own
+ // task; measured as one task they were a 1.2s longtask at 4x throttle.
+ await yieldMain();
+ const env=new Environment();
+ performance.mark('veloura:game-env');
+ await yieldMain();
+ const city=new CityBuilder();const npcs=new NPCSystem(undefined,true);
+ performance.mark('veloura:game-shells');
+ await yieldMain();
+ const renderer=new THREE.WebGLRenderer({antialias:true,stencil:false,powerPreference:'high-performance'});
+ performance.mark('veloura:game-renderer-created');
+ await yieldMain();
+ performance.mark('veloura:game-ctor-start');
+ game=new Game(app,{env,city,npcs,renderer});}
 catch(err){
  (window as any).__velouraFatal=true;
  console.error('[veloura] WebGL/game init failed',err);
@@ -55,8 +88,21 @@ catch(err){
 // briefly holds slices), so entering needs no loading screen — the
 // entry click boosts the build to finish behind the intro instead.
 game.setBootBudget(2);
+performance.mark('veloura:game-constructed');
+await yieldMain();
 // No crossfade: backdrop stays for the whole menu session.
 const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+// Safe localStorage: private mode / blocked site data / quota makes
+// getItem/setItem THROW (Safari private, enterprise policy). Unguarded
+// reads used to crash boot (recent-room label, intro toggle, settings
+// sync at module eval) and block every entry (playEntryIntro rejected
+// into runEntry's error screen). Storage trouble must degrade to
+// "preference not remembered", never to a dead menu or lost entry.
+const lsGet=(k:string):string|null=>{try{return localStorage.getItem(k);}catch{return null;}};
+const lsSet=(k:string,v:string):boolean=>{try{localStorage.setItem(k,v);return true;}catch{return false;}};
+const lsRemove=(k:string):void=>{try{localStorage.removeItem(k);}catch{/* blocked storage: nothing to remove */}};
+const ROOM_CODE_RE=/^[A-HJ-NP-Z2-9]{6}$/;
+const normRoomCode=(v:unknown):string=>{const c=typeof v==='string'?v.trim().toUpperCase():'';return ROOM_CODE_RE.test(c)?c:'';};
 // Bộ icon line nguyên bản vẽ tay cho VELOURA (stroke 24×24, không emoji, không icon font).
 const ICONS:Record<string,string>={
  phone:'<rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M10.2 18.6h3.6"/>',
@@ -136,9 +182,11 @@ function showMobileGate(){
  // Forward can resurrect the gate over gameplay: pause + release the
  // cursor like credits, or the close button is unreachable.
  if(game.playing){game.paused=true;document.exitPointerLock?.();}
+ syncOverlayAudio();
  focusFirst(mobileGate);}
 function hideMobileGate(){syncHistoryClose('mobileGate');mobileGate.classList.remove('open');
  game.paused=game.playing&&anyOverlayOpen();
+ syncOverlayAudio();
  restoreFocus(mobileGate);
  if(game.playing&&!game.paused)relock();}
 function mobileGateBlocks(){
@@ -201,6 +249,12 @@ function focusablesIn(m:HTMLElement):HTMLElement[]{
 function focusFirst(m:HTMLElement){
  const list=focusablesIn(m);
  (list[0]||m.querySelector<HTMLElement>('.panel')||m).focus({preventScroll:true});}
+/** Locked dialogs (story choice, home invite) open mid-gameplay while
+ * Space may still be held (drift/brake/jump): focusing the first action
+ * button lets the Space keyup "click" it and pick an option the player
+ * never read. Focus the panel instead; Tab still reaches the options. */
+function focusPanel(m:HTMLElement){
+ (m.querySelector<HTMLElement>('.panel')||m).focus({preventScroll:true});}
 function restoreFocus(m:HTMLElement){
  const opener=dialogOpener.get(m);dialogOpener.delete(m);
  const backToGame=game.playing&&!anyOverlayOpen();
@@ -224,30 +278,52 @@ function trapDialogTab(e:KeyboardEvent):boolean{
 const settings=modal('settings','Cài đặt',`<div class="grid">
 <label>Chất lượng đồ họa<select id="quality"><option value="auto">Tự động</option><option value="potato">Potato</option><option value="verylow">Very Low</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option><option value="cinematic">Cinematic</option><option value="custom">Tùy chỉnh</option></select></label>
 <label>Giới hạn FPS<select id="fpsCap"><option value="0">Không giới hạn</option><option>30</option><option>45</option><option>60</option><option>75</option><option>90</option><option>120</option><option>144</option></select></label>
+<label><span>Âm lượng tổng <output id="masterVolOut" for="masterVol"></output></span><input id="masterVol" type="range" min="0" max="1" step=".05"></label>
+<label><span>Tắt tiếng game (phím N)</span><input id="muteToggle" type="checkbox"></label>
 <label><span>Nhạc nền <output id="musicVolOut" for="musicVol"></output></span><input id="musicVol" type="range" min="0" max="1" step=".05"></label><label><span>Hiệu ứng <output id="sfxVolOut" for="sfxVol"></output></span><input id="sfxVol" type="range" min="0" max="1" step=".05"></label>
+<label><span>Âm thanh môi trường <output id="ambientVolOut" for="ambientVol"></output></span><input id="ambientVol" type="range" min="0" max="1" step=".05"></label>
 <label><span>Âm lượng trò chuyện <output id="voiceVolOut" for="voiceVol"></output></span><input id="voiceVol" type="range" min="0" max="1" step=".05" value=".85"></label>
-<label>Kiểu trò chuyện<select id="voiceMode"><option value="party">Cùng phòng (luôn nghe rõ)</option><option value="proximity">Theo khoảng cách</option></select></label>
-<label>Micro<select id="micDevice"><option value="">Mặc định của hệ thống</option></select></label>
+<label>Kiểu trò chuyện<select id="voiceMode"><option value="party">Cùng phòng</option><option value="proximity">Theo khoảng cách</option></select></label>
+<label>Micro<select id="micDevice"><option value="">Mặc định hệ thống</option></select></label>
 <label><span>Giữ phím T để nói</span><input id="voicePtt" type="checkbox"></label>
 <label><span>Độ nhạy chuột <output id="sensOut" for="sens"></output></span><input id="sens" type="range" min=".4" max="1.8" step=".1"></label>
 <label><span>Rung camera khi lái</span><input id="shake" type="checkbox"></label>
+<label><span>Hỗ trợ nhịp chậm (kim/vùng xanh, câu cá, ghi nhớ)</span><input id="slowTiming" type="checkbox"></label>
+<label><span>Đảo chiều dọc chuột (Invert Y)</span><input id="invertY" type="checkbox"></label>
+<label><span>Góc nhìn FOV <output id="fovOut" for="fov"></output></span><input id="fov" type="range" min="50" max="90" step="1"></label>
+<label><span>Cỡ chữ phụ đề <output id="subtitleSizeOut" for="subtitleSize"></output></span><input id="subtitleSize" type="range" min=".8" max="1.6" step=".1"></label>
+<label><span>Màu mục tiêu thân thiện mù màu (xanh dương, phân biệt bằng hình)</span><input id="colorblindObjective" type="checkbox"></label>
 <label><span>Giới thiệu KVC STUDIO khi vào game</span><input id="introToggle" type="checkbox" checked></label>
 <label>Thời gian<select id="timeSel"><option value="6.2">Bình minh</option><option value="12">Buổi trưa</option><option value="17.35">Hoàng hôn</option><option value="21">Ban đêm</option><option value="22.5">Đêm mưa</option></select></label>
 <label>Thời tiết<select id="weatherSel"><option value="nắng nhẹ">Nắng nhẹ</option><option value="nhiều mây">Nhiều mây</option><option value="mưa nhẹ">Mưa nhẹ</option><option value="mưa lớn">Mưa lớn</option><option value="bão">Bão</option></select></label></div>
 <div class="settings-section"><div class="field-label">Tiến trình & sao lưu phòng</div>
 <div class="row"><button id="exportBackup" class="secondary">Xuất sao lưu</button><button id="importBackupBtn" class="secondary">Nhập sao lưu</button><input id="importBackupFile" type="file" accept=".json,application/json" hidden aria-label="Chọn file sao lưu phòng"></div>
 <p class="small" id="backupHint">Phòng lưu dài hạn — mai vào lại cùng mã. Xuất file để giữ bản sao riêng.</p></div>
+<div id="customQuality" class="settings-section hidden"><div class="field-label">Đồ họa tùy chỉnh (áp dụng ngay, lưu tự động)</div>
+<div class="grid">
+<label><span>Tỉ lệ dựng hình <output id="cqScaleOut"></output></span><input id="cqScale" data-cq="scale" type="range" min=".35" max="1.5" step=".05"></label>
+<label><span>Chi tiết xa (m) <output id="cqLodOut"></output></span><input id="cqLod" data-cq="lod" type="range" min="60" max="600" step="10"></label>
+<label>Bóng đổ<select id="cqShadow" data-cq="shadow"><option value="0">Tắt</option><option value="512">512 px</option><option value="768">768 px</option><option value="1024">1024 px</option><option value="1536">1536 px</option><option value="2048">2048 px</option><option value="3072">3072 px</option><option value="4096">4096 px</option></select></label>
+<label>Khử răng cưa MSAA<select id="cqMsaa" data-cq="msaa"><option value="0">Tắt</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select></label>
+<label><span>Hạt hiệu ứng <output id="cqParticlesOut"></output></span><input id="cqParticles" data-cq="particles" type="range" min="0" max="2" step=".05"></label>
+<label><span>Mật độ cây/cỏ <output id="cqVegetationOut"></output></span><input id="cqVegetation" data-cq="vegetation" type="range" min="0" max="1.5" step=".05"></label>
+<label><span>Quầng sáng (bloom) <output id="cqBloomOut"></output></span><input id="cqBloom" data-cq="bloom" type="range" min="0" max="1" step=".02"></label>
+<label><span>Hậu kỳ (post)</span><input id="cqPost" data-cq="post" type="checkbox"></label>
+<label><span>Đổ bóng góc (AO)</span><input id="cqAo" data-cq="ao" type="checkbox"></label>
+<label><span>Phản chiếu môi trường</span><input id="cqReflection" data-cq="reflection" type="checkbox"></label>
+</div>
+<p class="small">Tỉ lệ dựng hình dưới 1 sẽ làm hình mờ hơn để đổi lấy FPS — chỉ hạ khi máy thật sự đuối. Tắt hậu kỳ là cách giảm tải mạnh nhất mà vẫn giữ hình nét.</p></div>
 <p id="qualityInfo" class="quality-info" aria-live="polite"></p>
 <p id="benchmarkInfo" class="quality-info" aria-live="polite"></p>
+<div id="benchmarkHistory" class="quality-info" aria-live="polite"></div>
 <p class="small">Tự động giữ thời gian khung hình ổn định theo ngân sách cứng của từng mức (lệnh vẽ/tam giác/p95): quá tải sẽ cắt chi tiết xa/hạt/cây/bóng trước khi FPS tụt; dưới 49 FPS trong 1,6 giây giảm một mức, dưới 35 giảm nhanh sau 0,8 giây, dưới 24 giảm hai mức sau 0,6 giây. Ổn định trên 57 trong 12 giây mới thử nâng, không quay lại mức vừa tụt trong 90 giây. Low/Medium luôn dựng hình đúng độ phân giải màn hình — mượt bằng cắt hậu kỳ/bóng/chi tiết xa, không làm mờ hình.</p>
-<div class="settings-section"><div class="field-label">Phím điều khiển</div>
+<div class="settings-section"><div class="field-label">Phím chính (bấm vào phím rồi bấm phím mới; Esc để hủy)</div>
+<div class="keybind-remap" id="keybindRemap"></div>
+<div class="row"><button id="keybindReset" class="ghost">Đặt lại phím mặc định (WASD · E · F · Space · Shift)</button></div>
+<p class="small">Chỉ đổi được phím chữ chưa dùng cho việc khác, Space và Shift — phím mũi tên luôn di chuyển được, Ctrl ngồi xổm và các phím Tab/M/V/T/N/H/G/Q/R/B/C giữ nguyên để không mất chức năng.</p>
 <ul class="keybinds">
-<li><kbd>W A S D</kbd> / <kbd>←↑↓→</kbd> Di chuyển · lái xe</li>
-<li><kbd>Shift</kbd> Chạy nhanh</li>
+<li><kbd>←↑↓→</kbd> Di chuyển · lái xe (luôn dùng được)</li>
 <li><kbd>Ctrl</kbd> Ngồi xổm</li>
-<li><kbd>Space</kbd> Nhảy · phanh tay khi lái</li>
-<li><kbd>E</kbd> Tương tác</li>
-<li><kbd>F</kbd> Lên / xuống xe</li>
 <li><kbd>Tab</kbd> Điện thoại LUMA</li>
 <li><kbd>M</kbd> Mở bản đồ</li>
 <li><kbd>V</kbd> Bật / tắt mic</li>
@@ -265,12 +341,18 @@ const settings=modal('settings','Cài đặt',`<div class="grid">
 <li><kbd>Esc</kbd> Tạm dừng / đóng lớp trên cùng</li>
 </ul></div>
 <div class="row"><button id="creditsBtn2" class="ghost">Xem ghi công</button><button id="replayIntro" class="ghost">Xem lại giới thiệu</button></div>
-<div class="row"><button id="applyEnv">Áp dụng thời gian/thời tiết</button><button id="benchmark" class="secondary">Đo hiệu năng 5 giây</button><button id="debugBtn" class="ghost">Lớp gỡ lỗi (F3)</button></div>`);
+<div class="row"><button id="applyEnv">Áp dụng thời gian/thời tiết</button><button id="benchmark" class="secondary">Đo hiệu năng 5 giây</button><button id="clearBenchmarkHistory" class="ghost hidden">Xóa lịch sử đo</button><button id="debugBtn" class="ghost">Lớp gỡ lỗi (F3)</button></div>`);
+performance.mark('veloura:ui-settings');
+await yieldMain();
 const customize=modal('customize','Tùy chỉnh nhân vật',`<div class="grid" id="customGrid"></div><p class="small">Thay đổi được đồng bộ cho đồng đội trong phòng. Bộ trang phục được lưu tự động.</p>`);
+performance.mark('veloura:ui-garage');
+await yieldMain();
 const garage=modal('garage','Gara VELOURA',`<p class="small" id="garageNote">Gara hợp pháp chỉ lưu/độ xe bạn sở hữu. Xe bẩn lấy từ người dân không vào gara được — chỉ bán tháo ở xưởng kín để lấy tiền bẩn.</p><div class="grid" id="garageGrid"></div><h3>Tùy chỉnh xe sở hữu</h3><div class="row"><select id="garageKind" aria-label="Xe sở hữu để tùy chỉnh"></select><input id="carColor" type="color" value="#b64f3d" aria-label="Màu xe"><input id="plate" maxlength="10" value="VD-2026" autocomplete="off" spellcheck="false" aria-label="Biển số xe"><button id="applyCar">Áp dụng màu/biển số</button></div>
 <div class="row" style="margin-top:10px"><button data-up="engine" class="secondary">Nâng động cơ</button><button data-up="brake" class="secondary">Nâng phanh</button><button data-up="tire" class="secondary">Nâng lốp</button><button data-up="suspension" class="secondary">Tinh chỉnh treo</button></div>`);
 const APPS:[string,string,string][]=[['Bản đồ','map','t-moss'],['Nhiệm vụ','flag','t-brass'],['Công việc','job','t-slate'],['Gara','car','t-clay'],['Nhà đất','home','t-sand'],['Ví','wallet','t-pine'],['Máy ảnh','camera','t-steel'],['Thời tiết','weather','t-sky'],['Thành tích','trophy','t-gold'],['Mời bạn','invite','t-plum'],['Hoạt động đôi','duo','t-teal'],['Thời trang','shirt','t-clay'],['Sức khỏe','heart','t-clay'],['Phi vụ','mask','t-slate'],['Cài đặt','gear','t-grey']];
 const appButton=(name:string,ic:string,tint:string)=>`<button class="app-icon" data-app="${name}" aria-label="Mở ứng dụng ${name}"><span class="app-tile ${tint}">${icon(ic)}${name==='Nhiệm vụ'?'<i class="app-badge" id="badgeMission" hidden></i>':''}</span><span class="app-name">${name}</span></button>`;
+performance.mark('veloura:ui-phone-dom');
+await yieldMain();
 const phone=el(`<section id="phone" class="panel" aria-label="Điện thoại LUMA OS"><div class="phone-notch" aria-hidden="true"></div>
 <div class="phone-status"><span id="phoneClock">17:35</span><span class="phone-brand">LUMA OS</span>
 <span class="phone-status-icons" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="14" width="2.6" height="5" rx=".8"/><rect x="7.4" y="11" width="2.6" height="8" rx=".8"/><rect x="11.8" y="8" width="2.6" height="11" rx=".8"/><rect x="16.2" y="5" width="2.6" height="14" rx=".8" opacity=".35"/></svg><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10.5a12 12 0 0 1 16 0M6.8 13.8a8 8 0 0 1 10.4 0"/><circle cx="12" cy="17.6" r="1.3" fill="currentColor" stroke="none"/></svg><svg viewBox="0 0 28 24" fill="none" stroke="currentColor"><rect x="2.5" y="7.5" width="20" height="9.5" rx="2.6"/><rect x="4.5" y="9.5" width="13" height="5.5" rx="1.2" fill="currentColor" stroke="none"/><path d="M25 10.8v3" stroke-linecap="round"/></svg></span></div>
@@ -285,6 +367,8 @@ const phone=el(`<section id="phone" class="panel" aria-label="Điện thoại LU
 <div id="phoneSheet"><div class="sheet-head"><button id="phoneBack" aria-label="Quay lại màn hình chính">${icon('back')}</button><b id="phoneAppTitle">LUMA OS</b><span class="sheet-spacer"></span></div>
 <div id="phoneBody" class="small">LUMA OS sẵn sàng.</div></div>
 <div class="phone-homebar" aria-hidden="true"></div></section>`);app.appendChild(phone);
+performance.mark('veloura:ui-phone');
+await yieldMain();
 const debugPanel=modal('debugPanel','Công cụ phát triển (F3)',`<div class="grid">${DISTRICTS.map(d=>`<button class="secondary" data-tp="${d.name}">Dịch chuyển: ${d.name}</button>`).join('')}
 <button class="secondary" data-env="dawn">Bình minh</button><button class="secondary" data-env="noon">Buổi trưa</button><button class="secondary" data-env="sunset">Hoàng hôn</button><button class="secondary" data-env="night">Ban đêm</button><button class="secondary" data-env="rain">Đêm mưa</button>
 <button class="secondary" data-net="0">Mạng bình thường</button><button class="secondary" data-net="120">Trễ +120ms/chiều</button><button class="secondary" data-net="300">Trễ +300ms/chiều, mất gói 8%</button>
@@ -297,6 +381,8 @@ const subtitle=el(`<div id="subtitle" aria-live="polite"><b id="subtitleName"></
 const pause=modal('pause','Tạm dừng',`<div class="col"><button id="resume">Tiếp tục chơi</button><button id="pauseAbandon" class="secondary hidden">Bỏ sự kiện / nhiệm vụ hiện tại (G)</button><button id="pauseSettings" class="secondary">Cài đặt</button><button id="pauseCustomize" class="secondary">Tùy chỉnh nhân vật</button><button id="saveNow" class="secondary">Lưu tiến trình ngay</button><button id="exportBackupPause" class="secondary">Xuất bản sao lưu</button><button id="quit" class="ghost">Về menu chính (giữ phòng, mai vào lại cùng mã)</button><button id="forgetRoomPause" class="ghost danger">Rời hẳn / xóa ghế của tôi khỏi phòng</button></div>`);
 
 const $=(s:string,r:ParentNode=document)=>r.querySelector(s) as HTMLElement;const input=(s:string)=>$(s) as HTMLInputElement;const select=(s:string)=>$(s) as HTMLSelectElement;
+performance.mark('veloura:ui-modals');
+await yieldMain();
 // ---- KVC STUDIO intro / outro / credits ----
 // Lightweight by design: one overlay, CSS opacity/transform only (GPU
 // compositor), no canvas/video/particles. Shows when ENTERING the game
@@ -325,133 +411,50 @@ const introEl=el(`<div id="intro" class="hidden" role="dialog" aria-label="Giớ
 </div>`);
 app.appendChild(introEl);
 let introRaf=0;let introTimer=0;
-// Original cinematic audio, synthesized live (no samples): piano-like
-// partials, a detuned string pad, a soft filtered whoosh and a light
-// shimmer, through a short generated reverb. A few dozen nodes for ~4s,
-// then the context closes — no standing cost. Respects the music volume
-// (0 = silent). If autoplay is blocked, the motif waits politely for the
-// first interaction and only plays if its overlay is still on screen.
-type CinematicScore={pad:number[];piano:[number,number,number][];
- whooshAt:number;shimmerAt:number;dur:number};
-const INTRO_SCORE:CinematicScore={
- pad:[110,164.81,246.94,329.63],
- piano:[[440,1.9,.5],[554.37,2.45,.42],[659.25,3.05,.55],[987.77,3.9,.3]],
- whooshAt:1.55,shimmerAt:1.9,dur:6.4};
-const OUTRO_SCORE:CinematicScore={
- pad:[146.83,220,293.66,369.99],
- piano:[[587.33,.15,.5],[493.88,.85,.44],[440,1.55,.5],[329.63,2.35,.4],[220,3.1,.34]],
- whooshAt:0,shimmerAt:.15,dur:5.2};
-let pendingCinematic:{score:CinematicScore;kind:'intro'|'outro'}|null=null;
-function cinematicSound(score:CinematicScore,kind:'intro'|'outro'){
- const music=Math.max(0,Math.min(1,Number(game.save.settings.music)||0));
- if(music<=0)return;
- try{
-  const AC=(window as any).AudioContext||(window as any).webkitAudioContext;
-  if(!AC)return;const ctx=new AC();
-  if(ctx.state==='suspended'){
-   ctx.resume().catch(()=>{});
-   if(ctx.state==='suspended'){
-    pendingCinematic={score,kind};
-    const onGesture=()=>{
-     removeEventListener('pointerdown',onGesture,true);
-     removeEventListener('keydown',onGesture,true);
-     const pending=pendingCinematic;pendingCinematic=null;
-     if(!pending)return;
-     const stillOn=pending.kind==='intro'
-      ?!introEl.classList.contains('hidden')
-      :creditsModal.classList.contains('open');
-     ctx.close().catch(()=>{});
-     if(stillOn)cinematicSound(pending.score,pending.kind);};
-    addEventListener('pointerdown',onGesture,true);
-    addEventListener('keydown',onGesture,true);
-    return;}}
-  const t0=ctx.currentTime+.03;
-  const master=ctx.createGain();
-  master.gain.value=.5*(.25+.75*music);
-  master.connect(ctx.destination);
-  // Short generated impulse reverb (wet send).
-  const verb=ctx.createConvolver();
-  const vlen=Math.floor(ctx.sampleRate*1.4);
-  const vbuf=ctx.createBuffer(2,vlen,ctx.sampleRate);
-  for(let ch=0;ch<2;ch++){const d=vbuf.getChannelData(ch);
-   for(let i=0;i<vlen;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/vlen,2.6);}
-  verb.buffer=vbuf;
-  const wet=ctx.createGain();wet.gain.value=.22;
-  verb.connect(wet).connect(master);
-  const send=(node:AudioNode)=>{node.connect(master);node.connect(verb);};
-  // String pad: detuned saws through a slow lowpass swell.
-  const padFilter=ctx.createBiquadFilter();
-  padFilter.type='lowpass';padFilter.Q.value=.4;
-  padFilter.frequency.setValueAtTime(520,t0);
-  padFilter.frequency.linearRampToValueAtTime(980,t0+score.dur*.55);
-  padFilter.frequency.linearRampToValueAtTime(620,t0+score.dur);
-  const padGain=ctx.createGain();
-  padGain.gain.setValueAtTime(0,t0);
-  padGain.gain.linearRampToValueAtTime(.045,t0+1.1);
-  padGain.gain.setValueAtTime(.045,t0+score.dur-1.4);
-  padGain.gain.linearRampToValueAtTime(0,t0+score.dur);
-  padFilter.connect(padGain);send(padGain);
-  for(const freq of score.pad)for(const det of[-5,5]){
-   const o=ctx.createOscillator();o.type='sawtooth';
-   o.frequency.value=freq;o.detune.value=det;
-   o.connect(padFilter);o.start(t0);o.stop(t0+score.dur+.1);}
-  // Piano-like notes: fundamental + decaying harmonics, fast attack.
-  for(const [freq,at,vel] of score.piano){
-   const start=t0+at;
-   for(const [mult,amp,dec] of [[1,1,2.6],[2,.42,1.5],[3,.16,.8],[4.02,.06,.4]] as const){
-    const o=ctx.createOscillator();o.type=mult===1?'triangle':'sine';
-    o.frequency.value=freq*mult;
-    const g=ctx.createGain();
-    g.gain.setValueAtTime(0,start);
-    g.gain.linearRampToValueAtTime(.14*vel*amp,start+.008);
-    g.gain.exponentialRampToValueAtTime(.0001,start+dec);
-    o.connect(g);send(g);o.start(start);o.stop(start+dec+.1);}}
-  // Subtle whoosh: bandpassed noise sweeping up as the light opens.
-  const nlen=Math.floor(ctx.sampleRate*1.3);
-  const nbuf=ctx.createBuffer(1,nlen,ctx.sampleRate);
-  const nd=nbuf.getChannelData(0);
-  for(let i=0;i<nlen;i++)nd[i]=Math.random()*2-1;
-  const noise=ctx.createBufferSource();noise.buffer=nbuf;
-  const bp=ctx.createBiquadFilter();bp.type='bandpass';bp.Q.value=1.1;
-  const wt=t0+score.whooshAt;
-  bp.frequency.setValueAtTime(380,wt);
-  bp.frequency.exponentialRampToValueAtTime(2300,wt+.55);
-  bp.frequency.exponentialRampToValueAtTime(640,wt+1.2);
-  const ng=ctx.createGain();
-  ng.gain.setValueAtTime(0,wt);
-  ng.gain.linearRampToValueAtTime(.028,wt+.5);
-  ng.gain.linearRampToValueAtTime(0,wt+1.25);
-  noise.connect(bp).connect(ng);send(ng);
-  noise.start(wt);noise.stop(wt+1.3);
-  // Light shimmer at the reveal.
-  const st=t0+score.shimmerAt;
-  for(const [freq,at] of [[1318.5,0],[1760,.09],[2637,.2]] as const){
-   const o=ctx.createOscillator();o.type='sine';o.frequency.value=freq;
-   const g=ctx.createGain();
-   g.gain.setValueAtTime(0,st+at);
-   g.gain.linearRampToValueAtTime(.016,st+at+.05);
-   g.gain.exponentialRampToValueAtTime(.0001,st+at+1.1);
-   o.connect(g);send(g);o.start(st+at);o.stop(st+at+1.2);}
-  setTimeout(()=>ctx.close().catch(()=>{}),(score.dur+1.6)*1000);
- }catch{/* sound is decoration, never a blocker */}}
-function introSound(){cinematicSound(INTRO_SCORE,'intro');}
-function outroSound(){cinematicSound(OUTRO_SCORE,'outro');}
+// Original cinematic audio lives in AudioManager on the shared game
+// AudioContext (motif gain -> master): skip/close stops it, mute and
+// master/music volume govern it, and replay/outro can never stack a
+// second context over the first. resume() here runs inside the entry /
+// replay click gesture; the outro reuses the already-running context.
+function introSound(){game.audio.resume();game.audio.playCinematic('intro');}
+function outroSound(){game.audio.resume();game.audio.playCinematic('outro');}
 let introDoneResolve:(()=>void)|null=null;
 let introManualResume=false; // replay-from-settings paused live gameplay
-function introKeySkip(e:KeyboardEvent){e.stopPropagation();hideIntro();}
-function hideIntro(){
+let introLayerPushed=false; // manual replay owns a history entry (Back closes it, not the site/game)
+let introReturnFocus:HTMLElement|null=null; // settings opener, refocused when replay ends
+function introKeySkip(e:KeyboardEvent){
+ e.stopPropagation();
+ // N mutes the motif in place instead of skipping the intro.
+ if(e.code==='KeyN'){if(!e.repeat)setMutedFromUi(!game.audio.settings.muted);return;}
+ hideIntro();}
+function hideIntro(fade=.12,fromBack=false){
+ // Manual replay: closing by click/key/timeout pops its history entry;
+ // Back already popped it (fromBack) — popping again would eat the
+ // game/menu entry underneath and the next Back would leave the site.
+ const wasManualReplay=introLayerPushed;
+ if(introLayerPushed){introLayerPushed=false;
+  if(!fromBack)syncHistoryClose('intro');}
  // NOTE: no setBootBudget downgrade here — it used to cancel the
  // entry click's boostBoot and trickle the world build behind the
  // entryWait screen (skip intro = slower entry, the reported hang).
+ // Skip (click/key/error) stops the motif fast; natural end passes a
+ // longer fade so the tail hands over to the world instead of cutting.
+ game.audio.stopCinematic(typeof fade==='number'?fade:.12);
  if(introRaf)cancelAnimationFrame(introRaf);introRaf=0;
  if(introTimer){clearTimeout(introTimer);introTimer=0;}
  introEl.classList.add('hidden');introEl.classList.remove('play','paused');
+ syncOverlayAudio();
  removeEventListener('keydown',introKeySkip,true);
  document.removeEventListener('visibilitychange',introVisibility);
  if(introManualResume){introManualResume=false;
   // Manual replay froze live gameplay; hand it back unless a layer
   // (pause/phone/modal opened by keyboard) now owns the cursor.
   if(game.playing&&!anyOverlayOpen()){game.paused=false;relock();}}
+ if(wasManualReplay){ // not the showIntro() reset call, which runs
+  // before the replay flag/focus are armed by the settings handler
+  if(introReturnFocus?.isConnected)
+   introReturnFocus.focus({preventScroll:true});
+  introReturnFocus=null;}
  const resolve=introDoneResolve;introDoneResolve=null;resolve?.();}
 /** Entry intro: resolves when the intro ends or is skipped. runEntry
  *  owns the sim pause for the whole intro -> HUD sequence; the world
@@ -459,7 +462,7 @@ function hideIntro(){
  *  handlers call this — reconnect, pause/resume and returning to the
  *  menu never replay it. */
 async function playEntryIntro(){
- if(localStorage.getItem('veloura-intro')==='off')return;
+ if(lsGet('veloura-intro')==='off')return;
  // A manual replay already on screen is not the entry intro: returning
  // here let entry finish underneath it, revealing HUD/lobby with the
  // cinematic still covering play and the sim already unpaused.
@@ -475,11 +478,12 @@ function introVisibility(){
  if(document.hidden)introHiddenSince=performance.now();
  else if(introHiddenSince){introHiddenMs+=performance.now()-introHiddenSince;introHiddenSince=0;}}
 function showIntro(){
- hideIntro();
+ hideIntro(.03);
  introEl.classList.remove('hidden');
  // restart CSS sequence
  void introEl.offsetWidth;
  introEl.classList.add('play');
+ syncOverlayAudio(); // duck engine/music bed under the motif
  introSound();
  addEventListener('keydown',introKeySkip,true);
  document.addEventListener('visibilitychange',introVisibility);
@@ -495,16 +499,16 @@ function showIntro(){
    -(introHiddenSince?performance.now()-introHiddenSince:0);
  const tick=()=>{
   if(introEl.classList.contains('hidden')){introRaf=0;return;}
-  if(!document.hidden&&elapsed()>=introMs){hideIntro();return;}
+  if(!document.hidden&&elapsed()>=introMs){hideIntro(.8);return;}
   introRaf=requestAnimationFrame(tick);};
  introRaf=requestAnimationFrame(tick);
  const fallback=()=>{
   introTimer=0;
   if(introEl.classList.contains('hidden'))return;
   if(document.hidden||elapsed()<introMs){introTimer=setTimeout(fallback,250) as any;return;}
-  hideIntro();};
+  hideIntro(.8);};
  introTimer=setTimeout(fallback,introMs+150) as any;}
-introEl.addEventListener('click',hideIntro);
+introEl.addEventListener('click',()=>hideIntro());
 // Full-screen cinematic outro / credits: one overlay, compositor-only
 // motion (opacity/transform on bars, glow, type and the canvas itself —
 // see .outro-open in style.css). Manual credits and the one-time ending
@@ -549,10 +553,16 @@ function showCredits(replace=false){
  const sc=creditsModal.querySelector('.credits-scroll') as HTMLElement;
  if(sc)sc.scrollTop=0;
  if(game.playing){game.paused=true;document.exitPointerLock?.();}
+ syncOverlayAudio();
  // Focus the panel, not Close: focusing Close scrolls credits to the end.
  (creditsModal.querySelector('.credits-panel') as HTMLElement)?.focus({preventScroll:true});}
-function closeCredits(){app.classList.remove('outro-open');closeModal(creditsModal);}
+function closeCredits(){
+ // Outro skip/close (button, backdrop, Esc, Back) stops the motif;
+ // manual credits have none playing, so this is a no-op there.
+ game.audio.stopCinematic(.12);
+ app.classList.remove('outro-open');closeModal(creditsModal);}
 function openCredits(replace=false){
+ game.audio.stopCinematic(.03); // manual credits never stack on an outro
  creditsModal.classList.remove('is-outro');
  $('#outroEnding').classList.add('hidden');
  $('#creditsClose').textContent='Đóng';
@@ -566,20 +576,30 @@ $('#creditsBtn2').addEventListener('click',()=>{
  // Replace the settings entry instead of stacking credits on a
  // closed settings layer: Back after closing credits then ate the
  // game entry and quit to the menu.
- settings.classList.remove('open');openCredits(true);
+ cancelKeybindListening?.();settings.classList.remove('open');openCredits(true);
  if(backToPause)returnToPause=creditsModal;});
-$('#replayIntro').addEventListener('click',()=>{closeModal(settings);
+$('#replayIntro').addEventListener('click',()=>{
+ // Settings hands its history entry to the intro (replace, like
+ // settings->credits): Back during the replay then closes the intro
+ // back to pause/game/menu instead of quitting to the menu or
+ // leaving the site, and click/key/timeout pops the same entry.
+ const backToPause=returnToPause===settings;
+ introReturnFocus=dialogOpener.get(settings)??null;dialogOpener.delete(settings);
+ cancelKeybindListening?.();settings.classList.remove('open');
+ if(backToPause){returnToPause=null;
+  if(game.playing){stampOpen(pause);pause.classList.add('open');
+   refreshPauseAbandon();game.paused=true;}}
  // From HUD settings (not via pause) closing settings unpaused and
  // relocked: the replay then played over live gameplay with the
  // cursor captured. Freeze play for the replay; hideIntro resumes.
- if(game.playing&&!anyOverlayOpen()){game.paused=true;
+ else if(game.playing&&!anyOverlayOpen()){game.paused=true;
   document.exitPointerLock?.();introManualResume=true;}
- showIntro();});
+ showIntro();replaceLayer('intro');introLayerPushed=true;});
 const introToggle=input('#introToggle');
-introToggle.checked=localStorage.getItem('veloura-intro')!=='off';
+introToggle.checked=lsGet('veloura-intro')!=='off';
 introToggle.addEventListener('change',()=>{
- localStorage.setItem('veloura-intro',introToggle.checked?'on':'off');
- toast(introToggle.checked?'Giới thiệu sẽ hiện mỗi lần vào game.':'Đã tắt giới thiệu khi vào game.');});
+ const saved=lsSet('veloura-intro',introToggle.checked?'on':'off');
+ toast(!saved?'Trình duyệt không lưu được tùy chọn này (chế độ riêng tư/bị chặn) — giới thiệu sẽ hiện lại lần sau.':introToggle.checked?'Giới thiệu sẽ hiện mỗi lần vào game.':'Đã tắt giới thiệu khi vào game.');});
 // No intro on web/menu open: playEntryIntro() runs from the entry
 // handlers (solo/create/join/recent) on every entry into the game.
 // Outro: once per ending title, after the campaign finale completes.
@@ -596,9 +616,9 @@ function maybeShowOutro(s:any){
  if(entryPhase==='intro'||entryPhase==='wait'||entryPhase==='error')return;
  if(!introEl.classList.contains('hidden'))return;
  if(outroShownFor===st.ending)return;
- if(localStorage.getItem('veloura-outro')===st.ending)return;
+ if(lsGet('veloura-outro')===st.ending)return;
  outroShownFor=st.ending;
- localStorage.setItem('veloura-outro',st.ending);
+ lsSet('veloura-outro',st.ending);
  $('#outroTitle').textContent=String(st.ending).replace(/^Kết thúc:\s*/,'');
  $('#outroEnding').classList.remove('hidden');
  creditsModal.classList.add('is-outro');
@@ -606,6 +626,8 @@ function maybeShowOutro(s:any){
  showCredits();
  outroSound();}
 
+performance.mark('veloura:ui-intro');
+await yieldMain();
 // ---- Mechanic HUD (vòng C): timer/score/combo, mini-game overlays, result ----
 const mechHud=el(`<div id="mechHud" class="hidden">
  <div id="mechTop"><span id="mechTitle"></span><span id="mechTimer"></span><span id="mechScore"></span><span id="mechCombo"></span></div>
@@ -655,7 +677,7 @@ game.events.on('result',(r:any)=>{lastResult=r;game.paused=true;document.exitPoi
   ${r.nextMission?`<p class="small">Tiếp theo: <b>${esc(r.nextMission)}</b> — theo điểm sáng trên bản đồ nhỏ.</p>`:''}`;
  ($('#resultClose') as HTMLElement).textContent=r.success&&r.source==='campaign'?'Tiếp tục':'Đóng';
  ($('#resultSwap') as HTMLElement).classList.toggle('hidden',!r.swapRoles);
- rememberOpener(resultModal);pushLayer('resultModal');stampOpen(resultModal);resultModal.classList.add('open');focusFirst(resultModal);});
+ rememberOpener(resultModal);pushLayer('resultModal');stampOpen(resultModal);resultModal.classList.add('open');syncOverlayAudio();focusFirst(resultModal);});
 game.events.on('choice',(c:any)=>{game.paused=true;document.exitPointerLock?.();
  ($('#choiceModal h2') as HTMLElement).textContent=c.title;
  $('#choiceBody').innerHTML=c.options.map((o:any,i:number)=>
@@ -663,10 +685,10 @@ game.events.on('choice',(c:any)=>{game.paused=true;document.exitPointerLock?.();
  $('#choiceBody').querySelectorAll('[data-choice]').forEach(b=>b.addEventListener('click',()=>{
   closeModal(choiceModal);
   game.chooseOption(Number((b as HTMLElement).dataset.choice));}));
- rememberOpener(choiceModal);pushLayer('choiceModal');stampOpen(choiceModal);choiceModal.classList.add('open');focusFirst(choiceModal);});
+ rememberOpener(choiceModal);pushLayer('choiceModal');stampOpen(choiceModal);choiceModal.classList.add('open');syncOverlayAudio();focusPanel(choiceModal);});
 const meter=(label:string,pct:number,cls='')=>`<div class="mech-meter ${cls}"><span>${label}</span><div class="bar"><i style="transform:scaleX(${Math.max(0,Math.min(100,pct))/100})"></i></div><b>${Math.round(pct)}%</b></div>`;
 function fmtClock(sec:number){return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');}
-let mechUiTick=0,lastMeters='',mechWasVisible=false,mechVisSig='',mechTrackW=0;
+let mechUiTick=0,lastMeters='',mechWasVisible=false,mechVisSig=-1,mechTrackW=0;
 const setText=(sel:string,v:string)=>{const n=$(sel);if(n.textContent!==v)n.textContent=v;};
 // Cached mech refs + guarded writes: this loop runs every rAF during a
 // run, and querySelector + unconditional textContent/style.left writes
@@ -697,21 +719,33 @@ function updateMechUI(){requestAnimationFrame(updateMechUI);
  const rv=game.playing?game.runView():null;
  if(!rv&&!mechWasVisible)return; // menu / free-roam: zero DOM writes per frame
  mechWasVisible=!!rv;mechUiTick++;
- const visSig=[!!rv,!!(rv&&(rv.seq||rv.fish)),!!(rv&&rv.kind==='photo'&&rv.state==='active'),
-  !!(rv&&rv.blind>0),!!(rv&&rv.state==='countdown')].join();
- if(visSig!==mechVisSig){mechVisSig=visSig;mechTrackW=0;
+ // Bitmask, not array+join: this runs every rAF for the whole run.
+ const visSig=(rv?1:0)|(rv&&(rv.seq||rv.fish)?2:0)
+  |(rv&&rv.kind==='photo'&&rv.state==='active'?4:0)
+  |(rv&&rv.blind>0?8:0)|(rv&&rv.state==='countdown'?16:0);
+ const visChanged=visSig!==mechVisSig;
+ if(visChanged){mechVisSig=visSig;mechTrackW=0;
   mechHud.classList.toggle('hidden',!rv);
   mechPanel.classList.toggle('hidden',!(rv&&(rv.seq||rv.fish)));
+  document.body.classList.toggle('has-mech-panel',!!(rv&&(rv.seq||rv.fish)));
   photoFrame.classList.toggle('hidden',!(rv&&rv.kind==='photo'&&rv.state==='active'));
   blindOverlay.classList.toggle('hidden',!(rv&&rv.blind>0));
   mechCenter.classList.toggle('hidden',!(rv&&rv.state==='countdown'));}
  if(!rv)return;
+ // Header text at ~15Hz (needle/zone/countdown/photo stay per-frame
+ // below): title concat + fmtClock + toLocaleString were built and
+ // discarded 60-144x/s just for the guarded-write compare. A stage
+ // change (visChanged) or countdown still paints immediately.
+ if(visChanged||mechUiTick%4===0||rv.state==='countdown'){
  setTextEl(M.title,rv.title+(rv.stageCount>1?` • bước ${rv.stageIdx+1}/${rv.stageCount}`:''));
- setTextEl(M.timer,rv.timer!=null?fmtClock(rv.timer):fmtClock(rv.elapsed));
- const urgent=rv.timer!=null&&rv.timer<=15;
+ setTextEl(M.timer,rv.overtime>0?'+'+fmtClock(rv.overtime)
+  :rv.timer!=null?fmtClock(rv.timer):fmtClock(rv.elapsed));
+ // Mission/event clocks never fail the run — only hide-seek's clock
+ // is a win condition, so only it gets the urgent treatment.
+ const urgent=rv.kind==='hide-seek'&&rv.timer!=null&&rv.timer<=15;
  if(M.timer.classList.contains('urgent')!==urgent)M.timer.classList.toggle('urgent',urgent);
  setTextEl(M.score,rv.score.toLocaleString('vi-VN')+' điểm');
- setTextEl(M.combo,rv.combo>1?'Combo ×'+rv.combo:'');
+ setTextEl(M.combo,rv.combo>1?'Combo ×'+rv.combo:'');}
  // Meters rebuild at ~7Hz only: building the string (toLocaleString,
  // template joins) every frame just to discard it 8/9 of the time was
  // pure GC churn; the bar transition smooths the step.
@@ -731,8 +765,10 @@ function updateMechUI(){requestAnimationFrame(updateMechUI);
  if(rv.blind>0)setTextEl(M.blindCount,String(rv.blind));
  if(rv.kind==='photo'&&rv.photo){const p=rv.photo;
   setTextEl(M.pfInfo,`Bố cục ${Math.round(p.align*100)}% • ${Math.round(p.dist)} m`+
-   (p.golden?' • Giờ vàng':'')+(p.duo?' • Đồng đội trong khung':'')+' • E chụp');
-  const bc=p.align>.75?'#a9c79f':p.align>.4?'#d8c49c':'rgba(236,233,224,.5)';
+   (p.golden?' • Giờ vàng':'')+(p.duo?' • Đồng đội trong khung':'')+' • '+remapKeyText('E chụp',game.save.settings.keybinds));
+  const cb=!!game.save.settings.colorblindObjective;
+  const bc=cb?(p.align>.75?'#56b4e9':p.align>.4?'#e69f00':'rgba(236,233,224,.5)')
+   :(p.align>.75?'#a9c79f':p.align>.4?'#d8c49c':'rgba(236,233,224,.5)');
   if(M.pfReticle.style.borderColor!==bc)M.pfReticle.style.borderColor=bc;}
  const track=M.track;
  if(rv.seq){const q=rv.seq;
@@ -742,7 +778,7 @@ function updateMechUI(){requestAnimationFrame(updateMechUI);
   setTextEl(M.feedback,q.feedback||'');
   if(q.variant==='cook'){if(track.classList.contains('hidden')){track.classList.remove('hidden');mechTrackW=0;}
    setZone(.45,.27);setPerfect(.52,.13);setNeedle(q.heat);
-   setTextEl(M.foot,`Bấm E thêm lửa • chín ${Math.round((q.cook||0)*100)}% • cháy ${q.misses}/3 lần`);lastFootHtml='';}
+   setTextEl(M.foot,remapKeyText(`Bấm E thêm lửa • chín ${Math.round((q.cook||0)*100)}% • cháy ${q.misses}/3 lần`,game.save.settings.keybinds));lastFootHtml='';}
   else if(q.variant==='memory'){if(!track.classList.contains('hidden'))track.classList.add('hidden');
    setFootHtml(q.mem.phase==='show'
     ?'Ghi nhớ: '+q.mem.seq.map((n:number)=>`<kbd>${n}</kbd>`).join(' ')
@@ -752,25 +788,44 @@ function updateMechUI(){requestAnimationFrame(updateMechUI);
   else{if(track.classList.contains('hidden')){track.classList.remove('hidden');mechTrackW=0;}
    setZone(q.center-q.zoneW/2,q.zoneW);setPerfect(q.center-.035,.07);setNeedle(q.pos);
    setTextEl(M.foot,q.variant==='shot'
-    ?(q.shot.power===null?'Bấm E canh lực (vùng xanh là lực chuẩn)':'Bấm E canh góc (giữa là chuẩn)')
-    :`Bấm E / Space trong vùng xanh • trượt ${q.misses}/3`);lastFootHtml='';}
+    ?remapKeyText(q.shot.power===null?'Bấm E canh lực (vùng xanh là lực chuẩn)':'Bấm E canh góc (giữa là chuẩn)',game.save.settings.keybinds)
+    :remapKeyText(`Bấm E / Space trong vùng xanh • trượt ${q.misses}/3`,game.save.settings.keybinds));lastFootHtml='';}
  }else if(rv.fish){const f=rv.fish;
   if(track.classList.contains('hidden')){track.classList.remove('hidden');mechTrackW=0;}
   setTextEl(M.step,`Câu cá ${f.caught}/${f.target}`);
   setTextEl(M.feedback,f.phase==='bite'?'CÁ CẮN!':f.phase==='nibble'?'Cá rỉa mồi…':'');
   setZone(.30,.46);setPerfect(.44,.18);setNeedle(f.tension);
   setTextEl(M.foot,f.phase==='reel'
-   ?`Giữ E kéo, nhả E khi căng • kéo vào ${Math.round(f.reel*100)}%`
-   :`Chờ phao chìm hẳn rồi bấm E • cá thoát ${f.escapes}/3`);lastFootHtml='';}
+   ?remapKeyText(`Giữ E kéo, nhả E khi căng • kéo vào ${Math.round(f.reel*100)}%`,game.save.settings.keybinds)
+   :remapKeyText(`Chờ phao chìm hẳn rồi bấm E • cá thoát ${f.escapes}/3`,game.save.settings.keybinds));lastFootHtml='';}
 }
 requestAnimationFrame(updateMechUI);
-input('#playerName').value=game.save.name;select('#avatar').value=['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD';
+input('#playerName').value=typeof game.save.name==='string'?game.save.name.slice(0,24):'Người chơi';select('#avatar').value=['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD';
+performance.mark('veloura:ui-mech');
+await yieldMain();
 const params=new URLSearchParams(location.search);const inviteCode=(params.get('room')||'').replace(/[^A-Za-z0-9]/g,'').toUpperCase();
 if(inviteCode)input('#joinCode').value=inviteCode.slice(0,6);
-const recentCode=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
-if(/^[A-HJ-NP-Z2-9]{6}$/.test(recentCode))$('#recent').textContent='Gần nhất · '+recentCode;
-function identity(){game.setNameAvatar(input('#playerName').value.normalize('NFC').trim()||'Người chơi',select('#avatar').value);return {name:game.save.name,avatar:game.save.avatar};}
+// Recent room, healed from every copy we keep: the dedicated key, the
+// save's lastRoom (legacy saves / a cleared key), then the net layer.
+// One corrupted/cleared key must not strand the player out of the room
+// they are meant to re-enter tomorrow with the same code.
+function recentRoomCode():string{
+ const fromKey=normRoomCode(lsGet('veloura-last-room'));
+ if(fromKey)return fromKey;
+ const fromSave=normRoomCode(game.save.lastRoom);
+ if(fromSave){lsSet('veloura-last-room',fromSave);return fromSave;}
+ return normRoomCode(game.net.lastRoomCode());}
+const recentCode=recentRoomCode();
+if(recentCode)$('#recent').textContent='Gần nhất · '+recentCode;
+function identity(){const avatar=['VD','VL','VA','HV','AB'].includes(select('#avatar').value)?select('#avatar').value:'VD';
+ game.setNameAvatar((input('#playerName').value.normalize('NFC').trim()||'Người chơi').slice(0,24),avatar);return {name:game.save.name,avatar:game.save.avatar};}
+// Name/avatar persistence must never block entry (solo already guarded;
+// create/join/recent were not — a throw there killed the click silently).
+function safeIdentity(){try{return identity();}catch{
+ return {name:typeof game.save.name==='string'&&game.save.name?game.save.name:'Người chơi',
+  avatar:['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD'};}}
 function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');menuBackdrop.classList.add('hidden');hud.classList.remove('hidden');game.audio.resume();
+ voiceUiSig='';syncVoiceUI();syncOverlayAudio();armControlsHint(); // mic-solo + overlay state from frame one
  const baseFov=game.baseFov();
  if(game.camera.fov!==baseFov){game.camera.fov=baseFov;game.camera.updateProjectionMatrix();}
  // Solo: take the mouse in the same click gesture. Online flows pass
@@ -801,16 +856,21 @@ $('#entryRetry').addEventListener('click',()=>{
  const action=entryRetryAction;entryRetryAction=null;
  if(action){entryWait.classList.add('hidden');entryWait.classList.remove('minimal');action();}
  else location.reload();});
-$('#entryBack').addEventListener('click',()=>{
- // Cancel for real: the old handler only hid the overlay, leaving
- // entryBusy=true and every entry button disabled forever — the next
- // solo click then died silently on the menu (live P0). Also leave
- // any half-entered online session so the menu is truly the menu.
+// Cancel entry for real (entryWait "Về menu" button AND browser Back
+// during intro/entryWait): the old button handler only hid the
+// overlay, leaving entryBusy=true and every entry button disabled
+// forever — the next solo click then died silently on the menu (live
+// P0). Also leave any half-entered online session so the menu is
+// truly the menu. fromBack: the browser already popped the 'entry'
+// history entry, so do not pop another one underneath it.
+function cancelEntryToMenu(fromBack=false){
  entrySeq++;entryBusy=false;setEntryPhase('idle');entryRetryAction=null;
  entryWait.classList.add('hidden');entryWait.classList.remove('minimal');
  hideIntro();setEntryButtons(null);
  if(game.playing||game.mode==='online')quitToMenu(false);
- else game.paused=anyOverlayOpen()||mobileGate.classList.contains('open');});
+ else{game.paused=anyOverlayOpen()||mobileGate.classList.contains('open');
+  if(!fromBack)syncHistoryClose('entry');}}
+$('#entryBack').addEventListener('click',()=>cancelEntryToMenu(false));
 function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  for(const id of ['#solo','#create','#join','#recent']){
   const b=$(id) as HTMLButtonElement;
@@ -830,7 +890,16 @@ function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  *  Bounded by a timeout with a visible error and buttons restored. */
 async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void,online=false){
  if(entryBusy)return; // intro/wait overlay already on screen is the feedback
+ const reuseEntryLayer=entryPhase==='error';
  const seq=++entrySeq;entryBusy=true;setEntryPhase('intro');
+ // Own history entry for the whole intro -> entryWait -> error span:
+ // without it Back during the intro sat at the menu root and left
+ // the site. Success keeps it under the 'game' entry (Back from
+ // gameplay quits to the menu and resetHistory clears both); a
+ // join rejection pops it below; error keeps it so Back cancels.
+ // Retry from the error screen reuses its entry instead of stacking
+ // a second dead one the next Back would have to eat on the menu.
+ if(!reuseEntryLayer)pushLayer('entry');
  setEntryButtons(btn,label);
  const waitText=$('#entryWaitText') as HTMLElement;
  const waitBar=$('#entryWaitBar') as HTMLElement;
@@ -885,7 +954,7 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
    entryWait.classList.add('minimal');
    waitActions.classList.remove('hidden');retryBtn.classList.add('hidden');
    waitText.textContent='Đang vào Vịnh Dương…';
-   entryWait.classList.remove('hidden');
+   entryWait.classList.remove('hidden');syncOverlayAudio();
    let timer=0;
    const timeout=new Promise<never>((_,rej)=>{timer=setTimeout(()=>rej(new Error('entry-timeout')),ENTRY_TIMEOUT_MS) as any;});
    const roomP=online?new Promise<void>((resolve,reject)=>{
@@ -906,13 +975,13 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
   // result/choice from the partner, Forward-reopened settings): the
   // sim must stay frozen behind it, not resume under the modal.
   game.paused=wasPaused||anyOverlayOpen()||mobileGate.classList.contains('open');
-  finish();
+  finish();syncOverlayAudio();
  }catch(e:any){
   if(seq!==entrySeq)return;
   hideIntro();
   const msg=String(e?.message||'');
   if(msg==='join-rejected'){ // toast already shown; stay on the menu
-   setEntryPhase('idle');
+   setEntryPhase('idle');syncHistoryClose('entry');
    game.paused=wasPaused||anyOverlayOpen()||mobileGate.classList.contains('open');}
   else if(msg==='entry-timeout'){
    showFullWait('Dựng thế giới quá lâu trên máy này. Thử lại hoặc về menu nhé.');
@@ -930,15 +999,16 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
   else{
    showFullWait('Không vào được game: '+(msg||'lỗi không rõ')+'. Thử lại hoặc về menu nhé.');
    toast('Không vào được game: '+(msg||'lỗi không rõ')+'. Thử lại nhé.');}
+  syncOverlayAudio();
  }finally{
   clearInterval(watchdog);
   if(seq===entrySeq){setEntryButtons(null);entryBusy=false;}}}
 $('#solo').addEventListener('click',()=>{if(mobileGateBlocks())return;
- try{identity();}catch{/* name/avatar save must never block entry */}
+ safeIdentity();
  void runEntry($('#solo'),'Đang vào Vịnh Dương',()=>{},()=>{game.startSolo();enterGame(true);});});
 const netBusy=()=>game.mode==='online'&&(game.net.status==='connecting'||game.net.status==='connected'||game.net.status==='reconnecting');
 $('#create').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;
- const id=identity();
+ const id=safeIdentity();
  void runEntry($('#create'),'Đang tạo phòng riêng',()=>{
   // Connect immediately, intro over it: the room is never delayed or
   // lost behind the intro or the world build.
@@ -946,29 +1016,36 @@ $('#create').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())retu
   ()=>{enterGame();showLobby();},true);});
 $('#join').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
- input('#joinCode').value=code;const id=identity();
+ input('#joinCode').value=code;const id=safeIdentity();
  void runEntry($('#join'),'Đang tham gia phòng '+code,()=>{
   if(!game.net.join(code,id.name,id.avatar,game.appearance)){toast('Chưa tham gia được phòng '+code+'. Kiểm tra mã/mạng rồi thử lại.');return false;}
   game.startOnline();},
   ()=>{enterGame();showLobby();},true);});
-$('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=(localStorage.getItem('veloura-last-room')||'').toUpperCase();
- if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
+$('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=recentRoomCode();
+ if(!code){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
 // Enter submits the field's action (disabled entry buttons no-op the
 // synthetic click while an entry is already running).
 for(const [field,btn] of [['#joinCode','#join'],['#roomName','#create'],['#playerName','#solo']] as const)
  input(field).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();($(btn) as HTMLButtonElement).click();}});
 // Name/avatar persist as soon as they change, not only on entry —
 // editing then opening Settings/reloading used to lose them.
-input('#playerName').addEventListener('change',()=>identity());
-select('#avatar').addEventListener('change',()=>identity());
-function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');game.paused=true;lobbySig='';renderLobby();
+input('#playerName').addEventListener('change',()=>safeIdentity());
+select('#avatar').addEventListener('change',()=>safeIdentity());
+function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');game.paused=true;syncOverlayAudio();lobbySig='';renderLobby();
  lobby.focus({preventScroll:true});} // sim/input frozen in lobby: WASD/E/F used to drive the player behind the panel
 let lobbySig='';
-function quitToMenu(forget=false){returnToPause=null;document.exitPointerLock?.();
+function quitToMenu(forget=false){cancelKeybindListening?.();returnToPause=null;document.exitPointerLock?.();
+ game.audio.stopCinematic(.12); // outro/intro never rings over the menu
  document.querySelectorAll<HTMLElement>('#forgetRoomPause,#forgetRoomLobby').forEach(b=>{b.dataset.armed='';if(b.dataset.label0)b.textContent=b.dataset.label0;});
  document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'));
  if(phone.classList.contains('open'))togglePhone(false,false);
- const delivered=game.stopToMenu(forget);hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');menuBackdrop.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');syncVoiceUI();refreshBackupHint();resetHistory();
+ const codeBefore=normRoomCode(game.net.code);
+ const delivered=game.stopToMenu(forget);
+ if(forget&&delivered&&codeBefore){
+  // Forget really reached the server: drop every local pointer to that
+  // room, or the save.lastRoom fallback above resurrects it as "recent".
+  if(normRoomCode(game.save.lastRoom)===codeBefore){game.save.lastRoom='';game.flushPersist();}
+  if(normRoomCode(lsGet('veloura-last-room'))===codeBefore)lsRemove('veloura-last-room');}hud.classList.add('hidden');lobby.classList.add('hidden');menu.classList.remove('hidden');menuBackdrop.classList.remove('hidden');game.paused=false;app.classList.remove('outro-open');syncOverlayAudio();syncVoiceUI();refreshBackupHint();resetHistory();
  // Never claim a server-side deletion that never reached the server:
  // forget/leave while disconnected keeps the seat (and the local
  // token/backup, so it can be retried once back online).
@@ -976,22 +1053,26 @@ function quitToMenu(forget=false){returnToPause=null;document.exitPointerLock?.(
   ?'Đã rời hẳn phòng và xóa ghế/bản sao lưu của bạn trên máy này. Nếu bạn là người cuối cùng, phòng đã bị xóa.'
   :'Chưa nối được máy chủ nên chưa xóa được ghế của bạn. Bản sao lưu vẫn còn trên máy này — vào lại phòng khi có mạng rồi rời hẳn lại nhé.');
  else if(!delivered)toast('Đã về menu, nhưng chưa báo được máy chủ nên ghế của bạn vẫn được giữ nguyên. Vào lại cùng mã để chơi tiếp.');}
+performance.mark('veloura:ui-lobby');
+await yieldMain();
 // ---- Backup phòng: xuất/nhập file JSON + rời hẳn (2 chạm xác nhận) ----
 function backupCode(){const typed=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
- return game.net.code||(/^[A-HJ-NP-Z2-9]{6}$/.test(typed)?typed:'')||game.net.lastRoomCode();}
+ return normRoomCode(game.net.code)||normRoomCode(typed)||recentRoomCode();}
 function refreshBackupHint(){const code=backupCode();const hint=$('#backupHint');if(!hint)return;
  hint.textContent=code&&game.net.hasRoomBackup(code)
   ?`Đã có sao lưu phòng ${code} trên máy này. Xuất file để gửi đồng đội khôi phục.`
   :'Phòng lưu dài hạn — mai vào lại cùng mã. Xuất file để giữ bản sao riêng.';
- const recent=game.net.lastRoomCode();
- if(recent)$('#recent').textContent='Gần nhất · '+recent;}
+ const recent=recentRoomCode();
+ $('#recent').textContent=recent?'Gần nhất · '+recent:'Phòng gần nhất';}
 function exportBackup(){const code=backupCode();
- const json=code?game.net.exportRoomBackup(code):null;
+ let json:string|null=null;
+ try{json=code?game.net.exportRoomBackup(code):null;}catch{json=null;}
  if(!json){toast(code?`Chưa có bản sao lưu cho phòng ${code} trên máy này. Vào phòng một lần để game lưu bản sao lưu.`:'Chưa có phòng nào để xuất bản sao lưu. Tạo/vào phòng trước nhé.');return;}
- const blob=new Blob([json],{type:'application/json;charset=utf-8'});
+ try{const blob=new Blob([json],{type:'application/json;charset=utf-8'});
  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
  a.download=`veloura-room-${code}.json`;a.click();
- setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+ setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
+ catch{toast('Không xuất được file sao lưu trên trình duyệt này. Thử lại hoặc dùng trình duyệt khác nhé.');return;}
  // Clipboard is best-effort (permission/focus): only claim the copy
  // when it actually landed, the file download is the real export.
  const copied=navigator.clipboard?.writeText(json);
@@ -1008,15 +1089,27 @@ async function importBackupFile(file:File){let text='';
   // UTF-16LE/BE ("Unicode"); file.text() would mojibake/reject those.
   const enc=buf[0]===0xff&&buf[1]===0xfe?'utf-16le':buf[0]===0xfe&&buf[1]===0xff?'utf-16be':'utf-8';
   text=new TextDecoder(enc).decode(buf);}catch{toast('Không đọc được file sao lưu.');return;}
- const res=game.net.importRoomBackup(text);
+ let res:ReturnType<typeof game.net.importRoomBackup>;
+ try{res=game.net.importRoomBackup(text);}
+ catch{toast('Không nhập được file sao lưu. File có thể đã hỏng — thử bản xuất khác nhé.');return;}
  if(!res.ok){toast(res.error);return;}
+ // Keep the save's lastRoom in step so the code survives even if the
+ // dedicated key is cleared before tomorrow's re-entry.
+ game.save.lastRoom=res.code;game.persist();
  input('#joinCode').value=res.code;refreshBackupHint();
+ // importRoomBackup's storage writes are best-effort (quota/private
+ // mode swallows them): verify the backup actually landed before
+ // claiming success, or the player trusts a restore that is not there.
+ if(!game.net.hasRoomBackup(res.code)){
+  toast(`Đọc được sao lưu phòng ${res.code} nhưng trình duyệt không lưu được (đầy bộ nhớ/chế độ riêng tư). Giải phóng dung lượng rồi nhập lại nhé.`);return;}
  toast(`Đã nhập bản sao lưu phòng ${res.code} (bản v${res.version}). Bấm Tham gia để vào/khôi phục phòng bằng mã này.`);}
 function armForget(btn:HTMLElement){if(btn.dataset.armed==='1'){quitToMenu(true);return;}
  if(!btn.dataset.label0)btn.dataset.label0=btn.textContent||'';
  btn.dataset.armed='1';btn.textContent='Bấm lại để rời hẳn / xóa ghế của tôi';
  setTimeout(()=>{btn.dataset.armed='';if(btn.dataset.label0)btn.textContent=btn.dataset.label0;},5000);}
 function renderLobby(){const s=game.state();
+ const liveCode=normRoomCode(s.code);
+ if(liveCode&&game.save.lastRoom!==liveCode){game.save.lastRoom=liveCode;game.persist();}
  const me=s.players.find((p:any)=>p.id===game.net.playerId);
  // Ping is NOT in the signature: it changes on almost every pong (~2s),
  // and rebuilding lobby innerHTML that often replaced the ready/enter/
@@ -1051,8 +1144,8 @@ function renderLobby(){const s=game.state();
  const quitBtn=$('#lobbyQuit');if(quitBtn)quitBtn.addEventListener('click',()=>quitToMenu(false));
  const readyBtn=$('#readyBtn');if(readyBtn)readyBtn.addEventListener('click',()=>game.net.send({type:'ready',ready:!me?.ready}));
  const lockBtn=$('#lockBtn');if(lockBtn)lockBtn.addEventListener('click',()=>{if(s.isHost)game.net.send({type:'lock',locked:!s.locked});});
- const enterBtn=$('#enterWorld');if(enterBtn)enterBtn.addEventListener('click',()=>{lobby.classList.add('hidden');game.paused=game.playing&&anyOverlayOpen();game.input.endFrame();relock();game.onboardingToast();});
- const copy=async(text:string)=>{if(!text)return;try{await navigator.clipboard.writeText(text);toast('Đã sao chép.');}catch{toast('Không sao chép tự động được — hãy chọn và sao chép thủ công: '+text);}};
+ const enterBtn=$('#enterWorld');if(enterBtn)enterBtn.addEventListener('click',()=>{lobby.classList.add('hidden');game.paused=game.playing&&anyOverlayOpen();syncOverlayAudio();game.input.endFrame();relock();game.onboardingToast();});
+ const copy=async(text:string)=>{if(!text)return;toast(await copyText(text)?'Đã sao chép.':'Không sao chép tự động được — hãy chọn và sao chép thủ công: '+text);};
  const ci=$('#copyInvite');if(ci)ci.addEventListener('click',()=>copy(invite));
  const cc=$('#copyCode');if(cc)cc.addEventListener('click',()=>copy(s.code));
  const eb=$('#exportBackupLobby');if(eb)eb.addEventListener('click',exportBackup);
@@ -1067,16 +1160,149 @@ function renderLobby(){const s=game.state();
 {const prevStatus=game.net.onStatus,prevError=game.net.onError;
  game.net.onStatus=(st,detail)=>{prevStatus(st,detail);if(!lobby.classList.contains('hidden'))renderLobby();};
  game.net.onError=m=>{prevError(m);if(!lobby.classList.contains('hidden'))renderLobby();};}
-let toastTimer=0;function toast(m:string){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),4200) as any;}
+performance.mark('veloura:ui-entry');
+await yieldMain();
+// ---- Toast + subtitle queues ----
+// Both used to be single-slot: a second toast/subtitle overwrote the
+// first mid-read (level-up + wanted + chop-shop in one second meant
+// two messages silently vanished), and toast/subtitle stacked on top
+// of each other at the bottom centre. Now: FIFO queues with dedupe
+// and caps, reading time scaled by length, mission subtitles jump
+// ahead of queued NPC lines (never cut the line on screen), stale
+// NPC lines are dropped if the player already walked away, and the
+// toast lifts above the subtitle while both are visible.
+const toastQueue:string[]=[];let toastCurrent='',toastTimer=0;
+function toast(m:string){
+ if(!m||m===toastCurrent||toastQueue[toastQueue.length-1]===m)return;
+ toastQueue.push(m);
+ if(toastQueue.length>5)toastQueue.splice(0,toastQueue.length-5);
+ // Badge must track arrivals during the current toast, not only the
+ // queue length at the moment it started showing.
+ if(toastCurrent)$('#toast').dataset.queue='+'+toastQueue.length;
+ pumpToast();}
+function pumpToast(){
+ if(toastCurrent||!toastQueue.length)return;
+ toastCurrent=toastQueue.shift()!;
+ const t=$('#toast');t.textContent=toastCurrent;
+ document.body.classList.add('has-toast'); // stagger anchor vs mech/housing
+ t.dataset.queue=toastQueue.length?'+'+toastQueue.length:'';
+ t.classList.add('show');
+ const ms=Math.min(7000,Math.max(3000,1800+toastCurrent.length*45));
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>{
+  t.classList.remove('show');toastCurrent='';
+  if(!toastQueue.length)document.body.classList.remove('has-toast');
+  toastTimer=setTimeout(pumpToast,200) as any;},ms) as any;}
 game.events.on('toast',toast);
-let subtitleTimer=0,subtitleAnchor:{x:number;z:number}|null=null;
-function hideSubtitle(){subtitle.classList.remove('show','mission');subtitleAnchor=null;clearTimeout(subtitleTimer);}
-game.events.on('dialogue',d=>{const mission=d.kind==='mission';$('#subtitleName').textContent=d.name;$('#subtitleText').textContent=d.text.replace(/\n+/g,' ');
+type SubtitleLine={name:string;text:string;kind?:string;x?:number;z?:number};
+const subtitleQueue:SubtitleLine[]=[];
+let subtitleTimer=0,subtitleCurrent:SubtitleLine|null=null;
+let subtitleAnchor:{x:number;z:number}|null=null;
+let subtitleHeld=false,subtitleEndsAt=0,subtitleRemainingMs=0;
+// A modal/LUMA/lobby/intro layer owns the screen: the subtitle must
+// neither paint over it (CSS z-index sits below modal/phone now) nor
+// burn its reading time behind it. DOM-only check: this runs from a
+// 250ms interval registered before anyOverlayOpen is initialised.
+function subtitleOverlayOpen(){
+ return !!document.querySelector('.modal.open')
+  ||!!document.querySelector('#phone.open')
+  ||!document.getElementById('lobby')?.classList.contains('hidden')
+  ||!introEl.classList.contains('hidden')
+  ||!entryWait.classList.contains('hidden')
+  ||mobileGate.classList.contains('open');}
+function hideSubtitle(){
+ subtitle.classList.remove('show','mission');
+ document.body.classList.remove('has-subtitle','subtitle-held');
+ subtitleAnchor=null;subtitleCurrent=null;clearTimeout(subtitleTimer);
+ subtitleHeld=false;subtitleRemainingMs=0;
+ pumpSubtitle();}
+function pumpSubtitle(){
+ if(subtitleCurrent||!subtitleQueue.length)return;
+ if(subtitleOverlayOpen())return; // queued line waits for a clear screen
+ const d=subtitleQueue.shift()!;
+ const mission=d.kind==='mission';
+ // NPC line queued while the player walked off: drop it, don't
+ // subtitle a conversation happening 30 m behind them.
+ if(!mission&&Number.isFinite(d.x)&&Number.isFinite(d.z)
+  &&Math.hypot(game.pos.x-d.x!,game.pos.z-d.z!)>11){pumpSubtitle();return;}
+ subtitleCurrent=d;
+ $('#subtitleName').textContent=d.name;
+ $('#subtitleText').textContent=d.text.replace(/\n+/g,' ');
  subtitle.classList.toggle('mission',mission);subtitle.classList.add('show');
- subtitleAnchor=!mission&&Number.isFinite(d.x)&&Number.isFinite(d.z)?{x:d.x!,z:d.z!}:null;
- clearTimeout(subtitleTimer);const ms=Math.min(mission?14000:9000,Math.max(mission?6000:3500,2200+d.text.length*55));
- subtitleTimer=setTimeout(hideSubtitle,ms) as any;});
-setInterval(()=>{if(subtitleAnchor&&Math.hypot(game.pos.x-subtitleAnchor.x,game.pos.z-subtitleAnchor.z)>9)hideSubtitle();},250);
+ document.body.classList.add('has-subtitle');
+ subtitleAnchor=!mission&&Number.isFinite(d.x)&&Number.isFinite(d.z)
+  ?{x:d.x!,z:d.z!}:null;
+ clearTimeout(subtitleTimer);
+ const ms=Math.min(mission?14000:9000,
+  Math.max(mission?6000:3500,2200+d.text.length*55));
+ subtitleEndsAt=performance.now()+ms;subtitleRemainingMs=ms;
+ subtitleTimer=setTimeout(hideSubtitle,ms) as any;}
+game.events.on('dialogue',d=>{
+ if(subtitleCurrent?.name===d.name&&subtitleCurrent?.text===d.text)return;
+ if(subtitleQueue.some(q=>q.name===d.name&&q.text===d.text))return;
+ if(d.kind==='mission'){
+  // Ahead of queued NPC chatter, behind any queued mission line.
+  const at=subtitleQueue.findIndex(q=>q.kind!=='mission');
+  if(at<0)subtitleQueue.push(d);else subtitleQueue.splice(at,0,d);
+ }else{
+  subtitleQueue.push(d);
+  // Cap NPC backlog: drop the oldest NPC lines, keep mission lines.
+  let npc=subtitleQueue.filter(q=>q.kind!=='mission').length;
+  for(let i=0;i<subtitleQueue.length&&npc>3;){
+   if(subtitleQueue[i].kind!=='mission'){subtitleQueue.splice(i,1);npc--;}
+   else i++;}
+ }
+ // A mission line must not wait out a just-started NPC line (up to
+ // 9 s): it preempts NPC chatter on screen, never another mission line.
+ if(d.kind==='mission'&&subtitleCurrent&&subtitleCurrent.kind!=='mission')hideSubtitle();
+ else pumpSubtitle();});
+setInterval(()=>{
+ const held=subtitleOverlayOpen();
+ if(held&&!subtitleHeld){subtitleHeld=true;
+  document.body.classList.add('subtitle-held');
+  if(subtitleCurrent){ // freeze the reading clock behind the modal
+   subtitleRemainingMs=Math.max(0,subtitleEndsAt-performance.now());
+   clearTimeout(subtitleTimer);}}
+ else if(!held&&subtitleHeld){subtitleHeld=false;
+  document.body.classList.remove('subtitle-held');
+  if(subtitleCurrent){
+   subtitleEndsAt=performance.now()+subtitleRemainingMs;
+   clearTimeout(subtitleTimer);
+   subtitleTimer=setTimeout(hideSubtitle,subtitleRemainingMs) as any;}
+  else pumpSubtitle();}
+ if(!held&&subtitleAnchor&&Math.hypot(game.pos.x-subtitleAnchor.x,game.pos.z-subtitleAnchor.z)>9)hideSubtitle();},250);
+// Controls hint: full strength while learning, then fades to a quiet
+// reminder instead of shouting over the city forever. New players
+// (first mission unfinished) keep it longer. Re-armed on each entry.
+let controlsHintTimer=0;
+function armControlsHint(){
+ const hint=$('#controlsHint');if(!hint)return;
+ hint.classList.remove('faded');
+ clearTimeout(controlsHintTimer);
+ const learning=!game.save.completed.includes('c1m1');
+ controlsHintTimer=setTimeout(()=>hint.classList.add('faded'),
+  learning?30000:9000) as any;}
+// Clipboard with a fallback: navigator.clipboard is undefined on
+// insecure origins / file:// and rejects without focus, which left
+// invite copying silently dead there. The textarea path still works.
+async function copyText(text:string):Promise<boolean>{
+ if(!text)return false;
+ try{
+  if(navigator.clipboard?.writeText){
+   await navigator.clipboard.writeText(text);return true;}
+ }catch{/* fall through to the legacy path */}
+ try{
+  const ta=document.createElement('textarea');
+  ta.value=text;ta.setAttribute('readonly','');
+  ta.style.position='fixed';ta.style.opacity='0';
+  const prevFocus=document.activeElement as HTMLElement|null;
+  document.body.appendChild(ta);ta.select();
+  const ok=document.execCommand('copy');ta.remove();
+  if(prevFocus?.isConnected)prevFocus.focus({preventScroll:true});
+  return ok;
+ }catch{return false;}}
+performance.mark('veloura:ui-history');
+await yieldMain();
 // ---- History API layers ----
 // Browser Back closes the top UI layer first (modal/phone/settings/
 // pause/credits/mobile gate), then leaves gameplay to the menu (room and
@@ -1133,6 +1359,12 @@ function closeSheet(){const sh=$('#phoneSheet');
    (phone.querySelector(`.phone-grid [data-app="${title}"]`) as HTMLElement|null)
     ?.focus({preventScroll:true});}}}
 function closeTopLayer():boolean{
+ // Intro/entryWait cover everything else: Back cancels the entry to
+ // the menu (never exits the site), and Back during a manual intro
+ // replay just closes the replay, resuming what was underneath.
+ if(entryBusy||entryPhase==='intro'||entryPhase==='wait'||entryPhase==='error'){
+  cancelEntryToMenu(true);return true;}
+ if(!introEl.classList.contains('hidden')){hideIntro(.12,true);return true;}
  if(mobileGate.classList.contains('open')){hideMobileGate();return true;}
  if(creditsModal.classList.contains('open')){closeCredits();return true;}
  const top=topOpenModal();
@@ -1187,6 +1419,8 @@ addEventListener('popstate',e=>{
    reopenLayer(st.veloura);
   }
  }catch{/* layer not ready yet during load */ }});
+performance.mark('veloura:ui-toast-history');
+await yieldMain();
 // ---- Cursor / pointer-lock lifecycle ----
 // Gameplay = pointer locked (cursor hidden, mouse look). Any overlay
 // (pause/settings/phone/dialogue/result) = cursor visible. Closing the
@@ -1194,8 +1428,22 @@ addEventListener('popstate',e=>{
 // immediately — the old code only unpaused, leaving a visible cursor and
 // no mouse-look until the player happened to click the canvas.
 let returnToPause:HTMLElement|null=null;
+// Set by the keybind-remap block below: closing Settings (X/Esc/Back/
+// backdrop/handoff) while a rebind is listening must cancel the capture,
+// or the next key pressed in the menu/game silently remaps + is eaten.
+let cancelKeybindListening:(()=>void)|null=null;
 let relockTimer=0;
 const anyOverlayOpen=()=>!!document.querySelector('.modal.open')||phone.classList.contains('open')||!lobby.classList.contains('hidden');
+// Pause/LUMA/settings (and lobby/credits/mobile gate/intro) over live
+// play must not leave the driving engine + music at full level: Game's
+// fixed update stops while paused, so the audio graph keeps its last
+// state unless the UI tells it. One sync point, called on every layer
+// transition; menu settings stay unducked so sliders can be auditioned.
+function syncOverlayAudio(){
+ game.audio.setOverlayDucked(game.playing&&(
+  anyOverlayOpen()||mobileGate.classList.contains('open')
+  ||!introEl.classList.contains('hidden')
+  ||!entryWait.classList.contains('hidden')));}
 function relock(){
  if(!game.playing||game.paused||anyOverlayOpen()||!lobby.classList.contains('hidden'))return;
  const canvas=game.renderer.domElement;
@@ -1214,16 +1462,20 @@ function openModal(m:HTMLElement,fromPause=false,replace=false){
   if(replace)replaceLayer(m.id);else pushLayer(m.id);
   rememberOpener(m);}
  stampOpen(m);m.classList.add('open');game.paused=game.playing;document.exitPointerLock?.();
+ syncOverlayAudio();
  if(m===pause)refreshPauseAbandon(); // pointer-unlock Esc path never refreshed it
  if(m===settings)syncSettingsEnv();
- focusFirst(m);}
+ if(m.dataset.locked)focusPanel(m);else focusFirst(m);}
 function closeModal(m:HTMLElement){
+ if(m===settings)cancelKeybindListening?.();
  syncHistoryClose(m.id);
  m.classList.remove('open');
  if(returnToPause===m){returnToPause=null;
   if(game.playing){stampOpen(pause);pause.classList.add('open');refreshPauseAbandon();game.paused=true;
+   syncOverlayAudio(); // settings -> pause: bed stays ducked
    focusFirst(pause);return;}}
  game.paused=game.playing&&anyOverlayOpen();
+ syncOverlayAudio();
  restoreFocus(m);
  if(game.playing&&!game.paused)relock();
 }
@@ -1253,31 +1505,55 @@ function togglePhone(force?:boolean,relockAfter=true,handoff=false){
   syncHistoryClose('phone');}
  $('#phoneBtn').setAttribute('aria-expanded',String(isOpen));
  game.paused=game.playing&&anyOverlayOpen();
+ syncOverlayAudio();
  if(!isOpen){$('#phoneSheet').classList.remove('open');
   if(wasOpen)restoreFocus(phone);
   if(relockAfter&&game.playing&&!game.paused)relock();}
  else{document.exitPointerLock?.();
-  if(!wasOpen)focusFirst(phone);}}
+  if(!wasOpen){
+   const last=lastPhoneApp
+    ?phone.querySelector<HTMLElement>(`.phone-grid [data-app="${lastPhoneApp}"]`)
+    :null;
+   if(last&&!$('#phoneSheet').classList.contains('open'))
+    last.focus({preventScroll:true});
+   else focusFirst(phone);}}}
 let micBusy=false;
 let voiceUiSig='';
 function syncVoiceUI(){const v=game.voice;const on=v.micLive;
- const sig=[v.state,v.enabled,on,v.speaking,v.ptt,v.deafened].join('|');
+ // Solo has nobody to talk to: mic is disabled there (aria-disabled +
+ // guard toast, so the attempt still explains itself instead of a
+ // dead button or a pointless permission prompt).
+ const soloMic=game.mode!=='online';
+ const sig=[game.mode,v.state,v.enabled,on,v.speaking,v.ptt,v.deafened].join('|');
  if(sig===voiceUiSig)return;voiceUiSig=sig;
  // requesting/error precede !enabled: enable() leaves enabled=false while
  // asking and after a denial, so checking !enabled first hid both states
  // behind a plain 'Mic tắt' (verified in E2E mic-denied flow).
- $('#micLabel').textContent=v.state==='requesting'?'Đang xin quyền…'
+ $('#micLabel').textContent=soloMic?'Mic · cần phòng'
+  :v.state==='requesting'?'Đang xin quyền…'
   :v.state==='failed'||v.state==='error'?'Mic lỗi · bấm gọi lại'
   :!v.enabled?'Mic tắt'
   :v.state==='connecting'?'Đang nối mic…'
   :on?(v.speaking?'Đang nói':'Mic bật'):v.ptt?'Giữ T để nói':'Mic tắt tiếng';
- $('#micBtn').classList.toggle('on',on);$('#micBtn').classList.toggle('off',!on);
- $('#micBtn').setAttribute('aria-pressed',String(on));
- ($('#micBtn') as HTMLElement).style.boxShadow=v.speaking?'0 0 0 2px rgba(150,200,140,.75)':'';
+ const micBtn=$('#micBtn');
+ micBtn.classList.toggle('on',on&&!soloMic);micBtn.classList.toggle('off',!on||soloMic);
+ micBtn.classList.toggle('is-disabled',soloMic);
+ $('#micBtn').setAttribute('aria-pressed',String(on&&!soloMic));
+ micBtn.setAttribute('aria-disabled',String(soloMic));
+ micBtn.title=soloMic?'Mic chỉ dùng khi chơi cùng phòng':'Bật / tắt mic (V)';
+ micBtn.setAttribute('aria-label',soloMic
+  ?'Mic không dùng khi chơi một mình':'Bật hoặc tắt mic');
+ (micBtn as HTMLElement).style.boxShadow=!soloMic&&v.speaking?'0 0 0 2px rgba(150,200,140,.75)':'';
  $('#deafenLabel').textContent=v.deafened?'Loa tắt':'Loa bật';
  $('#deafenBtn').setAttribute('aria-pressed',String(v.deafened));
  $('#deafenBtn').classList.toggle('on',!v.deafened&&v.state==='connected');$('#deafenBtn').classList.toggle('off',v.deafened);}
-$('#micBtn').addEventListener('click',async()=>{if(micBusy)return;micBusy=true;syncVoiceUI();
+$('#micBtn').addEventListener('click',async()=>{
+ if(game.mode!=='online'){
+  if(game.voice.enabled)game.voice.disable(); // never transmit solo
+  voiceUiSig='';syncVoiceUI();
+  toast('Mic chỉ dùng khi chơi cùng phòng. Tạo hoặc tham gia phòng để nói với đồng đội.');
+  return;}
+ if(micBusy)return;micBusy=true;syncVoiceUI();
  try{if(!game.voice.enabled){const ok=await game.voice.enable();if(ok){await game.voice.call();refreshMicDevices();}}
   // Voice failed/error is not terminal: Mic retries the call (fresh ICE
   // budget) instead of only toggling mute on a dead peer connection.
@@ -1289,7 +1565,7 @@ $('#deafenBtn').addEventListener('click',()=>{game.voice.setDeafened(!game.voice
 game.voice.onSpeaking=()=>syncVoiceUI();
 async function refreshMicDevices(){const list=await game.voice.listDevices();if(!list.length)return;
  const sel=select('#micDevice');const cur=game.voice.deviceId;
- sel.innerHTML='<option value="">Mặc định của hệ thống</option>'+list.map(d=>`<option value="${esc(d.deviceId)}">${esc(d.label)}</option>`).join('');
+ sel.innerHTML='<option value="">Mặc định hệ thống</option>'+list.map(d=>`<option value="${esc(d.deviceId)}">${esc(d.label)}</option>`).join('');
  sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';}
 $('#resume').addEventListener('click',()=>closeModal(pause));
 // Esc -> pause -> abandon: an auto-started world event must always be
@@ -1303,7 +1579,42 @@ $('#pauseAbandon').addEventListener('click',()=>{game.abandonRun();closeModal(pa
 $('#pauseBtn').addEventListener('click',refreshPauseAbandon);
 $('#pauseSettings').addEventListener('click',()=>{pause.classList.remove('open');openModal(settings,true);});
 $('#pauseCustomize').addEventListener('click',()=>{pause.classList.remove('open');buildCustomize();openModal(customize,true);});
-$('#saveNow').addEventListener('click',()=>{game.persist();game.flushPersist();toast('Đã lưu tiến trình trên trình duyệt này.');});
+// "Lưu ngay" must tell the truth: flushPersist swallows store errors
+// (quota/private mode), so the old unconditional success toast could
+// send the player away believing progress was safe when nothing landed.
+function saveLanded():boolean{
+ const raw=lsGet('veloura-save');
+ if(!raw||raw.length>2_000_000)return false;
+ let p:any;try{p=JSON.parse(raw);}catch{return false;}
+ if(!p||typeof p!=='object'||Array.isArray(p))return false;
+ const sv:any=game.save;
+ return p.money===sv.money&&p.xp===sv.xp&&p.name===sv.name
+  &&Array.isArray(p.completed)&&p.completed.length===(sv.completed?.length??-1)
+  &&p.campaign?.mission===sv.campaign?.mission
+  &&p.campaign?.chapter===sv.campaign?.chapter
+  &&Math.abs((p.position?.x??NaN)-sv.position.x)<.01
+  &&Math.abs((p.position?.z??NaN)-sv.position.z)<.01;}
+$('#saveNow').addEventListener('click',()=>{
+ game.persist();game.flushPersist();
+ if(!saveLanded()){
+  // Quota recovery, disposable data first: benchmark history is the
+  // only main-owned key that can be sacrificed for the real save.
+  lsRemove('veloura-benchmark-history-v1');
+  game.flushPersist();}
+ if(!saveLanded()){
+  // Last resort: the store dedupes identical payloads, so a save key
+  // cleared/corrupted externally after the last write is never
+  // rewritten by flush alone. Write the current save directly
+  // (checksum-less legacy shape is accepted on load and re-checksummed
+  // by the next normal store); a quota throw leaves the old key intact.
+  try{const clean:any={...game.save,version:3};
+   for(const k of['life','story'])
+    if(clean[k]&&typeof clean[k]==='object'&&'__norm' in clean[k]){
+     clean[k]={...clean[k]};delete clean[k].__norm;}
+   lsSet('veloura-save',JSON.stringify(clean));}catch{/* still blocked: warn below */}}
+ toast(saveLanded()
+  ?'Đã lưu tiến trình trên trình duyệt này.'
+  :'Chưa lưu được tiến trình: bộ nhớ trình duyệt đã đầy hoặc bị chặn (chế độ riêng tư). Hãy giải phóng dung lượng/tắt chế độ riêng tư rồi lưu lại — đừng đóng tab vội.');});
 $('#exportBackup').addEventListener('click',exportBackup);
 $('#exportBackupPause').addEventListener('click',()=>{if(game.mode!=='online'){toast('Xuất bản sao lưu phòng cần đang ở trong phòng (hoặc xuất từ menu chính).');return;}exportBackup();});
 $('#importBackupBtn').addEventListener('click',()=>input('#importBackupFile').click());
@@ -1315,42 +1626,210 @@ $('#quit').addEventListener('click',()=>{pause.classList.remove('open');quitToMe
 // settings wiring
 function syncSliderOutputs(){
  const pct=(id:string,out:string)=>{const n=$(out);if(n)n.textContent=Math.round(Number(input(id).value)*100)+'%';};
- pct('#musicVol','#musicVolOut');pct('#sfxVol','#sfxVolOut');pct('#voiceVol','#voiceVolOut');
- const so=$('#sensOut');if(so)so.textContent=Number(input('#sens').value).toFixed(1).replace('.',',')+'×';}
+ pct('#masterVol','#masterVolOut');pct('#musicVol','#musicVolOut');pct('#sfxVol','#sfxVolOut');pct('#ambientVol','#ambientVolOut');pct('#voiceVol','#voiceVolOut');
+ pct('#subtitleSize','#subtitleSizeOut');
+ const so=$('#sensOut');if(so)so.textContent=Number(input('#sens').value).toFixed(1).replace('.',',')+'×';
+ const fo=$('#fovOut');if(fo)fo.textContent=Math.round(Number(input('#fov').value))+'°';}
+// Subtitle size applies through one CSS variable (style.css #subtitle);
+// called on boot and on slider input so the change is visible at once.
+function applySubtitleScale(){
+ const raw=game.save.settings?.subtitleScale;
+ const scale=typeof raw==='number'&&Number.isFinite(raw)
+  ?Math.min(1.6,Math.max(.8,raw)):1;
+ document.documentElement.style.setProperty('--subtitle-scale',String(scale));}
+const KEYBIND_LABELS:Record<KeybindAction,string>={forward:'Đi tới',back:'Đi lùi',
+ left:'Sang trái',right:'Sang phải',interact:'Tương tác',vehicle:'Lên / xuống xe',
+ jump:'Nhảy · phanh tay',sprint:'Chạy nhanh'};
+function syncKeybindButtons(){
+ const binds=sanitizeKeybinds(game.save.settings?.keybinds);
+ for(const a of KEYBIND_ACTIONS){
+  const btn=document.querySelector<HTMLButtonElement>(`[data-kb="${a}"]`);
+  if(btn&&!btn.classList.contains('listening'))btn.textContent=keyLabel(binds[a]);}}
+// Display-side sanitize: migration already cleans the save at load, but
+// a settings object mutated/corrupted in memory (or a future field) must
+// never crash Settings open (cq.scale.toFixed on a string/null did) or
+// show a slider value that silently overwrites the real one on touch.
+const setNum=(v:unknown,fb:number,min:number,max:number)=>
+ typeof v==='number'&&Number.isFinite(v)?Math.min(max,Math.max(min,v)):fb;
 function syncSettingsControls(){
  // Every control shows the CURRENT saved value on open, not just the
  // boot-time one (quality/fps can change via API/save migration; a
  // fpsCap outside the preset options used to render a blank select).
- const q=game.save.settings.quality||'auto';
+ const st=game.save.settings||{};
+ const q=typeof st.quality==='string'?st.quality:'auto';
  select('#quality').value=[...select('#quality').options].some(o=>o.value===q)?q:'auto';
- const cap=String(game.save.settings.fpsCap||0);
+ const cap=String(Math.round(setNum(st.fpsCap,0,0,240)));
  if(![...select('#fpsCap').options].some(o=>o.value===cap)){
   const opt=document.createElement('option');opt.value=cap;opt.textContent=cap;
   select('#fpsCap').appendChild(opt);}
  select('#fpsCap').value=cap;
- input('#musicVol').value=game.save.settings.music;input('#sfxVol').value=game.save.settings.sfx;
- input('#sens').value=game.save.settings.sensitivity;input('#shake').checked=game.save.settings.cameraShake;
- input('#voiceVol').value=game.save.settings.voice??.85;
- select('#voiceMode').value=game.save.settings.voiceMode==='proximity'?'proximity':'party';
- input('#voicePtt').checked=!!game.save.settings.voicePtt;
- introToggle.checked=localStorage.getItem('veloura-intro')!=='off';
- syncSliderOutputs();}
-syncSettingsControls();
+ // AudioManager is authoritative for master/mute (N toggles it in
+ // gameplay); the save mirror follows via onSettingsChanged.
+ input('#masterVol').value=String(setNum(game.audio.settings.master,1,0,1));
+ input('#muteToggle').checked=game.audio.settings.muted===true;
+ input('#musicVol').value=String(setNum(st.music,.45,0,1));input('#sfxVol').value=String(setNum(st.sfx,.7,0,1));
+ input('#ambientVol').value=String(setNum(game.audio.settings.ambient,.7,0,1));
+ input('#sens').value=String(setNum(st.sensitivity,1,.4,1.8));input('#shake').checked=st.cameraShake!==false;
+ input('#slowTiming').checked=st.slowTiming===true;
+ input('#invertY').checked=st.invertY===true;
+ input('#fov').value=String(setNum(st.fov,58,50,90));
+ input('#subtitleSize').value=String(setNum(st.subtitleScale,1,.8,1.6));
+ input('#colorblindObjective').checked=st.colorblindObjective===true;
+ document.body.classList.toggle('colorblind-objective',st.colorblindObjective===true);
+ syncKeybindButtons();
+ input('#voiceVol').value=String(setNum(st.voice,.85,0,1));
+ select('#voiceMode').value=st.voiceMode==='proximity'?'proximity':'party';
+ input('#voicePtt').checked=st.voicePtt===true;
+ introToggle.checked=lsGet('veloura-intro')!=='off';
+ syncSliderOutputs();syncCustomQuality();}
+const CQ_DEFAULTS={scale:1,lod:300,shadow:2048,msaa:4,particles:1,
+ vegetation:1,bloom:.2,post:true,ao:true,reflection:true};
+function syncCustomQuality(){
+ const isCustom=select('#quality').value==='custom';
+ $('#customQuality').classList.toggle('hidden',!isCustom);
+ if(!isCustom)return;
+ const rawCq=(game.save.settings&&typeof game.save.settings.customQuality==='object'
+  &&game.save.settings.customQuality)||{};
+ const cq={scale:setNum(rawCq.scale,CQ_DEFAULTS.scale,.35,1.5),
+  lod:setNum(rawCq.lod,CQ_DEFAULTS.lod,60,600),
+  shadow:setNum(rawCq.shadow,CQ_DEFAULTS.shadow,0,4096),
+  msaa:setNum(rawCq.msaa,CQ_DEFAULTS.msaa,0,8),
+  particles:setNum(rawCq.particles,CQ_DEFAULTS.particles,0,2),
+  vegetation:setNum(rawCq.vegetation,CQ_DEFAULTS.vegetation,0,1.5),
+  bloom:setNum(rawCq.bloom,CQ_DEFAULTS.bloom,0,1),
+  post:typeof rawCq.post==='boolean'?rawCq.post:CQ_DEFAULTS.post,
+  ao:typeof rawCq.ao==='boolean'?rawCq.ao:CQ_DEFAULTS.ao,
+  reflection:typeof rawCq.reflection==='boolean'?rawCq.reflection:CQ_DEFAULTS.reflection};
+ const setRange=(id:string,out:string,v:number,fmt:(n:number)=>string)=>{
+  input(id).value=String(v);const o=$(out);if(o)o.textContent=fmt(v);};
+ setRange('#cqScale','#cqScaleOut',cq.scale,v=>v.toFixed(2).replace('.',',')+'×');
+ setRange('#cqLod','#cqLodOut',cq.lod,v=>Math.round(v)+' m');
+ setRange('#cqParticles','#cqParticlesOut',cq.particles,v=>v.toFixed(2).replace('.',',')+'×');
+ setRange('#cqVegetation','#cqVegetationOut',cq.vegetation,v=>v.toFixed(2).replace('.',',')+'×');
+ setRange('#cqBloom','#cqBloomOut',cq.bloom,v=>v.toFixed(2).replace('.',','));
+ const shadowSel=select('#cqShadow');
+ shadowSel.value=[...shadowSel.options].some(o=>Number(o.value)===cq.shadow)
+  ?String(cq.shadow):'2048';
+ const msaaSel=select('#cqMsaa');
+ msaaSel.value=[...msaaSel.options].some(o=>Number(o.value)===cq.msaa)
+  ?String(cq.msaa):'4';
+ input('#cqPost').checked=!!cq.post;
+ input('#cqAo').checked=!!cq.ao;
+ input('#cqReflection').checked=!!cq.reflection;}
+function applyCustomQuality(){
+ // One partial object per change; Game/QualityManager validates,
+ // clamps, persists and applies (and interrupts a running benchmark,
+ // since a benchmark must measure one preset).
+ game.setCustomQuality({
+  scale:Number(input('#cqScale').value),
+  lod:Number(input('#cqLod').value),
+  shadow:Number(select('#cqShadow').value),
+  msaa:Number(select('#cqMsaa').value),
+  particles:Number(input('#cqParticles').value),
+  vegetation:Number(input('#cqVegetation').value),
+  bloom:Number(input('#cqBloom').value),
+  post:input('#cqPost').checked,
+  ao:input('#cqAo').checked,
+  reflection:input('#cqReflection').checked});
+ syncCustomQuality();updateQualityInfo();}
+document.querySelectorAll('[data-cq]').forEach(n=>
+ n.addEventListener('change',applyCustomQuality));
+syncSettingsControls();applySubtitleScale();
 game.voice.setVolume(Number(input('#voiceVol').value));
 game.voice.setMode(select('#voiceMode').value as any);
 game.voice.setPttMode(input('#voicePtt').checked);syncVoiceUI();
 select('#quality').addEventListener('change',e=>game.setQuality((e.target as HTMLSelectElement).value));
 select('#fpsCap').addEventListener('change',e=>game.setFpsCap(Number((e.target as HTMLSelectElement).value)));
-const vol=()=>{syncSliderOutputs();game.audio.resume();game.audio.setVolumes(Number(input('#musicVol').value),Number(input('#sfxVol').value));game.voice.setVolume(Number(input('#voiceVol').value));
- game.save.settings.music=Number(input('#musicVol').value);game.save.settings.sfx=Number(input('#sfxVol').value);game.save.settings.voice=Number(input('#voiceVol').value);game.persist();};
+const vol=()=>{syncSliderOutputs();game.audio.resume();
+ game.audio.setVolumes(Number(input('#musicVol').value),Number(input('#sfxVol').value),
+  Number(input('#ambientVol').value),Number(input('#masterVol').value));
+ game.voice.setVolume(Number(input('#voiceVol').value));
+ game.save.settings.masterVolume=Number(input('#masterVol').value);
+ game.save.settings.music=Number(input('#musicVol').value);game.save.settings.sfx=Number(input('#sfxVol').value);game.save.settings.ambientVolume=Number(input('#ambientVol').value);game.save.settings.voice=Number(input('#voiceVol').value);game.persist();};
+// Visible mute toggle + the same toggle on N outside live gameplay
+// (menu/pause/LUMA/settings/lobby/intro). In unpaused gameplay Game's
+// fixed update owns KeyN, so main must not double-toggle there.
+function setMutedFromUi(muted:boolean){
+ if(!muted)game.audio.resume(); // unmute click/key is the unlock gesture
+ game.audio.setMuted(muted);
+ input('#muteToggle').checked=game.audio.settings.muted;
+ toast(muted?'Đã tắt tiếng (N để bật lại).':'Đã bật tiếng.');}
+input('#muteToggle').addEventListener('change',()=>setMutedFromUi(input('#muteToggle').checked));
 select('#voiceMode').addEventListener('change',()=>{const m=select('#voiceMode').value as 'party'|'proximity';game.voice.setMode(m);game.save.settings.voiceMode=m;game.persist();
  toast(m==='proximity'?'Trò chuyện theo khoảng cách: càng xa đồng đội càng nhỏ tiếng.':'Trò chuyện cùng phòng: luôn nghe rõ đồng đội.');});
 input('#voicePtt').addEventListener('change',()=>{game.voice.setPttMode(input('#voicePtt').checked);game.save.settings.voicePtt=input('#voicePtt').checked;game.persist();syncVoiceUI();});
 select('#micDevice').addEventListener('change',async()=>{await game.voice.setDevice(select('#micDevice').value);syncVoiceUI();});
 select('#micDevice').addEventListener('focus',()=>{if(game.voice.enabled)refreshMicDevices();});
-['#musicVol','#sfxVol','#voiceVol'].forEach(s=>input(s).addEventListener('input',vol));
+['#masterVol','#musicVol','#sfxVol','#ambientVol','#voiceVol'].forEach(s=>input(s).addEventListener('input',vol));
 input('#sens').addEventListener('input',()=>{syncSliderOutputs();game.save.settings.sensitivity=Number(input('#sens').value);game.persist();});
 input('#shake').addEventListener('change',()=>{game.save.settings.cameraShake=input('#shake').checked;game.persist();});
+input('#slowTiming').addEventListener('change',()=>{game.save.settings.slowTiming=input('#slowTiming').checked;game.persist();
+ toast(input('#slowTiming').checked?'Hỗ trợ nhịp chậm: kim chậm hơn, vùng xanh rộng hơn, cá cắn lâu hơn. Không trừ điểm.':'Đã tắt hỗ trợ nhịp chậm.');});
+input('#invertY').addEventListener('change',()=>{game.save.settings.invertY=input('#invertY').checked;game.persist();
+ toast(input('#invertY').checked?'Đảo chiều dọc chuột: kéo chuột xuống để nhìn lên.':'Chiều dọc chuột bình thường: kéo xuống để nhìn xuống.');});
+input('#fov').addEventListener('input',()=>{syncSliderOutputs();
+ game.save.settings.fov=Number(input('#fov').value);game.persist();});
+input('#subtitleSize').addEventListener('input',()=>{syncSliderOutputs();
+ game.save.settings.subtitleScale=Number(input('#subtitleSize').value);
+ applySubtitleScale();game.persist();});
+input('#colorblindObjective').addEventListener('change',()=>{
+ game.save.settings.colorblindObjective=input('#colorblindObjective').checked;
+ game.applyObjectiveColors();drawMinimap(true);game.persist();
+ document.body.classList.toggle('colorblind-objective',input('#colorblindObjective').checked);
+ toast(input('#colorblindObjective').checked
+  ?'Màu mục tiêu thân thiện mù màu: mục tiêu xanh dương hình thoi, đồng đội xanh lá hình tròn.'
+  :'Màu mục tiêu mặc định (vàng đồng).');});
+performance.mark('veloura:ui-cursor-settings');
+await yieldMain();
+// ---- Remap phím chính ----
+// Rows are built once; clicking a key button captures the NEXT keydown
+// in the capture phase and stops it there, so the captured key never
+// reaches InputManager/main shortcuts (no jump/mute/phone while
+// rebinding) and Esc cancels instead of closing Settings.
+{const host=$('#keybindRemap');
+ host.innerHTML=KEYBIND_ACTIONS.map(a=>
+  `<div class="kb-row"><span>${KEYBIND_LABELS[a]}</span><button type="button" class="kb-btn" data-kb="${a}" aria-label="Đổi phím ${KEYBIND_LABELS[a]}"></button></div>`).join('');
+ let listening:KeybindAction|null=null,swallowClickUntil=0;
+ const stopListening=()=>{listening=null;
+  host.querySelectorAll('.kb-btn.listening').forEach(b=>b.classList.remove('listening'));
+  syncKeybindButtons();};
+ cancelKeybindListening=()=>{if(listening)stopListening();};
+ host.querySelectorAll<HTMLButtonElement>('.kb-btn').forEach(btn=>{
+  btn.addEventListener('click',e=>{
+   // Space/Enter used AS the new key must not re-click the focused
+   // button on keyup and immediately re-enter listening mode. Only
+   // keyboard-generated clicks (detail 0) are swallowed: a real mouse
+   // click on the next key button within the window is the player
+   // moving on to rebind it, and swallowing it left Esc to close
+   // Settings instead of cancelling a listening state that never began.
+   if(e.detail===0&&performance.now()<swallowClickUntil)return;
+   if(listening===btn.dataset.kb){stopListening();return;}
+   stopListening();listening=btn.dataset.kb as KeybindAction;
+   btn.classList.add('listening');btn.textContent='Bấm phím…';btn.focus();});});
+ addEventListener('keydown',e=>{
+  if(!listening)return;
+  e.preventDefault();e.stopPropagation();
+  swallowClickUntil=performance.now()+600;
+  const action=listening;
+  if(e.code==='Escape'){stopListening();return;}
+  if(!isBindableKey(e.code)){
+   toast('Phím này không đổi được (đã dùng cho chức năng khác). Hãy chọn phím chữ trống, Space hoặc Shift.');
+   stopListening();return;}
+  const binds=sanitizeKeybinds(game.save.settings.keybinds);
+  const clash=KEYBIND_ACTIONS.find(a=>a!==action&&binds[a]===e.code);
+  if(clash){
+   toast(`Phím ${keyLabel(e.code)} đang dùng cho “${KEYBIND_LABELS[clash]}”. Đổi phím đó trước đã.`);
+   stopListening();return;}
+  binds[action]=e.code;
+  game.save.settings.keybinds=game.input.setKeybinds(binds);
+  game.persist();stopListening();
+  toast(`${KEYBIND_LABELS[action]}: phím ${keyLabel(e.code)}.`);},true);
+ $('#keybindReset').addEventListener('click',()=>{
+  stopListening();
+  game.save.settings.keybinds=game.input.setKeybinds({...KEYBIND_DEFAULTS});
+  game.persist();syncKeybindButtons();
+  toast('Đã đặt lại phím mặc định: WASD · E · F · Space · Shift.');});
+ syncKeybindButtons();}
 function syncSettingsEnv(){syncSettingsControls();
  // Selects must show the CURRENT time/weather: they defaulted to dawn/
  // nắng nhẹ, so opening Settings and pressing Áp dụng teleported the
@@ -1392,10 +1871,62 @@ function updateQualityInfo(){
   `phơi sáng ${game.renderer.toneMappingExposure.toFixed(2).replace('.',',')} (${fmtTime(game.time)} · ${game.weather})`;
  if(text!==qualityInfoCache){qualityInfoCache=text;$('#qualityInfo').textContent=text;}
 }
-select('#quality').addEventListener('change',updateQualityInfo);
+select('#quality').addEventListener('change',()=>{
+ syncCustomQuality();updateQualityInfo();});
 addEventListener('resize',()=>{updateQualityInfo();lastMinimapDraw=0;});
 let benchmarkInfoCache='';
+// Benchmark history: the latest report used to live only in memory,
+// so comparing before/after a settings change (or across sessions)
+// was impossible. Persist the last 5 summaries locally.
+const BENCH_HISTORY_KEY='veloura-benchmark-history-v1';
+type BenchEntry={at:number;avgFps:number;low1Fps:number;p95FrameMs:number;
+ quality:string;qualityLevel:string;resolution:string;interrupted:boolean};
+function loadBenchHistory():BenchEntry[]{
+ try{const raw=JSON.parse(lsGet(BENCH_HISTORY_KEY)||'[]');
+  if(!Array.isArray(raw))return[];
+  // Closed shape: a corrupt entry's unbounded strings were re-persisted
+  // on every benchmark record and could quota-block the real save.
+  return raw.filter((e:any)=>e&&typeof e==='object'
+   &&Number.isFinite(e.at)&&Number.isFinite(e.avgFps)
+   &&Number.isFinite(e.low1Fps)&&Number.isFinite(e.p95FrameMs))
+   .slice(0,5).map((e:any)=>({at:e.at,avgFps:e.avgFps,low1Fps:e.low1Fps,
+    p95FrameMs:e.p95FrameMs,
+    quality:String(e.quality||'').slice(0,16),
+    qualityLevel:String(e.qualityLevel||'').slice(0,16),
+    resolution:String(e.resolution||'').slice(0,24),
+    interrupted:e.interrupted===true}));
+ }catch{return[];}}
+let lastBenchRecorded:any=null;
+function recordBenchmark(s:any){
+ const b=s?.benchmark;
+ if(!b||b===lastBenchRecorded)return;
+ lastBenchRecorded=b;
+ const entry:BenchEntry={at:Date.now(),avgFps:b.avgFps,low1Fps:b.low1Fps,
+  p95FrameMs:b.p95FrameMs,quality:b.quality,qualityLevel:b.qualityLevel,
+  resolution:b.resolution,interrupted:!!b.interrupted};
+ const hist=[entry,...loadBenchHistory()].slice(0,5);
+ lsSet(BENCH_HISTORY_KEY,JSON.stringify(hist));
+ benchmarkInfoCache='';}
+let benchHistoryCache='';
+function renderBenchHistory(){
+ const hist=loadBenchHistory();
+ const elx=$('#benchmarkHistory');if(!elx)return;
+ $('#clearBenchmarkHistory')?.classList.toggle('hidden',!hist.length);
+ if(!hist.length){if(benchHistoryCache){benchHistoryCache='';elx.textContent='';}return;}
+ const html='<b>Lịch sử đo gần đây</b><br>'+hist.map((h,i)=>{
+  const prev=hist[i+1];
+  const delta=prev?` (${h.avgFps>=prev.avgFps?'+':''}${h.avgFps-prev.avgFps} FPS so với lần trước)`:'';
+  const when=new Date(h.at).toLocaleString('vi-VN',
+   {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  return `${when} · ${QUALITY_LABEL[h.quality]||h.quality}/${QUALITY_LABEL[h.qualityLevel]||h.qualityLevel} · TB ${h.avgFps} FPS · 1% thấp ${h.low1Fps} · p95 ${String(h.p95FrameMs).replace('.',',')} ms · ${esc(h.resolution)}${h.interrupted?' · gián đoạn':''}${delta}`;
+ }).join('<br>');
+ if(html!==benchHistoryCache){benchHistoryCache=html;elx.innerHTML=html;}}
+$('#clearBenchmarkHistory').addEventListener('click',()=>{
+ lsRemove(BENCH_HISTORY_KEY);
+ benchmarkInfoCache='';renderBenchHistory();
+ toast('Đã xóa lịch sử đo hiệu năng.');});
 function updateBenchmarkInfo(s:any){
+ renderBenchHistory();
  const b=s?.benchmark;if(!b)return;
  const text=`Đo hiệu năng gần nhất${b.interrupted?' (gián đoạn)':''}: TB ${b.avgFps} FPS · 1% thấp nhất ${b.low1Fps} · 0,1% thấp nhất ${b.low01Fps} · `+
   `khung hình TB ${String(b.avgFrameMs).replace('.',',')} ms (p95 ${String(b.p95FrameMs).replace('.',',')} ms, p99 ${String(b.p99FrameMs).replace('.',',')} ms, xấu nhất ${String(b.worstFrameMs).replace('.',',')} ms) · ${b.frames} khung/${b.seconds} giây · `+
@@ -1459,6 +1990,8 @@ function buildGarage(){const grid=$('#garageGrid');
 select('#garageKind').addEventListener('change',()=>buildGarage());
 $('#applyCar').addEventListener('click',()=>{if(game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value))buildGarage();});
 garage.querySelectorAll('[data-up]').forEach(b=>b.addEventListener('click',()=>{if(game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value,(b as HTMLElement).dataset.up))buildGarage();}));
+performance.mark('veloura:ui-remap');
+await yieldMain();
 // ---- Nhà đất (vòng D): mua/thuê/vào nhà/mời bạn/trang trí nội thất ----
 const housingColor:Record<string,number>={};
 function renderHousing(body:HTMLElement){
@@ -1528,10 +2061,15 @@ function renderHousing(body:HTMLElement){
      <small>${esc(f.cat)} · ${f.w}×${f.d} m · cấp ${f.level}<br>${esc(f.desc)}</small>
      <button disabled>${f.price.toLocaleString('vi-VN')} xu</button></div>`).join('')+'</div>';
  }
- const focusedSwatch=body.contains(document.activeElement)
-  ?(document.activeElement as HTMLElement).dataset?.swatch:'';
+ const ae=body.contains(document.activeElement)
+  ?document.activeElement as HTMLElement:null;
+ const focusSel=ae?.dataset?.swatch?`[data-swatch="${ae.dataset.swatch}"]`
+  :ae?.dataset?.hact?`[data-hact="${ae.dataset.hact}"]`
+   +(ae.dataset.home?`[data-home="${ae.dataset.home}"]`:'')
+   +(ae.dataset.uid?`[data-uid="${ae.dataset.uid}"]`:'')
+   +(ae.dataset.furn?`[data-furn="${ae.dataset.furn}"]`:''):'';
  body.innerHTML=html;body.scrollTop=scroll;
- if(focusedSwatch)body.querySelector<HTMLElement>(`[data-swatch="${focusedSwatch}"]`)?.focus({preventScroll:true});
+ if(focusSel)body.querySelector<HTMLElement>(focusSel)?.focus({preventScroll:true});
  body.querySelectorAll('[data-swatch]').forEach(b=>b.addEventListener('click',()=>{
   const [kind,idx]=String((b as HTMLElement).dataset.swatch).split(':');
   housingColor[kind]=Number(idx);renderHousing(body);}));
@@ -1541,7 +2079,7 @@ function renderHousing(body:HTMLElement){
   const uid=String((b as HTMLElement).dataset.uid||'');
   if(act==='buy')game.buyHome(homeId);
   else if(act==='rent')game.rentHome(homeId);
-  else if(act==='go'){game.goHome(homeId);togglePhone(false);return;}
+  else if(act==='go'){game.goHome(homeId);togglePhone(false);return;} // blocked goHome only sets waypoint (never kicks out of current home); closing phone lets player follow it
   else if(act==='enter'){if(game.enterHome(homeId))togglePhone(false);else renderHousing(body);return;}
   else if(act==='exit'){if(game.exitHome())togglePhone(false);else renderHousing(body);return;}
   else if(act==='invite')game.invitePartner(homeId);
@@ -1570,6 +2108,7 @@ let housingHtmlCache='';
 function updateHousingUI(){const hs=game.housingState();
  const show=game.playing&&(hs.inside||hs.placement);
  housingHud.classList.toggle('hidden',!show);
+ document.body.classList.toggle('has-housing-hud',!!show);
  const housingHtml=!show?'':hs.placement
   ?`<b>Đặt ${esc(hs.placement.name)}</b><span>${hs.placement.valid?'Vị trí hợp lệ':'Vị trí vướng'} · đi tới chỗ đặt · <kbd>R</kbd> xoay · <kbd>E</kbd> đặt · <kbd>Q</kbd> hủy</span>`
   :`<b>${esc(hs.homeName)}</b><span>${hs.guest?'Khách của '+esc(hs.ownerName)+' · chỉ xem nội thất'
@@ -1590,7 +2129,10 @@ function updateHousingUI(){const hs=game.housingState();
   if(homeInviteModal.classList.contains('open'))closeModal(homeInviteModal);}}
 
 // phone apps: every button performs a real action / shows real state
+let lastPhoneApp='';
 phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{const appName=(b as HTMLElement).dataset.app!;const body=$('#phoneBody');const s=game.state();
+ lastPhoneApp=appName;
+ const keyboardOpen=(e as MouseEvent).detail===0;
  if(appName!=='Gara'&&appName!=='Cài đặt'){$('#phoneAppTitle').textContent=appName;openSheet((e as MouseEvent).detail===0);body.scrollTop=0;}
  if(appName==='Bản đồ'){const nav=game.navTarget();
   const pin=nav&&(nav.source==='manual'||nav.source==='shared')
@@ -1616,7 +2158,7 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
     :'<p class="app-note">Kết thúc sẽ mở sau chương 6 — lựa chọn, nợ chợ và phi vụ đều ảnh hưởng.</p>'}</div>`
   +s.story.epilogue.map((e:any)=>`<div class="app-row"><span class="app-row-main">${esc(e.title)}${e.done?' • xong':''}<small>${esc(e.desc)}</small></span></div>`).join('');
   const ab=$('#abandonRun');if(ab)ab.addEventListener('click',()=>{if(game.abandonRun())togglePhone(false);});}
- else if(appName==='Công việc'){body.innerHTML='<p class="app-intro">10 nghề, mỗi nghề có cấp độ, kỹ năng và phiên bản chơi đôi.</p>'+JOBS.map(j=>{const jj=game.save.jobs?.[j.id];const prog=jj?`Cấp nghề ${jj.level} • XP ${jj.xp}/${jj.level*180} • đã làm ${jj.done} lần`:'Cấp nghề 1 • chưa làm lần nào';return `<button class="app-row" data-job="${j.id}"><span class="app-row-main">${esc(j.name)}<small>${esc(j.desc)}<br>${prog}</small></span><span class="app-row-side">${j.reward.toLocaleString('vi-VN')} xu</span></button>`;}).join('');
+ else if(appName==='Công việc'){body.innerHTML='<p class="app-intro">10 nghề, mỗi nghề 6 bậc việc và một kỹ năng riêng. Một mình vẫn làm được; chọn nghề là nhận việc ngay, theo điểm sáng tới nơi.</p>'+JOBS.map(j=>{const jj=game.save.jobs?.[j.id];const prog=jj?`Cấp nghề ${jj.level} • XP ${jj.xp}/${jj.level*180} • đã làm ${jj.done} lần`:'Cấp nghề 1 • chưa làm lần nào';const tiers=SIDE_MISSIONS.filter(m=>m.job===j.id);const next=tiers.find(m=>!game.save.completed.includes(m.id));const side=next?`Bậc ${next.tier}/6<br>${next.reward.toLocaleString('vi-VN')} xu`:`Đã xong 6 bậc<br>${Math.min(...tiers.map(m=>m.reward)).toLocaleString('vi-VN')}–${Math.max(...tiers.map(m=>m.reward)).toLocaleString('vi-VN')} xu`;return `<button class="app-row" data-job="${j.id}"><span class="app-row-main">${esc(j.name)}<small>${esc(j.desc)}<br>${prog}</small></span><span class="app-row-side">${side}</span></button>`;}).join('');
   body.innerHTML+='<p class="app-intro" style="margin-top:10px">Trang bị nghề (1.200 xu/nghề): giảm 40% hư hại hàng/khách khi làm nghề đó.</p>'
    +JOBS.map(j=>`<button class="app-row" data-equip="${j.id}"><span class="app-row-main">Trang bị: ${esc(j.name)}<small>Kỹ năng ${esc(j.skill)}${s.life.equipment.includes(j.id)?' • đã có':''}</small></span><span class="app-row-side">${s.life.equipment.includes(j.id)?'Đã có':'1.200 xu'}</span></button>`).join('');
   // Only close on success: a rejected job/equip (run active, cooldown,
@@ -1627,8 +2169,8 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
    else if(s.life.equipment.includes(id))game.buyJobEquipment(id);}));}
  else if(appName==='Gara'){togglePhone(false,false,true);buildGarage();openModal(garage,false,true);}
  else if(appName==='Nhà đất'){renderHousing(body);}
- else if(appName==='Ví'){body.innerHTML=`<div class="app-hero wallet-hero"><span class="app-eyebrow">Số dư hiện tại</span><div class="wallet-balance">${s.money.toLocaleString('vi-VN')}<small> xu</small></div>
-  <div class="app-meta"><span>Cấp ${s.level}</span><span>XP ${s.xp.toLocaleString('vi-VN')}</span></div>
+ else if(appName==='Ví'){body.innerHTML=`<div class="app-hero wallet-hero"><span class="app-eyebrow">Số dư hiện tại</span><div class="wallet-balance" id="liveWallet">${s.money.toLocaleString('vi-VN')}<small> xu</small></div>
+  <div class="app-meta"><span id="liveLevel">Cấp ${s.level}</span><span id="liveXp">XP ${s.xp.toLocaleString('vi-VN')}</span></div>
   ${s.life.dirtyMoney?`<div class="app-meta"><span>Tiền bẩn chưa rửa</span><b>${s.life.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
   <p class="app-note">Rửa tiền tại đầu mối trong app Phi vụ (phí theo mức truy nã ${s.life.wanted}★).</p>
   <button id="walletHeist" class="secondary" style="margin-top:8px">Mở app Phi vụ để rửa tiền</button>`:''}
@@ -1642,7 +2184,23 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
   // hint could never be followed in time.
   togglePhone(false);
   toast('Đang tạo dáng chụp ảnh — bấm H để ẩn HUD, chụp màn hình ngay nhé.');}
- else if(appName==='Thời tiết')body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">${esc(s.district)}</span><div class="wallet-balance">${fmtTime(s.time)}</div><p>Trời ${esc(s.weather)} tại ${esc(s.district)}.</p></div>`;
+ else if(appName==='Thời tiết'){
+  const phase=s.time<5.4||s.time>=19.8?'Đêm':s.time<8?'Bình minh'
+   :s.time<16.5?'Ban ngày':s.time<18.6?'Hoàng hôn':'Chạng vạng';
+  const advice=s.weather.includes('bão')
+   ?'Bão lớn: gió quật và mưa xối xả, lái xe chậm, tránh đường ven biển.'
+   :s.weather.includes('mưa lớn')
+   ?'Mưa lớn: mặt đường trơn, phanh sớm hơn và bật đèn khi lái.'
+   :s.weather.includes('mưa')
+   ?'Mưa nhẹ: đường hơi trơn, xe máy vào cua chậm lại một chút.'
+   :s.weather.includes('mây')
+   ?'Nhiều mây: trời dịu, tầm nhìn tốt, hợp đi dạo và chụp ảnh.'
+   :'Nắng nhẹ: trời đẹp, hợp chạy xe dọc Vịnh Lam và làm việc ngoài trời.';
+  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow" id="liveWeatherDistrict">${esc(s.district)}</span><div class="wallet-balance" id="liveWeatherTime">${fmtTime(s.time)}</div><p id="liveWeatherText">${phase} · trời ${esc(s.weather)} tại ${esc(s.district)}.</p><p class="app-note">${advice}</p><p class="app-note">Cập nhật trực tiếp khi thời gian/thời tiết của phòng thay đổi.</p><div class="row" style="margin-top:8px"><button id="weatherRefresh" class="secondary">Làm mới</button><button id="weatherSettings" class="ghost">Đổi thời gian/thời tiết</button></div></div>`;
+  body.querySelector('#weatherRefresh')!.addEventListener('click',()=>
+   (phone.querySelector('.phone-grid [data-app="Thời tiết"]') as HTMLElement).click());
+  body.querySelector('#weatherSettings')!.addEventListener('click',()=>{
+   togglePhone(false,false,true);openModal(settings,false,true);});}
  else if(appName==='Thành tích')body.innerHTML=`<div class="stat-list">
   <div><span>Cấp độ</span><b>${s.level}</b></div><div><span>Kinh nghiệm</span><b>${s.xp.toLocaleString('vi-VN')} XP • còn ${(300-(s.xp%300)).toLocaleString('vi-VN')} XP lên cấp ${s.level+1}</b></div>
   <div><span>Bộ sưu tập ảnh</span><b>${game.save.collections.length} tấm${game.save.collections.length>=6?'':' • chụp 6 góc ảnh khác nhau để mở danh hiệu Nhà sưu tầm bí mật'}</b></div>
@@ -1653,39 +2211,47 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
   <div><span>Hồi sức đồng đội</span><b>${s.life.revives} lần</b></div>
   <div><span>Danh hiệu</span><b>${s.life.titles.length?esc(s.life.titles.join(' • ')):'Chưa có — chơi tiếp để mở'}</b></div></div>`;
  else if(appName==='Mời bạn'){if(s.code){const link=`${location.origin}${location.pathname}?room=${s.code}`;
-   body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Mã phòng</span><div class="code">${esc(s.code)}</div><p id="inviteCopyNote">Đang sao chép link mời…</p><p class="app-note" style="word-break:break-all">${esc(link)}</p><p class="app-note">${s.persistent?'Phòng lưu dài hạn: mai cả hai nhập lại cùng mã để chơi tiếp.':'Phòng tạm.'}${s.restored?' Phòng này đã được khôi phục từ bản lưu.':''}</p></div>`;
+   body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Mã phòng</span><div class="code">${esc(s.code)}</div><p id="inviteCopyNote">Đang sao chép link mời…</p><div class="row" style="margin:8px 0"><button id="copyInviteLink">Sao chép link mời</button><button id="copyInviteCode" class="secondary">Sao chép mã</button></div><p class="app-note" style="word-break:break-all">${esc(link)}</p><p class="app-note">${s.persistent?'Phòng lưu dài hạn: mai cả hai nhập lại cùng mã để chơi tiếp.':'Phòng tạm.'}${s.restored?' Phòng này đã được khôi phục từ bản lưu.':''}</p></div>`;
    const note=body.querySelector('#inviteCopyNote');
-   const done=(ok:boolean)=>{if(note&&note.isConnected)note.textContent=ok?'Đã sao chép link mời. Gửi cho người còn lại để vào cùng phòng.':'Không sao chép tự động được — hãy sao chép link bên dưới thủ công.';};
-   if(navigator.clipboard?.writeText)navigator.clipboard.writeText(link).then(()=>done(true)).catch(()=>done(false));
-   else done(false);}
+   const done=(ok:boolean,what:string)=>{if(note&&note.isConnected)note.textContent=ok?`Đã sao chép ${what}. Gửi cho người còn lại để vào cùng phòng.`:'Không sao chép tự động được — hãy sao chép link/mã bên dưới thủ công.';};
+   body.querySelector('#copyInviteLink')!.addEventListener('click',async()=>done(await copyText(link),'link mời'));
+   body.querySelector('#copyInviteCode')!.addEventListener('click',async()=>done(await copyText(s.code),'mã phòng'));
+   void copyText(link).then(ok=>done(ok,'link mời'));}
   else body.innerHTML='<div class="app-hero"><h3>Chưa có phòng riêng</h3><p>Hãy tạo phòng riêng từ menu chính, rồi quay lại đây để sao chép link mời.</p></div>';}
- else if(appName==='Hoạt động đôi'){body.innerHTML='<p class="app-intro">20 hoạt động cho hai người. Chọn một hoạt động để đặt điểm đến.</p>'+MINIGAMES.map(m=>`<button class="app-row" data-mini="${m.id}"><span class="app-row-main">${esc(m.name)}<small>${esc(m.rules)}</small></span><span class="app-row-side">${m.reward} xu</span></button>`).join('');
+ else if(appName==='Hoạt động đôi'){body.innerHTML='<p class="app-intro">20 hoạt động — một mình vẫn chơi được, có đồng đội càng vui. Chọn là bắt đầu ngay, theo điểm sáng tới nơi.</p>'+MINIGAMES.map(m=>`<button class="app-row" data-mini="${m.id}"><span class="app-row-main">${esc(m.name)}<small>${esc(m.rules)}</small></span><span class="app-row-side">${m.reward.toLocaleString('vi-VN')} xu</span></button>`).join('');
   body.querySelectorAll('[data-mini]').forEach(x=>x.addEventListener('click',()=>{if(game.startMinigame(String((x as HTMLElement).dataset.mini)))togglePhone(false);}));}
  else if(appName==='Thời trang'){
   const render=()=>{const lf=game.state().life;
-   body.innerHTML=`<p class="app-intro">${esc(CLOTHING_SHOP.name)} — mua bằng xu, mặc là đồng đội thấy ngay. Đồ kín đáo giúp cải trang khi phi vụ và giảm truy nã khi đổi đồ.</p>`
+   const ae=body.contains(document.activeElement)
+    ?document.activeElement as HTMLElement:null;
+   const focusSel=ae?.dataset?.cloth?`[data-cloth="${ae.dataset.cloth}"]`
+    :ae?.dataset?.preset?`[data-preset="${ae.dataset.preset}"]`
+    :ae?.id==='savePreset'?'#savePreset':'';
+   body.innerHTML=`<p class="app-intro">${esc(CLOTHING_SHOP.name)} (cách ${Math.round(Math.hypot(CLOTHING_SHOP.x-game.pos.x,CLOTHING_SHOP.z-game.pos.z))} m) — mua đồ mới tại cửa hàng, đồ đã có mặc ở đâu cũng được. Đồ kín đáo giúp cải trang khi phi vụ và giảm truy nã khi đổi đồ.</p>`
    +CLOTHING.map(c=>{const owned=lf.wardrobe.includes(c.id),worn=lf.worn.includes(c.id);
      return `<button class="app-row" data-cloth="${c.id}"><span class="app-row-main">${esc(c.name)}${worn?' • đang mặc':owned?' • đã có':''}<small>${esc(c.desc)}${c.disguise?' • cải trang +'+c.disguise:''}${game.level<c.level?' • cần cấp '+c.level:''}</small></span><span class="app-row-side">${owned?'Mặc':c.price.toLocaleString('vi-VN')+' xu'}</span></button>`;}).join('')
    +`<div class="row" style="margin-top:10px"><button id="savePreset" class="secondary">Lưu bộ đang mặc</button></div>`
    +(lf.presets.length?lf.presets.map((p:any)=>`<button class="app-row" data-preset="${esc(p.name)}"><span class="app-row-main">${esc(p.name)}<small>${p.items.length} món</small></span><span class="app-row-side">Mặc</span></button>`).join(''):'');
    body.querySelectorAll('[data-cloth]').forEach(x=>x.addEventListener('click',()=>{game.buyClothing(String((x as HTMLElement).dataset.cloth));render();}));
    body.querySelectorAll('[data-preset]').forEach(x=>x.addEventListener('click',()=>{game.applyOutfitPreset(String((x as HTMLElement).dataset.preset));render();}));
-   const sp=$('#savePreset');if(sp)sp.addEventListener('click',()=>{game.saveOutfitPreset('Bộ '+(game.state().life.presets.length+1));render();});};
+   const sp=$('#savePreset');if(sp)sp.addEventListener('click',()=>{game.saveOutfitPreset('Bộ '+(game.state().life.presets.length+1));render();});
+   if(focusSel)body.querySelector<HTMLElement>(focusSel)?.focus({preventScroll:true});};
   render();}
  else if(appName==='Sức khỏe'){const lf=s.life;const cost=treatmentCost(lf.health,lf.injured);
-  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Sức khỏe</span><div class="wallet-balance">${lf.health}<small>/100</small></div>
-  <div class="bar"><i style="width:${lf.health}%"></i></div>
-  <div class="app-meta"><span>${lf.downed?'Đang ngất — chờ hồi sức/cấp cứu':lf.injured?'Đang chấn thương (đi chậm)':'Khỏe mạnh'}</span><span>Truy nã ${lf.wanted}★</span></div>
+  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Sức khỏe</span><div class="wallet-balance" id="liveHealth">${lf.health}<small>/100</small></div>
+  <div class="bar"><i id="liveHealthBar" style="width:${lf.health}%"></i></div>
+  <div class="app-meta"><span id="liveHealthState">${lf.downed?'Đang ngất — chờ hồi sức/cấp cứu':lf.injured?'Đang chấn thương (đi chậm)':'Khỏe mạnh'}</span><span id="liveWanted">Truy nã ${lf.wanted}★</span></div>
   <p class="app-note">Ngã cao, va chạm xe mạnh, bị cảnh sát chặn đều trừ máu. Ngất thì đồng đội bấm E hồi sức, hoặc cấp cứu về bệnh viện (viện phí; truy nã cao còn bị tịch thu tiền bẩn).</p></div>`
   +HOSPITALS.map(h=>`<button class="app-row" data-hosp="${h.id}"><span class="app-row-main">${esc(h.name)}<small>${Math.round(Math.hypot(h.x-game.pos.x,h.z-game.pos.z))} m • điều trị ${cost.toLocaleString('vi-VN')} xu</small></span><span class="app-row-side">Điểm đến</span></button>`).join('');
   body.querySelectorAll('[data-hosp]').forEach(x=>x.addEventListener('click',()=>{const h=HOSPITALS.find(h=>h.id===String((x as HTMLElement).dataset.hosp))!;game.setWaypoint(h.x,h.z,h.name);togglePhone(false);}));}
  else if(appName==='Phi vụ'){const lf=s.life;const q=launderQuote(lf.dirtyMoney,lf.wanted);
+  const contact=BANKS.map(b=>({b,d:Math.hypot(b.launder.x-game.pos.x,b.launder.z-game.pos.z)})).sort((a,b)=>a.d-b.d)[0];
   body.innerHTML=`<p class="app-intro">Phi vụ ngân hàng hư cấu co-op 2 người: trinh sát → chọn lén lút/ồn ào → cải trang → vô hiệu camera/báo động → mở két → lấy tiền → tẩu thoát khỏi cảnh sát. Thưởng là tiền bẩn, phải rửa mới tiêu được. Thua thì mất một phần tiền bẩn và tăng truy nã.</p>
   <div class="app-hero"><div class="app-meta"><span>Tiền bẩn</span><b>${lf.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
   <div class="app-meta"><span>Truy nã</span><b>${lf.wanted}★</b></div>
   <div class="app-meta"><span>Đã hoàn thành</span><b>${lf.heistDone} vụ (sạch: ${lf.heistGhost})</b></div>
   ${lf.dirtyMoney?`<button id="launderBtn" style="margin-top:8px" ${q.ok&&!lf.launderCooldownLeft?'':'disabled'}>Rửa tiền${q.ok?' — nhận '+q.clean.toLocaleString('vi-VN')+' xu (phí '+q.fee.toLocaleString('vi-VN')+')':''}</button>
-  <p class="app-note">${lf.launderCooldownLeft?'Đầu mối nghỉ '+Math.ceil(lf.launderCooldownLeft/60)+' phút nữa.':esc(q.reason||'Tới đầu mối gần nhất theo điểm đánh dấu của ngân hàng, hoặc rửa ngay tại đây khi đủ an toàn.')}</p>`:''}</div>`
+  <p class="app-note">${lf.launderCooldownLeft?'Đầu mối nghỉ '+Math.ceil(lf.launderCooldownLeft/60)+' phút nữa.':esc(q.reason||`Rửa trực tiếp tại ${contact.b.launder.label} (cách ${Math.round(contact.d)} m) — bấm khi chưa tới sẽ đặt điểm đến.`)}</p>`:''}</div>`
   +`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Trộm xe hư cấu</span>
    <p>Đứng cạnh xe đậu hoặc xe NPC đang dừng, giữ E để bẻ khóa. Còi báo động, chủ xe, người qua đường và cảnh sát đuổi đều là rủi ro thật. Xe bẩn không lưu gara hợp pháp; bán tháo tại kho cảng Đông Thành hoặc xưởng hẻm Vĩnh An để lấy tiền bẩn.</p>
    <div class="app-meta"><span>Xe bẩn đang giữ</span><b>${lf.theft.stolen.length}</b></div>
@@ -1695,7 +2261,7 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
    ${lf.theft.stolen.map((r:any)=>`<p class="app-note">${esc(r.plate)} · ${esc(VEHICLES[r.kind as VehicleKind]?.name||r.kind)} · tình trạng ${r.condition}% · độ nóng ${r.heat}★ · bán tháo ước tính ${r.quote.toLocaleString('vi-VN')} xu bẩn.</p>`).join('')}
    ${lf.theft.chopShops.map((shop:any)=>`<button class="app-row" data-chop="${shop.id}"><span class="app-row-main">${esc(shop.name)}<small>${esc(shop.district)} · ${Math.round(Math.hypot(shop.x-game.pos.x,shop.z-game.pos.z))} m</small></span><span class="app-row-side">Điểm đến</span></button>`).join('')}
   </div>`
-  +lf.banks.map((b:any)=>`<button class="app-row" data-heist="${b.id}"><span class="app-row-main">${esc(b.name)}<small>${esc(b.variant)} Bảo vệ: ${b.guards}. ${b.cooldownLeft?'An ninh tăng cường, chờ '+Math.ceil(b.cooldownLeft/60)+' phút.':''}</small></span><span class="app-row-side">~${b.payout.toLocaleString('vi-VN')} xu bẩn</span></button>`).join('');
+  +lf.banks.map((b:any)=>`<button class="app-row" data-heist="${b.id}"><span class="app-row-main">${esc(b.name)}<small>${Math.round(Math.hypot(b.x-game.pos.x,b.z-game.pos.z))} m • ${esc(b.variant)} Bảo vệ: ${b.guards}. ${b.cooldownLeft?'An ninh tăng cường, chờ '+Math.ceil(b.cooldownLeft/60)+' phút.':'Tới gần ngân hàng mới lên kế hoạch được — bấm khi ở xa sẽ đặt điểm đến.'}</small></span><span class="app-row-side">~${b.payout.toLocaleString('vi-VN')} xu bẩn</span></button>`).join('');
   body.innerHTML+=`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Tuyến truyện: nợ chợ Vĩnh An</span>
    <p>${s.story.debtPaid?'Nợ chợ đã trả. Triều Dương mất đòn bẩy siết đất Phố Cũ.':'Chợ đang nợ Quỹ tín dụng Vĩnh An '+s.story.debt.toLocaleString('vi-VN')+' xu. Triều Dương chờ mua lại khoản nợ để siết đất. Trả bằng tiền sạch thì cả hẻm nể; trả bằng tiền bẩn thì nhanh nhưng bà Sáu sẽ biết.'}</p>
    ${s.story.debtPaid?'':`<div class="row"><button id="debtClean">Trả bằng tiền sạch</button><button id="debtDirty" class="secondary">Trả bằng tiền bẩn</button></div>`}</div>`;
@@ -1707,6 +2273,13 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
   const dc=$('#debtClean');if(dc)dc.addEventListener('click',()=>{if(game.payMarketDebt(false))togglePhone(false);});
   const dd=$('#debtDirty');if(dd)dd.addEventListener('click',()=>{if(game.payMarketDebt(true))togglePhone(false);});}
  else if(appName==='Cài đặt'){togglePhone(false,false,true);openModal(settings,false,true);}
+ // Keyboard-opened app: focus its first control so Tab/Enter work
+ // immediately; mouse-opened keeps focus off the sheet (blur rule).
+ if(keyboardOpen&&appName!=='Gara'&&appName!=='Cài đặt'
+  &&phone.classList.contains('open')){
+  const first=body.querySelector<HTMLElement>(
+   'button:not([disabled]),input:not([disabled]),select:not([disabled])');
+  (first||$('#phoneBack')).focus({preventScroll:true});}
 }));
 game.events.on('openApp',appName=>{
  if(!game.playing||document.querySelector('.modal.open')
@@ -1723,6 +2296,27 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)game.voice.
 document.addEventListener('click',e=>{
  if(e.detail>0){const b=(e.target as HTMLElement).closest?.('button');
   if(b&&document.activeElement===b)b.blur();}});
+// UI sounds (throttled inside AudioManager): hover ticks only for a
+// real mouse, click cue by button role. Disabled buttons stay silent.
+let lastHoverBtn:HTMLElement|null=null;
+document.addEventListener('pointerover',e=>{
+ if(e.pointerType!=='mouse')return;
+ const b=(e.target as HTMLElement).closest?.('button') as HTMLButtonElement|null;
+ if(!b){lastHoverBtn=null;return;}
+ if(b===lastHoverBtn)return;
+ lastHoverBtn=b;
+ if(!b.disabled&&b.getAttribute('aria-disabled')!=='true')
+  game.audio.ui('hover');});
+document.addEventListener('click',e=>{
+ const b=(e.target as HTMLElement).closest?.('button') as HTMLButtonElement|null;
+ if(!b||b.disabled)return;
+ game.audio.resume(); // click is the unlock gesture for menu music
+ const back=b.id==='phoneBack'||b.id==='phoneClose'||b.id==='quit'
+  ||b.hasAttribute('data-close');
+ const confirm=['solo','create','join','recent','resume','readyBtn',
+  'enterWorld','copyInviteLink','copyInviteCode'].includes(b.id)
+  ||b.classList.contains('primary-action');
+ game.audio.ui(confirm?'confirm':back?'back':'click');});
 addEventListener('keydown',e=>{
  // Dialog Tab trap first: it must also catch Tab from inputs/selects
  // inside the dialog, which the form-field guard below would skip.
@@ -1746,6 +2340,17 @@ addEventListener('keydown',e=>{
    // pause underneath the wait screen. Entry owns the screen until done.
    else if(game.playing&&!inLobby&&!entryCover){refreshPauseAbandon();openModal(pause);}}
   return;}
+ // N mute outside live gameplay (menu/pause/LUMA/settings/lobby/
+ // credits). Before the form guard so it works with a settings
+ // select/slider/checkbox focused, but never while typing a name/code.
+ // Unpaused gameplay is Game.fixedUpdate's KeyN — handling it here too
+ // would toggle twice and cancel out.
+ const nt=e.target as HTMLElement|null;
+ const typing=!!nt&&(nt.isContentEditable||nt.tagName==='TEXTAREA'
+  ||(nt.tagName==='INPUT'&&['text','search','email','password','tel','url','number']
+    .includes((nt as HTMLInputElement).type)));
+ if(e.code==='KeyN'&&!e.repeat&&!typing&&(!game.playing||game.paused)){
+  e.preventDefault();setMutedFromUi(!game.audio.settings.muted);return;}
  const t=e.target as HTMLElement|null;
  if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
  const modalOpen=!!document.querySelector('.modal.open')
@@ -1772,38 +2377,58 @@ function fmtTime(t:number){return `${String(Math.floor(t)%24).padStart(2,'0')}:$
 function fmtDist(d:number){return d<1000?`${Math.round(d)} m`:`${(d/1000).toFixed(1).replace('.',',')} km`;}
 // Minimap vẽ ở tầng UI (canvas 2× cho nét): nhãn khu vực chỉ hiện khi đủ gần,
 // điểm đến kẹp ở vành khi ngoài tầm nhìn, bắc luôn ở trên.
+performance.mark('veloura:ui-housing-phone');
+await yieldMain();
 const minimapCv=$('#minimap') as HTMLCanvasElement;
 // desynchronized: the 20Hz map repaint must not block compositing of the
 // 3D canvas on weak iGPUs. Backing stays CSS x min(DPR,2) — sharp, no
 // supersampling beyond what the eye can see at this size.
 const minimapCtx=minimapCv.getContext('2d',{desynchronized:true})!;
-let minimapCss=0,minimapGrad:CanvasGradient|null=null,minimapGradW=0,minimapSig='',minimapDrawnAt=0;
+let minimapCss=0,minimapGrad:CanvasGradient|null=null,minimapGradW=0,minimapDrawnAt=0;
+// Numeric minimap signature (round3): the old array+toFixed+map+join
+// string was rebuilt 20x/s even when the map was stationary and the
+// repaint was skipped. NaN = invalidated (resize / backing change).
+let mmPx=NaN,mmPz=NaN,mmYaw=NaN,mmNavX=NaN,mmNavZ=NaN,mmCp=-1,mmW=0,mmRemotes='',mmCb=false;
+// Shared nav scratch for the 20Hz minimap + 240ms HUD tick: both read
+// it synchronously, so neither needs navTarget's fresh-object path.
+const navScratch={x:0,z:0,label:'',source:'mission' as 'manual'|'shared'|'run'|'mission'};
 const minimapLabels=DISTRICTS.map(d=>d.name.replace('Trung Tâm ','').replace('Phố Cũ ','')
  .replace('Ngoại Ô ','').replace('Cảng Đông Thành','Đông Thành').replace('Đèo Hải Vân','Hải Vân').toUpperCase());
 const minimapLabelW=new Map<string,number>();
-if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{minimapCss=0;minimapSig='';}).observe(minimapCv);
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{minimapCss=0;mmPx=NaN;}).observe(minimapCv);
 function drawMinimap(force=false){const cv=minimapCv;
  if(!minimapCss)minimapCss=cv.clientWidth||152;
  const want=Math.max(160,Math.round(minimapCss*Math.min(2,devicePixelRatio||1)));
- if(cv.width!==want){cv.width=want;cv.height=want;minimapGrad=null;minimapSig='';}
+ if(cv.width!==want){cv.width=want;cv.height=want;minimapGrad=null;mmPx=NaN;}
  const c=minimapCtx,w=cv.width,cx=w/2,cy=w/2;
  const u=w/Math.max(60,minimapCss||w/2);
  const viewR=185,scale=cx/viewR,px=game.pos.x,pz=game.pos.z;
- const nav=game.navTarget(),rv=game.runView();
+ const nav=game.navTarget(navScratch),rv=game.runView();
  const remotes=rv?.hideRemote?[]:game.minimapRemotes();
  // Stationary player + static pins: the map is pixel-identical, so skip
  // the full-canvas repaint (20Hz fill + district circles). The pulse
  // ring and a moving partner still redraw; a 1s heartbeat catches any
  // state the signature cannot see. Sharpness is untouched.
  const navInRange=!!nav&&Math.hypot(nav.x-px,nav.z-pz)<=viewR-26;
- const sig=[px.toFixed(1),pz.toFixed(1),game.yaw.toFixed(3),nav?nav.x+','+nav.z:'',
-  rv?.checkpoints?rv.checkpoints.map((cp:any)=>(cp.done?'2':cp.next?'1':'0')).join(''):'',
-  remotes.map(r=>r.x.toFixed(0)+','+r.z.toFixed(0)+','+(r.connected?1:0)).join(';'),w].join('|');
+ const qPx=Math.round(px*10),qPz=Math.round(pz*10),qYaw=Math.round(game.yaw*1000);
+ const qNavX=nav?Math.round(nav.x*10):NaN,qNavZ=nav?Math.round(nav.z*10):NaN;
+ let qCp=0;
+ if(rv?.checkpoints){qCp=1;for(const cp of rv.checkpoints)qCp=qCp*3+(cp.done?2:cp.next?1:0);}
+ const qRemotes=remotes.length
+  ?remotes.map(r=>Math.round(r.x)+','+Math.round(r.z)+','+(r.connected?1:0)).join(';'):'';
+ // Colorblind objective palette is part of the signature: toggling it
+ // while standing still must repaint, not wait for the 1s heartbeat.
+ const cb=!!game.save.settings.colorblindObjective;
+ const same=qPx===mmPx&&qPz===mmPz&&qYaw===mmYaw
+  &&(qNavX===mmNavX||(Number.isNaN(qNavX)&&Number.isNaN(mmNavX)))
+  &&(qNavZ===mmNavZ||(Number.isNaN(qNavZ)&&Number.isNaN(mmNavZ)))
+  &&qCp===mmCp&&qRemotes===mmRemotes&&w===mmW&&cb===mmCb;
  const nowMs=performance.now();
  // Identical map: repaint at most 1Hz (heartbeat), or 10Hz when only
  // the objective pulse ring is animating — 20Hz bought nothing there.
- if(!force&&sig===minimapSig&&nowMs-minimapDrawnAt<(navInRange?100:1000))return;
- minimapSig=sig;minimapDrawnAt=nowMs;
+ if(!force&&same&&nowMs-minimapDrawnAt<(navInRange?100:1000))return;
+ mmPx=qPx;mmPz=qPz;mmYaw=qYaw;mmNavX=qNavX;mmNavZ=qNavZ;mmCp=qCp;
+ mmRemotes=qRemotes;mmW=w;mmCb=cb;minimapDrawnAt=nowMs;
  const map=(x:number,z:number)=>[cx+(x-px)*scale,cy+(z-pz)*scale] as const;
  c.clearRect(0,0,w,w);c.save();c.beginPath();c.arc(cx,cy,cx-2,0,Math.PI*2);c.clip();
  if(!minimapGrad||minimapGradW!==w){minimapGradW=w;
@@ -1848,15 +2473,26 @@ function drawMinimap(force=false){const cv=minimapCv;
   c.fillStyle='rgba(242,238,227,.96)';c.fillText(label,lx,ly);
   try{(c as any).letterSpacing='0px';}catch{/* older canvas */}});
  if(nav){const cp=clampNavPoint(px,pz,nav.x,nav.z,viewR,26);const [tx,ty]=map(cp.x,cp.z);
-  if(!cp.clamped){const pulse=(7.5+Math.sin(performance.now()*.005)*1.8)*u;c.strokeStyle='rgba(216,196,156,.6)';c.lineWidth=u;
+  // Objective = diamond; colorblind mode recolors it Okabe-Ito sky
+  // blue so it separates from the green partner circle by hue+shape.
+  if(!cp.clamped){const pulse=(7.5+Math.sin(performance.now()*.005)*1.8)*u;
+   c.strokeStyle=cb?'rgba(86,180,233,.65)':'rgba(216,196,156,.6)';c.lineWidth=u;
    c.beginPath();c.arc(tx,ty,pulse,0,Math.PI*2);c.stroke();}
   else{ // off-range: ring the diamond so it reads as a rim direction, not a place
-   c.strokeStyle='rgba(227,205,159,.85)';c.lineWidth=1.4*u;
+   c.strokeStyle=cb?'rgba(86,180,233,.9)':'rgba(227,205,159,.85)';c.lineWidth=1.4*u;
    c.beginPath();c.arc(tx,ty,8.6*u,0,Math.PI*2);c.stroke();}
-  c.save();c.translate(tx,ty);c.rotate(Math.PI/4);c.fillStyle='#e3cd9f';c.fillRect(-4.2*u,-4.2*u,8.4*u,8.4*u);
+  c.save();c.translate(tx,ty);c.rotate(Math.PI/4);
+  c.fillStyle=cb?'#56b4e9':'#e3cd9f';c.fillRect(-4.2*u,-4.2*u,8.4*u,8.4*u);
   c.fillStyle='#14181a';c.fillRect(-1.9*u,-1.9*u,3.8*u,3.8*u);c.restore();}
  if(rv?.checkpoints)for(const cp of rv.checkpoints){const [x,y]=map(cp.x,cp.z);
   if(Math.hypot(x-cx,y-cy)>cx-7*u)continue;
+  if(cb&&cp.next){ // next checkpoint: blue diamond, same shape language as nav
+   c.save();c.translate(x,y);c.rotate(Math.PI/4);c.fillStyle='#56b4e9';
+   c.fillRect(-4*u,-4*u,8*u,8*u);c.fillStyle='#14181a';
+   c.fillRect(-1.7*u,-1.7*u,3.4*u,3.4*u);c.restore();continue;}
+  if(cb&&cp.done){ // done: hollow bluish-green ring, not a filled green dot
+   c.strokeStyle='#009e73';c.lineWidth=1.8*u;
+   c.beginPath();c.arc(x,y,3.6*u,0,Math.PI*2);c.stroke();continue;}
   c.fillStyle=cp.done?'rgba(169,199,159,.85)':cp.next?'#e3cd9f':'rgba(236,233,224,.45)';
   c.beginPath();c.arc(x,y,(cp.next?4.6:3.2)*u,0,Math.PI*2);c.fill();}
  for(const r of remotes){
@@ -1907,9 +2543,23 @@ let perfHudOn: boolean|null=null,lastArrowDeg=-999;
 let lastMinimapDraw=0;
 function minimapLoop(t:number){requestAnimationFrame(minimapLoop);
  if(t-lastMinimapDraw<50||!game.playing||document.hidden)return;
+ // Stamp before the overlay check: anyOverlayOpen() is a
+ // querySelector, and returning unstamped re-ran it every rAF
+ // (60-144x/s) for as long as phone/modal stayed open.
+ lastMinimapDraw=t;
  if(hud.classList.contains('hidden')||anyOverlayOpen())return;
- lastMinimapDraw=t;drawMinimap();}
+ drawMinimap();}
 requestAnimationFrame(minimapLoop);
+// Phone live-value refs, cached across 240ms ticks and re-queried only
+// when the sheet rebuild disconnects them (openSheet innerHTML). The
+// tick used to run ~9 querySelector per pass while the phone was open.
+const liveEls:Record<string,HTMLElement|null>={};
+const liveEl=(id:string)=>{const c=liveEls[id];
+ if(c&&c.isConnected)return c;
+ const n=document.querySelector('#phoneBody #'+id) as HTMLElement|null;
+ liveEls[id]=n;return n;};
+performance.mark('veloura:ui-minimap-hud');
+await yieldMain();
 setInterval(()=>{const s=game.state();applyExposure();
  // Low presets: HUD glass (backdrop-filter blur over a canvas that
  // changes every frame) is a per-frame compositing tax on the weak
@@ -1918,8 +2568,9 @@ setInterval(()=>{const s=game.state();applyExposure();
  const perfHud=s.quality==='custom'?!s.qualitySettings.post
   :['potato','verylow','low'].includes(s.qualityLevel);
  if(perfHud!==perfHudOn){perfHudOn=perfHud;document.body.classList.toggle('perf-hud',perfHud);}
+ recordBenchmark(s);
  if(settings.classList.contains('open')){updateQualityInfo();updateBenchmarkInfo(s);}maybeShowOutro(s);if(!s.playing)return;
- const nav=game.navTarget();
+ const nav=game.navTarget(navScratch);
  const dx=nav?nav.x-game.pos.x:0,dz=nav?nav.z-game.pos.z:0,dist=Math.hypot(dx,dz);
  const bearing=compassBearingDeg(dx,dz);
  const dirs=['Bắc','Đông Bắc','Đông','Đông Nam','Nam','Tây Nam','Tây','Tây Bắc'];
@@ -1952,7 +2603,11 @@ setInterval(()=>{const s=game.state();applyExposure();
  setTextEl(H.dirty,s.life.dirtyMoney?'Bẩn '+s.life.dirtyMoney.toLocaleString('vi-VN'):'');
  setShown(H.room,!!s.code);
  setTextEl(H.room,s.code?`Phòng ${s.code}${s.persistent?' · lưu dài hạn':''}${s.restored?' · đã khôi phục':''} · ${s.netStatus==='reconnecting'?'Đang nối lại…':'Ping '+s.ping+' ms'}`:'');
- if(s.interact){const key=s.interactKey||'';
+ if(s.interact){const rawKey=s.interactKey||'';
+  // Game reports the canonical E/F; show the player's remapped key.
+  const binds=sanitizeKeybinds(game.save.settings.keybinds);
+  const key=rawKey==='E'?keyLabel(binds.interact)
+   :rawKey==='F'?keyLabel(binds.vehicle):rawKey;
   setShown(H.promptKey,!!key);setTextEl(H.promptKey,key);setTextEl(H.promptText,s.interact);
   if(H.prompt.classList.contains('hidden'))H.prompt.classList.remove('hidden');
  }else if(!H.prompt.classList.contains('hidden'))H.prompt.classList.add('hidden');
@@ -1975,6 +2630,31 @@ setInterval(()=>{const s=game.state();applyExposure();
  if(H.badge.hidden===badgeShow)H.badge.hidden=!badgeShow;
  setTextEl(H.badge,s.mission.progress+'%');
  if(!lobby.classList.contains('hidden'))renderLobby();syncVoiceUI();updateHousingUI();
+ if(phone.classList.contains('open')&&$('#phoneSheet').classList.contains('open')){
+  const wt=liveEl('liveWeatherTime');
+  if(wt){setTextEl(wt,fmtTime(s.time));
+   const wd=liveEl('liveWeatherDistrict');if(wd)setTextEl(wd,s.district);
+   const phase=s.time<5.4||s.time>=19.8?'Đêm':s.time<8?'Bình minh'
+    :s.time<16.5?'Ban ngày':s.time<18.6?'Hoàng hôn':'Chạng vạng';
+   const wx=liveEl('liveWeatherText');
+   if(wx)setTextEl(wx,`${phase} · trời ${s.weather} tại ${s.district}.`);}
+  const lw=liveEl('liveWallet');
+  if(lw){const money=s.money.toLocaleString('vi-VN');
+   if(!lw.textContent?.startsWith(money))lw.innerHTML=money+'<small> xu</small>';
+   const lv=liveEl('liveLevel');if(lv)setTextEl(lv,'Cấp '+s.level);
+   const xp=liveEl('liveXp');
+   if(xp)setTextEl(xp,'XP '+s.xp.toLocaleString('vi-VN'));}
+  const lh=liveEl('liveHealth');
+  if(lh){if(!lh.textContent?.startsWith(String(s.life.health)))
+    lh.innerHTML=s.life.health+'<small>/100</small>';
+   const bar=liveEl('liveHealthBar');
+   if(bar&&bar.style.width!==s.life.health+'%')bar.style.width=s.life.health+'%';
+   const hs=liveEl('liveHealthState');
+   if(hs)setTextEl(hs,
+    s.life.downed?'Đang ngất — chờ hồi sức/cấp cứu'
+    :s.life.injured?'Đang chấn thương (đi chậm)':'Khỏe mạnh');
+   const wn=liveEl('liveWanted');
+   if(wn)setTextEl(wn,'Truy nã '+s.life.wanted+'★');}}
  if(game.debug)H.debug.textContent=`FPS ${s.profiler.fps} (1% low ${s.profiler.low1}, p95 ${s.profiler.p95FrameMs}ms, ${s.profiler.frameSamples} mẫu) frame ${s.profiler.frameMs}ms\nDraw calls ${s.profiler.drawCalls} (TB ${s.profiler.avgDrawCalls}) • Triangles ${s.profiler.triangles.toLocaleString()}\nSim ${s.profiler.simMs}ms Render ${s.profiler.renderMs}ms (CPU submit, không phải GPU time)\nRender ${game.renderer.domElement.width}×${game.renderer.domElement.height} @${game.renderer.getPixelRatio().toFixed(2)} post ${s.postReady?'bật':'tắt'} MSAA ${s.qualitySettings.msaa}x bóng ${s.qualitySettings.shadow}px LOD ${s.qualitySettings.lod}m\nPhơi sáng ${game.renderer.toneMappingExposure.toFixed(2)} (${fmtTime(s.time)} ${s.weather})\nChunks ${s.chunks} NPC ${s.npcCount} Traffic ${s.traffic}\nNetwork ${s.profiler.networkKB}KB/${s.profiler.networkMessages} msg Ping ${s.ping}ms\nQuality ${s.quality}/${s.qualityLevel}${s.autoQuality.ceiling?' trần '+s.autoQuality.ceiling:''} Pos ${s.pos.x},${s.pos.z} Memory ${s.profiler.memoryMB??'n/a'}MB`;
 },240);
 if(/^[A-HJ-NP-Z2-9]{6}$/.test(inviteCode))toast('Bạn được mời vào phòng '+inviteCode+'. Nhập tên rồi bấm Tham gia.');else if(params.get('room'))toast('Link mời có mã phòng không hợp lệ. Hãy xin lại link hoặc mã 6 ký tự.');
@@ -1983,6 +2663,12 @@ if(/^[A-HJ-NP-Z2-9]{6}$/.test(inviteCode))toast('Bạn được mời vào phòn
 // customize/garage handlers attached, so an early Nhân vật click was
 // replayed into nothing and silently lost.
 (window as any).__velouraReady=true;
+// Slow-machine self-heal: the index.html watchdog fires at 25s if the
+// bundle is still parsing; on a weak machine the game can finish
+// loading behind that "Chưa tải được game" overlay and stay blocked
+// by it forever (verified in round7 browser QA: worldReady behind
+// loadFatal, Solo unclickable). Ready means ready — drop the overlay.
+document.getElementById('loadFatal')?.remove();
 {const pending=(window as any).__pendingMenuClick as string|null;
  if(pending){(window as any).__pendingMenuClick=null;
   // Restore every early-clicked button's label first: only the last

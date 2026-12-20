@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="color-scheme" content="dark"/>
+<meta name="theme-color" content="#141a20"/>
 <title>VELOURA: AFTERLIGHT</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='42' fill='%23ffb35c'/><path d='M18 68 Q50 38 82 68 L82 82 L18 82Z' fill='%2314263d'/></svg>"/>
 <link rel="preload" as="image" href="/assets/menu-backdrop.webp?v=__ASSET_VERSION__" fetchpriority="high"/>
@@ -49,7 +51,7 @@ html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:In
 <body>
 <div id="app">
   <div id="menuBackdrop" aria-hidden="true">
-    <img class="menu-backdrop-art" src="/assets/menu-backdrop.webp?v=__ASSET_VERSION__" alt="" fetchpriority="high"/>
+    <img class="menu-backdrop-art" src="/assets/menu-backdrop.webp?v=__ASSET_VERSION__" alt="" fetchpriority="high" decoding="async" draggable="false"/>
     <div class="menu-backdrop-vignette"></div>
   </div>
   <section id="menu"><div class="menu-top"><span class="brand-mark" aria-hidden="true"></span><span class="brand-word">KVC <em>STUDIO</em></span></div>
@@ -73,6 +75,10 @@ document.addEventListener('click',function(e){
  if(window.__velouraReady)return;
  var b=e.target.closest&&e.target.closest('#menu button');
  if(!b)return;
+ // Block the click from reaching partially-wired handlers while the
+ // app chunk evaluates in slices (round7): only the replay at the end
+ // of main.ts, after __velouraReady, may run the handler — exactly once.
+ e.stopPropagation();e.preventDefault();
  window.__pendingMenuClick=b.id;
  if(!b.dataset.label)b.dataset.label=b.innerHTML;
  b.textContent='Đang tải…';
@@ -102,6 +108,8 @@ window.addEventListener('error',function(e){
 },true);
 setTimeout(window.__velouraLoadWatchdog,25000);
 </script>
-<script type="module" src="/src/main.ts"></script>
+<!-- Tiny menu boot entry: paints/accepts input first, lazy-loads the
+     Game+UI chunk (src/main.ts) in the background. See src/boot.ts. -->
+<script type="module" src="/src/boot.ts"></script>
 </body>
 </html>
