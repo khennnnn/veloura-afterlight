@@ -16,6 +16,7 @@ export type MusicState = 'menu' | 'explore' | 'night' | 'mission' | 'activity' |
 export type DistrictKind = 'city' | 'market' | 'sea' | 'mountain' | 'port' | 'rural' | 'unknown';
 export type SurfaceKind = 'concrete' | 'asphalt' | 'grass' | 'sand' | 'wood' | 'water' | 'indoor' | 'dirt';
 export type UiCue = 'click' | 'hover' | 'back' | 'confirm' | 'error' | 'notify' | 'quest' | 'coin';
+export type CinematicKind = 'intro' | 'outro';
 
 export interface AudioSettings {
   master: number;   // 0..1
@@ -48,6 +49,8 @@ export interface MusicContext {
   combo?: number;
   speed?: number;           // m/s
   inVehicle?: boolean;
+  wanted?: number;          // 0..5 truy nã (qa8h-r13: heat drives tension)
+  pursuit?: boolean;        // police actively chasing right now
 }
 
 export interface TrafficEmitter {
@@ -87,7 +90,7 @@ interface LoopLayer { src: AudioBufferSourceNode; filter: BiquadFilterNode; gain
 // voice (capped cue, ambient roll that fell through). Without this every
 // footstep/horn/crash/ambient cue leaked a panner+send pair into the
 // graph for the whole session (remote footsteps alone: 4/s).
-interface SpatialDest { node: AudioNode; send: GainNode | null; refs: number; used: boolean; persistent: boolean; timer: number }
+interface SpatialDest { node: AudioNode; send: GainNode | null; extra: AudioNode | null; sendKind: 'sfx' | 'ambient' | 'engine'; refs: number; used: boolean; persistent: boolean; timer: number }
 interface EngineVoice {
   kind: string;
   oscA: OscillatorNode; oscB: OscillatorNode; oscC: OscillatorNode;
@@ -102,6 +105,7 @@ interface EngineVoice {
 interface TrafficVoice {
   osc: OscillatorNode; noise: AudioBufferSourceNode; noiseGain: GainNode;
   filter: BiquadFilterNode; gain: GainNode; panner: PannerNode; lastSeen: number; kind: string;
+  lastPos: Vec3Like | null; lastAt: number;
 }
 
 // Per-vehicle acoustic profile: idle/top firing frequency, cylinder-ish AM
@@ -124,6 +128,395 @@ const ENGINE_PROFILES: Record<string, { idle: number; top: number; cyl: number; 
   boat:      { idle: 30,  top: 105, cyl: 3, bright: 820,  level: .15,  wave: 'triangle', horn: [220, 277] },
 };
 const profileFor = (kind?: string) => ENGINE_PROFILES[kind || 'sedan'] || ENGINE_PROFILES.sedan;
+
+// KVC intro/outro scores live in the shared AudioManager graph (below),
+// not in a second AudioContext per cinematic: one context means skip,
+// mute and master/music volume all act on the same audible path.
+interface CinematicScore {
+  pad: number[]; piano: [number, number, number][];
+  whooshAt: number; shimmerAt: number; dur: number;
+}
+const CINEMATIC_SCORES: Record<CinematicKind, CinematicScore> = {
+  intro: {
+    pad: [110, 164.81, 246.94, 329.63],
+    piano: [[440, 1.9, .5], [554.37, 2.45, .42], [659.25, 3.05, .55], [987.77, 3.9, .3]],
+    whooshAt: 1.55, shimmerAt: 1.9, dur: 6.4,
+  },
+  outro: {
+    pad: [146.83, 220, 293.66, 369.99],
+    piano: [[587.33, .15, .5], [493.88, .85, .44], [440, 1.55, .5], [329.63, 2.35, .4], [220, 3.1, .34]],
+    whooshAt: 0, shimmerAt: .15, dur: 5.2,
+  },
+};
+// Fixed menu/night themes: 4 bars x 16 steps, semitone offset from
+// the tonic (null = rest). Menu is a warm major-pentatonic rise and
+// answer; night is the same contour darkened to minor. Original
+// phrases, deliberately sparse so pad + soft bass stay audible.
+const MENU_MOTIF: (number | null)[][] = [
+  [12, null, null, null, 16, null, null, 19, null, null, 16, null, null, null, null, null],
+  [21, null, null, null, 19, null, 16, null, null, null, 14, null, 12, null, null, null],
+  [12, null, null, null, 16, null, null, 19, null, null, 24, null, 21, null, 19, null],
+  [16, null, null, 14, null, null, 12, null, null, null, null, null, null, null, null, null],
+];
+const NIGHT_MOTIF: (number | null)[][] = [
+  [12, null, null, null, null, null, 15, null, 19, null, null, null, 15, null, null, null],
+  [22, null, null, null, 19, null, null, 15, null, null, 12, null, null, null, null, null],
+  [12, null, null, null, null, null, 15, null, 19, null, null, 24, null, 22, null, 19],
+  [15, null, null, null, 12, null, null, null, null, null, null, null, null, null, null, null],
+];
+
+// B phrases (bars 4-7): the A motif answered, not repeated — an 8-bar
+// theme (~29 s menu / ~27 s night) instead of a 4-bar exact loop.
+const MENU_MOTIF_B: (number | null)[][] = [
+  [19, null, null, null, 21, null, null, 24, null, null, 21, null, null, null, null, null],
+  [19, null, null, 16, null, null, 14, null, 16, null, null, null, null, null, null],
+  [12, null, null, null, 14, null, 16, null, 19, null, null, 21, null, 19, null],
+  [16, null, null, null, 14, null, null, null, 12, null, null, null, null, null, null],
+];
+const NIGHT_MOTIF_B: (number | null)[][] = [
+  [19, null, null, null, null, null, 22, null, 24, null, null, null, 22, null, null, null],
+  [19, null, null, null, 15, null, null, 19, null, null, 22, null, null, null, null, null],
+  [24, null, null, null, null, null, 22, null, 19, null, null, 15, null, 12, null, null],
+  [15, null, null, null, 10, null, null, null, 12, null, null, null, null, null, null, null],
+];
+
+// ------------------------------------------------------------ music planner
+// Pure, deterministic bar planner: scheduleStep() only renders these
+// events, so seeded sequence analysis in tests exercises the real
+// composition (pitch variety, repetition period, gain bounds, no
+// stuck/long notes) without a live AudioContext.
+export type MusicRole = 'pad' | 'bass' | 'lead' | 'arp' | 'perc' | 'shimmer';
+export interface MusicEvent {
+  step: number; role: MusicRole; midi: number; gain: number; dur: number;
+  wave: OscillatorType; attack: number;
+  dest: 'music' | 'send' | 'delay';
+  slideTo?: number; // midi
+  noise?: { type: BiquadFilterType; freq: number; q?: number; buf: 'pink' | 'white'; sweepTo?: number };
+}
+export interface MusicBarOptions {
+  mood: MusicState; district: DistrictKind; bar: number; intensity: number;
+  seed: number; rain?: number; dawnDusk?: boolean; thin?: boolean; tempo?: number;
+}
+
+/** Original progressions (semitone offsets from the tonic, chord quality).
+ *  District shifts the tonic so each area has its own colour; bars 4-7
+ *  (phrase B) substitute chords so the loop is 8 bars, not 4. */
+export function musicProgression(mood: MusicState, district: DistrictKind,
+                                 bar = 0, dawnDusk = false) {
+  const tonicByDistrict: Record<DistrictKind, number> = {
+    city: 50, market: 53, sea: 48, mountain: 55, port: 45, rural: 52, unknown: 50,
+  };
+  const root = tonicByDistrict[district];
+  const B = Math.floor(bar / 4) % 2 === 1;
+  const c = (deg: number, minor: boolean) => ({ deg, minor });
+  switch (mood) {
+    case 'menu': return { root, tempo: 66, density: .25, chords: B
+      ? [c(9, true), c(5, false), c(0, false), c(7, false)]
+      : [c(0, false), c(9, true), c(5, false), c(7, false)] };
+    case 'night': return { root: root - 2, tempo: 70, density: .3, chords: B
+      ? [c(0, true), c(5, true), c(8, false), c(7, false)]
+      : [c(0, true), c(8, false), c(3, false), c(10, false)] };
+    case 'mission': return { root: root - 2, tempo: 104, density: .75, chords: B
+      ? [c(0, true), c(5, true), c(8, false), c(7, false)]
+      : [c(0, true), c(0, true), c(8, false), c(10, false)] };
+    case 'activity': return { root: root + 2, tempo: 112, density: .85, chords: B
+      ? [c(9, true), c(5, false), c(0, false), c(7, false)]
+      : [c(0, false), c(7, false), c(9, true), c(5, false)] };
+    case 'tension': return { root: root - 4, tempo: 122, density: .9, chords: B
+      ? [c(0, true), c(8, false), c(1, false), c(7, false)]
+      : [c(0, true), c(1, false), c(0, true), c(10, false)] };
+    default: return { root, tempo: dawnDusk ? 78 : 84, density: .5, chords: B
+      ? [c(9, true), c(5, false), c(0, false), c(7, false)]
+      : [c(0, false), c(9, true), c(5, false), c(7, false)] };
+  }
+}
+
+// Lead rhythm patterns (16th steps) per mood: phrased cells with rests,
+// chosen per 2-bar phrase — not an iid coin flip per step.
+const LEAD_RHYTHMS: Record<string, number[][]> = {
+  explore: [[0, 4, 8, 12], [0, 6, 8, 14], [4, 8, 12], [0, 4, 10, 12, 14]],
+  mission: [[0, 4, 6, 8, 12, 14], [0, 3, 6, 8, 11, 12], [0, 4, 8, 10, 12, 14], [2, 4, 8, 12, 14]],
+  activity: [[0, 2, 4, 8, 10, 12, 14], [0, 4, 6, 8, 12, 14], [0, 3, 4, 8, 11, 12, 14]],
+  tension: [[0, 2, 4, 6, 8, 10, 12, 14], [0, 3, 6, 8, 11, 14], [0, 2, 6, 8, 10, 14]],
+};
+const BASS_PATTERNS: Record<string, number[]> = {
+  // Semitone offsets on steps 0/4/8/12: root-fifth-octave movement
+  // instead of hammering the root on every beat.
+  explore: [0, 7, 12, 7], mission: [0, 0, 7, 12],
+  activity: [0, 7, 12, 7], tension: [0, 0, 10, 0],
+};
+
+export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
+  const bar = Math.max(0, Math.floor(o.bar));
+  const inten = clamp01(o.intensity);
+  const rain = clamp01(o.rain ?? 0);
+  const prog = musicProgression(o.mood, o.district, bar, !!o.dawnDusk);
+  const tempo = o.tempo && o.tempo > 20 ? o.tempo : prog.tempo;
+  const barDur = 240 / tempo;
+  const chord = prog.chords[bar % 4];
+  const chordRoot = prog.root + chord.deg;
+  const third = chord.minor ? 3 : 4;
+  const soft = o.mood === 'menu' || o.mood === 'night';
+  const phraseB = Math.floor(bar / 4) % 2 === 1;
+  // 16-bar form: section 3 is a breakdown (lead thins, arp/perc drop)
+  // so long sessions breathe instead of looping at full density.
+  const breakdown = Math.floor(bar / 4) % 4 === 3 && !soft;
+  const ev: MusicEvent[] = [];
+  const push = (e: MusicEvent) => ev.push(e);
+
+  // Pad: tempo-scaled duration (the old fixed 3.4 s tail smeared the
+  // previous chord ~1.4 s into the next at tension tempo — a semitone
+  // clash on i->bII), rotating voicing, extension colour on phrase B,
+  // and a lower level so the lead sits clearly on top of the bed.
+  const padGain = .017 + inten * .010;
+  const voicings = [[0, third, 7, 12], [-5, 0, third, 12], [third, 7, 12, 19]];
+  const voicing = voicings[bar % 3];
+  const taper = [1, .9, .8, .5];
+  voicing.forEach((semi, i) => {
+    const midi = chordRoot + 12 + semi;
+    push({ step: 0, role: 'pad', midi, gain: padGain * taper[i], dur: barDur * 1.12,
+      wave: 'triangle', attack: Math.min(.45, barDur * .16), dest: 'music' });
+    if (!o.thin) push({ step: 0, role: 'pad', midi: midi + .05, gain: padGain * taper[i] * .38,
+      dur: barDur * 1.12, wave: 'sine', attack: Math.min(.55, barDur * .2), dest: 'music' });
+  });
+  if (phraseB && bar % 4 === 1) // add9 colour, quiet
+    push({ step: 0, role: 'pad', midi: chordRoot + 26, gain: padGain * .45,
+      dur: barDur * 1.05, wave: 'sine', attack: Math.min(.5, barDur * .2), dest: 'send' });
+  if (bar % 4 === 3) // seventh colour into the turnaround
+    push({ step: 0, role: 'pad', midi: chordRoot + 12 + (chord.minor ? 10 : 11),
+      gain: padGain * .5, dur: barDur * 1.05, wave: 'sine',
+      attack: Math.min(.5, barDur * .2), dest: 'send' });
+  push({ step: 0, role: 'pad', midi: chordRoot + 19, gain: padGain * .4,
+    dur: barDur * 1.05, wave: 'sine', attack: Math.min(.6, barDur * .22), dest: 'send' });
+
+  // Bass.
+  if (soft) {
+    // Soft root/fifth heartbeat; phrase B answers on the third.
+    push({ step: 0, role: 'bass', midi: chordRoot - 12, gain: .036, dur: .9,
+      wave: 'sine', attack: .01, dest: 'music' });
+    push({ step: 8, role: 'bass', midi: chordRoot - 12 + (phraseB ? third : 7),
+      gain: .032, dur: .9, wave: 'sine', attack: .01, dest: 'music' });
+  } else if (inten > .24) {
+    const pat = BASS_PATTERNS[o.mood] || BASS_PATTERNS.explore;
+    const bassGain = .05 + inten * .03;
+    [0, 4, 8, 12].forEach((step, i) => {
+      push({ step, role: 'bass', midi: chordRoot - 12 + pat[i], gain: bassGain,
+        dur: .55, wave: 'sine', attack: .01, dest: 'music' });
+      if (i === 0) push({ step, role: 'bass', midi: chordRoot, gain: .016,
+        dur: .3, wave: 'triangle', attack: .01, dest: 'music' });
+    });
+    // Chromatic approach into the next bar's chord (drive, not drone).
+    const next = musicProgression(o.mood, o.district, bar + 1, !!o.dawnDusk);
+    const nextRoot = next.root + next.chords[(bar + 1) % 4].deg;
+    if (nextRoot !== chordRoot && o.mood !== 'explore')
+      push({ step: 14, role: 'bass', midi: nextRoot - 13, gain: .03, dur: .28,
+        wave: 'sine', attack: .008, dest: 'music' });
+    if (inten > .55)
+      push({ step: 4, role: 'bass', midi: chordRoot - 5, gain: .035, dur: .35,
+        wave: 'sine', attack: .01, dest: 'music' });
+  }
+
+  // Lead.
+  const leadSteps = new Set<number>();
+  if (soft) {
+    const table = o.mood === 'menu'
+      ? (phraseB ? MENU_MOTIF_B : MENU_MOTIF) : (phraseB ? NIGHT_MOTIF_B : NIGHT_MOTIF);
+    // One breathing bar per 16 (pad+bass carry it) — arrangement air.
+    const restBar = bar % 16 === 15;
+    if (!restBar) table[bar % 4].forEach((semi, step) => {
+      if (semi === null) return;
+      leadSteps.add(step);
+      const midi = prog.root + 12 + semi;
+      push({ step, role: 'lead', midi, gain: .058, dur: 1.1, wave: 'sine',
+        attack: .008, dest: 'music' });
+      if (!o.thin && midi <= 84) {
+        push({ step, role: 'lead', midi: midi + 12, gain: .014, dur: .5,
+          wave: 'sine', attack: .006, dest: 'music' });
+        push({ step, role: 'lead', midi, gain: .03, dur: .9, wave: 'sine',
+          attack: .008, dest: 'delay' });
+      }
+    });
+  } else {
+    // Generative lead with a real contour: a seeded random walk in
+    // scale-degree space over a 2-bar phrase (call, then a mirrored
+    // answer resolving to a chord tone), phrased rhythm cells, no
+    // three-in-a-row repeats, leaps bounded by the walk step.
+    const scale = chord.minor ? [0, 3, 5, 7, 10, 12, 15] : [0, 2, 4, 7, 9, 12, 14];
+    const phrase = Math.floor(bar / 2);
+    const rng = mulberry((o.seed >>> 0) * 7919 + phrase * 104729 + 17);
+    const rhythms = LEAD_RHYTHMS[o.mood] || LEAD_RHYTHMS.explore;
+    const rhythm = rhythms[Math.floor(rng() * rhythms.length)];
+    const total = rhythm.length * 2;
+    const contour: number[] = [];
+    let idx = 2 + Math.floor(rng() * 3);
+    const moves = [-2, -1, -1, 0, 1, 1, 2];
+    for (let i = 0; i < total; i++) {
+      if (i >= rhythm.length) {
+        // Answer bar: mirror the call around its start degree.
+        idx = Math.max(0, Math.min(scale.length - 1, 2 * contour[0] - contour[i - rhythm.length]));
+        if (i === total - 1) idx = rng() < .6 ? 0 : 2; // resolve
+      } else if (i > 0) {
+        let mv = moves[Math.floor(rng() * moves.length)];
+        if (contour[i - 1] === idx && i > 1 && contour[i - 2] === idx && mv === 0)
+          mv = idx >= scale.length - 1 ? -1 : 1; // never 3 repeats
+        idx += mv;
+        if (idx < 0) idx = -idx;
+        if (idx >= scale.length) idx = 2 * (scale.length - 1) - idx;
+        idx = Math.max(0, Math.min(scale.length - 1, idx));
+      }
+      contour.push(idx);
+    }
+    const bright = o.district === 'market' || o.mood === 'activity';
+    const g = .04 + inten * .02;
+    const half = bar % 2;
+    // Pitch the whole phrase first (both bars' chords) so register
+    // folding and repeat-breaking see across the bar line: raw
+    // chordRoot+24+scale reached MIDI 100 in activity (shrill) and
+    // chord changes could repeat a pitch three times despite the
+    // contour walk moving.
+    const phraseBar = phrase * 2;
+    const pitchOf = (ord: number, degIdx: number) => {
+      const b = phraseBar + (ord >= rhythm.length ? 1 : 0);
+      const pr = musicProgression(o.mood, o.district, b, !!o.dawnDusk);
+      const cr = pr.root + pr.chords[b % 4].deg;
+      const sc = pr.chords[b % 4].minor ? [0, 3, 5, 7, 10, 12, 15] : [0, 2, 4, 7, 9, 12, 14];
+      let m = cr + 24 + sc[Math.max(0, Math.min(sc.length - 1, degIdx))];
+      while (m > 90) m -= 12;
+      while (m < 68) m += 12;
+      return m;
+    };
+    const pitches: number[] = [];
+    for (let ord = 0; ord < total; ord++) {
+      let m = pitchOf(ord, contour[ord]);
+      if (ord > 0 && m === pitches[ord - 1]) { // no two same pitches in a row
+        contour[ord] = contour[ord] >= scale.length - 1
+          ? contour[ord] - 1 : contour[ord] + 1;
+        m = pitchOf(ord, contour[ord]);
+      }
+      // Voice-lead within the phrase: fold big chord-change leaps
+      // back by an octave toward the previous note when in range.
+      if (ord > 0 && Math.abs(m - pitches[ord - 1]) > 9) {
+        const folded = m > pitches[ord - 1] ? m - 12 : m + 12;
+        if (folded >= 66 && folded <= 92) m = folded;
+      }
+      pitches.push(m);
+    }
+    let lastKept = -1;
+    rhythm.forEach((step, i) => {
+      const ord = half * rhythm.length + i;
+      if (breakdown && i % 2 === 1) return;
+      if (rain > .5 && i % 2 === 1) return; // rain sparsens the lead
+      if (o.mood === 'explore' && inten < .2 && i % 2 === 1) return;
+      leadSteps.add(step);
+      // Filtering (breakdown/rain) can join equal pitches that were
+      // separated in the full phrase; nudge the degree so the audible
+      // line never repeats a pitch back-to-back within the bar.
+      let midi = pitches[ord];
+      if (midi === lastKept)
+        midi = pitchOf(ord, contour[ord] >= scale.length - 1
+          ? contour[ord] - 1 : contour[ord] + 1);
+      lastKept = midi;
+      push({ step, role: 'lead', midi, gain: g, dur: bright ? .5 : .9,
+        wave: bright ? 'triangle' : 'sine', attack: .006, dest: 'music' });
+      if (!o.thin && midi <= 84) push({ step, role: 'lead', midi: midi + 12, gain: g * .28,
+        dur: .3, wave: 'sine', attack: .004, dest: 'music' });
+    });
+  }
+
+  // Arp: chord-tone movement under the lead (absent before — pad+bass+
+  // sparse pluck read as a static bed). Direction flips each bar;
+  // explore gets a two-note figure, soft moods none (motif carries).
+  if (!soft && !breakdown && rain <= .5) {
+    const arpNotes = [0, third, 7, 12, 7, third];
+    const steps = o.mood === 'explore' ? [6, 14]
+      : o.thin ? [0, 4, 8, 12] : [0, 2, 4, 6, 8, 10, 12, 14];
+    steps.forEach((step, i) => {
+      const n = arpNotes[(bar % 2 ? arpNotes.length - 1 - (i % arpNotes.length)
+        : i % arpNotes.length)];
+      push({ step, role: 'arp', midi: chordRoot + 12 + n,
+        gain: (o.mood === 'explore' ? .012 : .013 + inten * .009)
+          * (leadSteps.has(step) ? .55 : 1),
+        dur: .24, wave: 'triangle', attack: .005, dest: 'music' });
+    });
+  }
+
+  // Percussion for mission/activity/tension, with a phrase-B fill.
+  if (inten > .52 && !soft) {
+    const kick = (step: number) => push({ step, role: 'perc', midi: 43,
+      slideTo: 31, gain: .05 * inten, dur: .16, wave: 'sine', attack: .004, dest: 'music' });
+    kick(0); kick(8);
+    if (!breakdown) {
+      kick(4); kick(12);
+      if (phraseB && (o.mood === 'mission' || o.mood === 'activity')) kick(10);
+      push({ step: 4, role: 'perc', midi: 69, gain: .02 * inten, dur: .12,
+        wave: 'sine', attack: .004, dest: 'music',
+        noise: { type: 'bandpass', freq: 1800, buf: 'pink' } });
+      push({ step: 12, role: 'perc', midi: 69, gain: .02 * inten, dur: .12,
+        wave: 'sine', attack: .004, dest: 'music',
+        noise: { type: 'bandpass', freq: 1800, buf: 'pink' } });
+      if (!o.thin) for (let step = 1; step < 16; step += 2)
+        push({ step, role: 'perc', midi: 69, gain: .008 * inten * (step % 4 === 3 ? 1.5 : 1),
+          dur: .04, wave: 'sine', attack: .004, dest: 'music',
+          noise: { type: 'highpass', freq: 6500, buf: 'white' } });
+      if (o.mood === 'tension' && phraseB)
+        for (const step of [2, 6, 10, 14])
+          push({ step, role: 'perc', midi: chordRoot + 12, gain: .01, dur: .18,
+            wave: 'square', attack: .004, dest: 'music' });
+    }
+  }
+
+  // Occasional high shimmer at dawn/dusk and by the sea.
+  const rngS = mulberry((o.seed >>> 0) * 31 + bar * 1299709);
+  if ((o.dawnDusk || o.district === 'sea') && rngS() < .5)
+    push({ step: 12, role: 'shimmer', midi: chordRoot + 31, gain: .012, dur: 1.6,
+      wave: 'sine', attack: .3, dest: 'send' });
+  return ev;
+}
+
+// ------------------------------------------------------------ ambient cues
+export type AmbientCueKind = 'bird' | 'clink' | 'chatter' | 'horn' | 'clank'
+  | 'dog' | 'gust' | 'wave' | 'bell' | 'cricket' | 'frog' | 'owl' | 'scooter'
+  | 'drip' | 'patter';
+/** Weighted one-shot table per district/time/weather. The old else-if
+ *  chain let early branches swallow later ones: at the beach 32% of
+ *  cues were wind gusts and only 4% waves; in the old town birds (34%)
+ *  outnumbered market sounds. Weights sum <= 1; the remainder is a
+ *  deliberate silent beat. */
+export function ambientCueWeights(district: DistrictKind, night: boolean,
+                                  rain: number): [AmbientCueKind, number][] {
+  if (rain > .4) return [['drip', .34], ['patter', .3], ['gust', .16]];
+  if (night) {
+    switch (district) {
+      case 'sea': return [['wave', .34], ['cricket', .3], ['frog', .12], ['gust', .1]];
+      case 'port': return [['clank', .34], ['wave', .22], ['horn', .08], ['cricket', .1]];
+      case 'market': return [['cricket', .26], ['scooter', .2], ['clink', .12], ['dog', .1]];
+      case 'mountain': return [['owl', .24], ['gust', .26], ['cricket', .3], ['frog', .08]];
+      case 'rural': return [['cricket', .44], ['frog', .18], ['owl', .14], ['dog', .08]];
+      default: return [['cricket', .3], ['scooter', .26], ['horn', .06], ['dog', .06]];
+    }
+  }
+  switch (district) {
+    case 'sea': return [['wave', .38], ['bird', .2], ['gust', .14], ['bell', .06]];
+    case 'port': return [['clank', .36], ['horn', .16], ['wave', .16], ['bell', .06]];
+    case 'market': return [['clink', .3], ['chatter', .24], ['bird', .12], ['horn', .1], ['dog', .08]];
+    case 'mountain': return [['gust', .3], ['bird', .26], ['bell', .1], ['owl', .04]];
+    case 'rural': return [['bird', .36], ['dog', .14], ['gust', .12], ['bell', .06]];
+    default: return [['bird', .24], ['horn', .14], ['clink', .12], ['scooter', .14], ['dog', .06]];
+  }
+}
+
+/** Pass-by Doppler: radialSpeed > 0 = approaching the listener. */
+export function dopplerFactor(radialSpeed: number): number {
+  const v = clamp(Number.isFinite(radialSpeed) ? radialSpeed : 0, -40, 40);
+  return clamp(343 / (343 - v), .88, 1.14);
+}
+
+interface CinematicVoice {
+  kind: CinematicKind;
+  gain: GainNode;
+  sources: Set<AudioScheduledSourceNode>;
+  timer: number;
+}
 
 export class AudioManager {
   ctx: AudioContext | null = null;
@@ -180,7 +573,7 @@ export class AudioManager {
   private lastListenerAt = 0;
   private lastEngineAt = 0;
   private lastCrashAt = 0;
-  private lastHornAt = 0;
+  private lastHornAt = -Infinity;
   private lastAlarmAt = 0;
   private lastSirenAt = 0;
   private stepSide = 1;
@@ -203,16 +596,26 @@ export class AudioManager {
   private pendingMood: MusicState = 'menu';
   private intensity = 0;        // smoothed 0..1
   private intensityTarget = 0;
+  private musicDistrict: DistrictKind = 'city'; // tonic changes on bar lines only
+  private tempoSmooth = 0;           // glides to the mood tempo (no jump cuts)
   private musicStep = 0;             // 16th-note step in the bar
   private bar = 0;
   private nextStepAt = 0;
   private melodySeed = 7;
+  private lastUiCueAt: Partial<Record<UiCue, number>> = {};
 
   // Voice ducking (booleans only — see header).
   private voiceLocal = false;
   private voiceRemote = false;
   private duckHoldUntil = 0;
   private ducked = false;
+  // Pause/LUMA/settings (and other play overlays) duck through the same
+  // gains as voice chat, plus a hard engine cut: Game.fixedUpdate stops
+  // while paused, so without this the last engine/music state kept
+  // sounding at full level behind the overlay.
+  private overlayDucked = false;
+  private cinematic: CinematicVoice | null = null;
+  private pendingCinematic: CinematicKind | null = null;
   private onVisibility = () => {
     if (!this.ctx || !this.unlocked) return;
     if (document.hidden) void this.ctx.suspend().catch(() => {});
@@ -242,6 +645,15 @@ export class AudioManager {
   configure(p: Partial<AudioSettings>, persist = true) {
     this.settings = { ...this.settings, ...this.sanitize(p) };
     this.applyVolumes();
+    // Muting (or zeroing master/music) mid-cinematic must silence it
+    // now, not at the end of its scheduled tail.
+    if (this.settings.muted || this.settings.master <= 0 || this.settings.music <= 0)
+      this.stopCinematic(.08);
+    else if (this.cinematic && this.ctx)
+      // Cinematic gain carries the music slider itself (it bypasses the
+      // overlay-ducked music bus), so a live slider move must retarget it.
+      this.cinematic.gain.gain.setTargetAtTime(.55 * this.settings.music,
+        this.ctx.currentTime, .05);
     if (persist) this.persistSettings();
   }
 
@@ -265,13 +677,13 @@ export class AudioManager {
         this.ctx = new Ctor({ latencyHint: 'interactive' });
         this.buildGraph();
         this.buildAmbientLayers();
-        // Duck requested before the context existed was recorded but
-        // never applied to any gain; applyDuck() then early-returned
-        // forever (on === ducked) while speech continued.
-        if (this.ducked || this.voiceLocal || this.voiceRemote) {
-          this.ducked = false;
-          this.applyDuck(true);
-        }
+        // Duck/overlay requested before the context existed was only
+        // recorded; apply it to the fresh graph now or the first
+        // overlay/voice state would sound at full level.
+        if (this.voiceLocal || this.voiceRemote) this.ducked = true;
+        this.refreshDuckGains(.01);
+        this.musicDistrict = this.district;
+        this.tempoSmooth = this.progression().tempo;
         this.nextStepAt = this.ctx.currentTime + .08;
         document.addEventListener('visibilitychange', this.onVisibility);
       } catch { this.ctx = null; return false; }
@@ -289,6 +701,7 @@ export class AudioManager {
 
   dispose() {
     document.removeEventListener('visibilitychange', this.onVisibility);
+    this.stopCinematic(0);
     this.stopEngine(true);
     for (const id of [...this.traffic.keys()]) this.removeTraffic(id);
     for (const dest of [...this.spatialDests.values()]) this.releaseSpatial(dest.node);
@@ -404,6 +817,15 @@ export class AudioManager {
     return buf;
   }
 
+  /** UI cues sit slightly above the SFX bus so menus still answer at
+   *  low effect volume — but SFX at exactly 0 must silence them too
+   *  (the old sfx+.15 floor left UI sounds audible at slider 0).
+   *  Master/mute semantics are unchanged: uiGain still feeds master. */
+  private uiLevel() {
+    const sfx = this.settings.sfx;
+    return sfx <= 0 ? 0 : Math.min(1, sfx + .15);
+  }
+
   private applyVolumes(instant = false) {
     if (!this.ctx || !this.master) return;
     const t = this.ctx.currentTime;
@@ -413,8 +835,11 @@ export class AudioManager {
     this.musicGain?.gain.setTargetAtTime(s.music, t, tc);
     this.sfxGain?.gain.setTargetAtTime(s.sfx, t, tc);
     this.ambientGain?.gain.setTargetAtTime(s.ambient, t, tc);
-    if (this.engineGain) this.engineGain.gain.setTargetAtTime(1, t, tc);
-    if (this.uiGain) this.uiGain.gain.setTargetAtTime(Math.min(1, s.sfx + .15), t, tc);
+    // Overlay = engine fully cut (it resumes from the retained vehicle
+    // state on close, no crank replay); applyVolumes must not undo it
+    // when a settings slider moves behind pause/LUMA/settings.
+    if (this.engineGain) this.engineGain.gain.setTargetAtTime(this.overlayDucked ? 0 : 1, t, tc);
+    if (this.uiGain) this.uiGain.gain.setTargetAtTime(this.uiLevel(), t, tc);
     this.refreshSendGains(tc);
   }
 
@@ -423,13 +848,21 @@ export class AudioManager {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const s = this.settings;
-    const musicWet = s.music * (this.ducked ? .3 : 1);
+    const musicWet = s.music * this.musicDuckFactor();
     this.musicSend?.gain.setTargetAtTime(musicWet, t, tc);
     this.delaySend?.gain.setTargetAtTime(musicWet, t, tc);
-    this.uiSend?.gain.setTargetAtTime(Math.min(1, s.sfx + .15), t, tc);
-    const sfxWet = .35 * s.sfx * (this.ducked ? .78 : 1);
+    this.uiSend?.gain.setTargetAtTime(this.uiLevel(), t, tc);
     for (const dest of this.spatialDests.values()) {
-      dest.send?.gain.setTargetAtTime(sfxWet, t, tc);
+      if (!dest.send) continue;
+      // Wet send follows its own bus: ambient cues obey the ambient
+      // slider/duck, the engine send is cut with the engine under an
+      // overlay (its dry path now runs through engineGain too).
+      const wet = dest.sendKind === 'ambient'
+        ? .35 * s.ambient * this.ambientDuckFactor()
+        : dest.sendKind === 'engine'
+          ? (this.overlayDucked ? 0 : .35 * s.sfx * this.sfxDuckFactor())
+          : .35 * s.sfx * this.sfxDuckFactor();
+      dest.send.gain.setTargetAtTime(wet, t, tc);
     }
   }
 
@@ -614,7 +1047,8 @@ export class AudioManager {
   // ------------------------------------------------------------ primitives
   private ready() { return !!this.ctx && this.ctx.state === 'running'; }
 
-  private registerDest(node: AudioNode, send: GainNode | null, persistent = false) {
+  private registerDest(node: AudioNode, send: GainNode | null, persistent = false,
+                       extra: AudioNode | null = null, sendKind: SpatialDest['sendKind'] = 'sfx') {
     // Every cue routes its voices synchronously in the same call stack
     // that created the destination, so a dest with no retained voice
     // after 600ms is an orphan (capped cue / ambient roll fell through)
@@ -627,7 +1061,7 @@ export class AudioManager {
       // TTL only reaps dests no voice ever claimed.
       if (entry && !entry.used) this.releaseSpatial(node);
     }, 600);
-    this.spatialDests.set(node, { node, send, refs: 0, used: false, persistent, timer });
+    this.spatialDests.set(node, { node, send, extra, sendKind, refs: 0, used: false, persistent, timer });
   }
   /** A capped voice means no voice in this cue will ever retain the
    *  destination (the cap cannot free up inside one call stack), so an
@@ -656,11 +1090,13 @@ export class AudioManager {
     this.spatialDests.delete(node);
     if (entry.timer) window.clearTimeout(entry.timer);
     try { entry.node.disconnect(); } catch { /* noop */ }
+    try { entry.extra?.disconnect(); } catch { /* noop */ }
     try { entry.send?.disconnect(); } catch { /* noop */ }
   }
 
   private spatial(pos: Vec3Like, refDistance = 6, maxDistance = 160,
-                  model: PanningModelType = 'HRTF', persistent = false): PannerNode | null {
+                  model: PanningModelType = 'HRTF', persistent = false,
+                  bus: 'sfx' | 'ambient' | 'engine' = 'sfx'): PannerNode | null {
     if (!this.ctx || !this.sfxGain) return null;
     pos = finiteVec(pos, this.listenerPos);
     const p = this.ctx.createPanner();
@@ -676,14 +1112,43 @@ export class AudioManager {
     if (p.positionX) {
       p.positionX.value = pos.x; p.positionY.value = pos.y; p.positionZ.value = pos.z;
     } else if (typeof p.setPosition === 'function') p.setPosition(pos.x, pos.y, pos.z);
-    p.connect(this.sfxGain);
+    // Bus routing: ambient cues/thunder belong to the ambient slider,
+    // the player's engine to engineGain (overlay cut + SFX slider).
+    // Both used to land on sfxGain directly, so ambient=0 still left
+    // birds/crickets/thunder and pause only ducked the engine to the
+    // SFX bed instead of cutting it.
+    const out: AudioNode = bus === 'ambient' ? (this.ambientGain ?? this.sfxGain)
+      : bus === 'engine' ? (this.engineGain ?? this.sfxGain) : this.sfxGain;
+    // Air absorption + interior occlusion for one-shots: a horn/bell
+    // 100 m away (or outside while the player is indoors) kept full
+    // brightness, only quieter — it read as "close but turned down".
+    // Persistent voices (engine/traffic) move, so they keep their own
+    // continuously-updated filters instead of a frozen cutoff.
+    let extra: AudioNode | null = null;
+    if (!persistent) {
+      const dist = Math.hypot(pos.x - this.listenerPos.x,
+        pos.y - this.listenerPos.y, pos.z - this.listenerPos.z);
+      let cutoff = clamp(14000 * Math.pow(12 / Math.max(dist, 12), .7), 900, 14000);
+      // Interior occlusion only for world SFX: ambient cues do not
+      // fire indoors and thunder already muffles itself there.
+      if (this.inside && bus === 'sfx') cutoff = Math.max(650, cutoff * .3);
+      if (cutoff < 13500) {
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass'; lp.frequency.value = cutoff; lp.Q.value = .4;
+        p.connect(lp).connect(out);
+        extra = lp;
+      } else p.connect(out);
+    } else p.connect(out);
     let send: GainNode | null = null;
     if (this.reverb) {
       send = this.ctx.createGain();
-      send.gain.value = .35 * this.settings.sfx * (this.ducked ? .78 : 1);
-      p.connect(send).connect(this.reverb);
+      send.gain.value = bus === 'ambient'
+        ? .35 * this.settings.ambient * this.ambientDuckFactor()
+        : bus === 'engine' && this.overlayDucked ? 0
+        : .35 * this.settings.sfx * this.sfxDuckFactor();
+      (extra ?? p).connect(send).connect(this.reverb);
     }
-    this.registerDest(p, send, persistent);
+    this.registerDest(p, send, persistent, extra, bus);
     return p;
   }
 
@@ -788,61 +1253,85 @@ export class AudioManager {
   // ------------------------------------------------------------ ambient one-shots
   private ambientCue() {
     if (!this.ready() || this.inside || this.settings.muted) return;
-    const rain = this.rainLevel;
     const night = this.isNight;
     const d = this.district;
-    const roll = this.rand();
+    const weights = ambientCueWeights(d, night, this.rainLevel);
+    let roll = this.rand();
+    let kind: AmbientCueKind | null = null;
+    for (const [k, w] of weights) { if (roll < w) { kind = k; break; } roll -= w; }
+    if (!kind) return; // deliberate silent beat, no dest created
     const pos = this.aroundPlayer(10, 46, d === 'sea' || d === 'rural' ? 1 : 3);
-    const dest = this.spatial(pos, 8, 140, 'equalpower'); // ambient cue
+    const dest = this.spatial(pos, 8, 140, 'equalpower', false, 'ambient'); // ambient cue
     if (!dest) return;
-    if (rain > .4) {
-      // Rain swallows most wildlife; occasional distant thunder handled apart.
-      if (roll < .4) this.noiseBurst(.7, .03, 'bandpass', 1100, { dest, sweepTo: 700, buf: this.pinkBuf });
-      return;
-    }
-    if (night) {
-      if (roll < .42) { // cricket pulse train
+    switch (kind) {
+      case 'drip': { // rain dripping off eaves/awning near the player
+        const n = 2 + Math.floor(this.rand() * 3);
+        for (let i = 0; i < n; i++) {
+          const f = 1100 + this.rand() * 900;
+          this.tone(f, .09, 'sine', .016, dest, f * .55, i * (.14 + this.rand() * .2), .003);
+        }
+        break;
+      }
+      case 'patter': // rain patter swell on roofs/pavement
+        this.noiseBurst(.9, .028, 'bandpass', 1500, { dest, sweepTo: 900, buf: this.pinkBuf, q: .7 });
+        break;
+      case 'cricket': {
         const f = 4200 + this.rand() * 900;
         for (let i = 0; i < 5; i++) this.tone(f, .05, 'sine', .012, dest, 0, i * .09, .004);
-      } else if (roll < .55 && (d === 'rural' || d === 'sea' || d === 'mountain')) { // frog croak
+        break;
+      }
+      case 'frog':
         this.tone(180 + this.rand() * 60, .16, 'square', .014, dest, 120);
         this.tone(170, .14, 'square', .011, dest, 110, .22);
-      } else if (roll < .63 && d !== 'city') { // owl, two soft hoots
+        break;
+      case 'owl':
         this.tone(392, .22, 'sine', .02, dest, 360);
         this.tone(370, .3, 'sine', .018, dest, 330, .34);
-      } else if (roll < .72 && (d === 'city' || d === 'market')) { // far scooter pass
+        break;
+      case 'scooter': // far scooter pass
         this.noiseBurst(1.6, .028, 'bandpass', 700, { dest, sweepTo: 380, buf: this.pinkBuf, q: 1.4 });
         this.tone(120, 1.4, 'sawtooth', .008, dest, 82);
-      } else if (d === 'port' && roll < .8) this.portClank(dest);
-      else if (d === 'sea') this.noiseBurst(1.4, .035, 'lowpass', 900, { dest, sweepTo: 500, buf: this.pinkBuf });
-      return;
-    }
-    // Daytime.
-    if (roll < .34 && d !== 'port') { // bird chirp phrase
-      const base = 2400 + this.rand() * 1600;
-      const notes = 2 + Math.floor(this.rand() * 3);
-      for (let i = 0; i < notes; i++) {
-        this.tone(base * (1 + this.rand() * .18), .09, 'sine', .016, dest, base * (1.12 + this.rand() * .2), i * .13, .006);
+        break;
+      case 'clank': this.portClank(dest); break;
+      case 'wave':
+        this.noiseBurst(1.6, .04, 'lowpass', 1000, { dest, sweepTo: 520, buf: this.pinkBuf });
+        break;
+      case 'bird': {
+        const base = 2400 + this.rand() * 1600;
+        const notes = 2 + Math.floor(this.rand() * 3);
+        for (let i = 0; i < notes; i++)
+          this.tone(base * (1 + this.rand() * .18), .09, 'sine', .016, dest,
+            base * (1.12 + this.rand() * .2), i * .13, .006);
+        break;
       }
-    } else if (roll < .46 && (d === 'market' || d === 'city')) { // market clink / stall sounds
-      this.tone(1800 + this.rand() * 1400, .18, 'triangle', .012, dest);
-      this.noiseBurst(.12, .014, 'bandpass', 900, { dest, buf: this.pinkBuf });
-    } else if (roll < .54 && (d === 'city' || d === 'market' || d === 'port')) { // distant horn, rare
-      const p = profileFor(this.rand() < .5 ? 'motorbike' : 'sedan');
-      this.tone(p.horn[0], .32, 'square', .01, dest);
-      this.tone(p.horn[1], .32, 'square', .008, dest);
-    } else if (roll < .62 && d === 'port') this.portClank(dest);
-    else if (roll < .7 && (d === 'rural' || d === 'market')) { // far dog, two barks
-      this.tone(420, .09, 'square', .014, dest, 240);
-      this.tone(400, .09, 'square', .012, dest, 230, .2);
-      this.noiseBurst(.08, .01, 'bandpass', 800, { dest });
-    } else if (roll < .78 && (d === 'mountain' || d === 'sea')) { // wind gust
-      this.noiseBurst(2.2, .04, 'bandpass', 480, { dest, sweepTo: 900, buf: this.pinkBuf, q: 1.1 });
-    } else if (roll < .82 && d === 'sea') this.noiseBurst(1.6, .04, 'lowpass', 1000, { dest, sweepTo: 520, buf: this.pinkBuf });
-    else if (roll < .86) { // temple / harbour bell, very occasional
-      const f = d === 'sea' || d === 'port' ? 660 : 880;
-      this.tone(f, 1.6, 'sine', .014, dest);
-      this.tone(f * 2.76, .7, 'sine', .005, dest);
+      case 'clink': // market stall clink / dishes
+        this.tone(1800 + this.rand() * 1400, .18, 'triangle', .012, dest);
+        this.noiseBurst(.12, .014, 'bandpass', 900, { dest, buf: this.pinkBuf });
+        break;
+      case 'chatter': // nonverbal crowd murmur swell (old-town identity)
+        this.noiseBurst(1.1, .03, 'bandpass', 620, { dest, sweepTo: 860, buf: this.pinkBuf, q: .8 });
+        this.noiseBurst(.7, .018, 'bandpass', 980, { dest, sweepTo: 640, buf: this.pinkBuf, q: 1.1, when: .25 });
+        break;
+      case 'horn': {
+        const prof = profileFor(this.rand() < .5 ? 'motorbike' : 'sedan');
+        this.tone(prof.horn[0], .32, 'square', .01, dest);
+        this.tone(prof.horn[1], .32, 'square', .008, dest);
+        break;
+      }
+      case 'dog':
+        this.tone(420, .09, 'square', .014, dest, 240);
+        this.tone(400, .09, 'square', .012, dest, 230, .2);
+        this.noiseBurst(.08, .01, 'bandpass', 800, { dest });
+        break;
+      case 'gust':
+        this.noiseBurst(2.2, .04, 'bandpass', 480, { dest, sweepTo: 900, buf: this.pinkBuf, q: 1.1 });
+        break;
+      case 'bell': {
+        const f = d === 'sea' || d === 'port' ? 660 : 880;
+        this.tone(f, 1.6, 'sine', .014, dest);
+        this.tone(f * 2.76, .7, 'sine', .005, dest);
+        break;
+      }
     }
   }
 
@@ -860,7 +1349,7 @@ export class AudioManager {
     const d = this.inside ? Math.max(.68, clamp01(distance, .6)) : clamp01(distance, .6);
     const muffle = this.inside ? .45 : 1;
     const pos = this.aroundPlayer(60 + d * 160, 90 + d * 200, 30);
-    const dest = this.spatial(pos, 30, 420, 'equalpower'); // thunder
+    const dest = this.spatial(pos, 30, 420, 'equalpower', false, 'ambient'); // thunder
     if (!dest) return;
     if (d < .45 && !this.inside) this.noiseBurst(.35, .16 * (1 - d), 'highpass', 900, { dest, sweepTo: 300 });
     this.noiseBurst(2.6 + d * 2, .22 * (1 - d * .55) * muffle, 'lowpass', 220, { dest, sweepTo: 60, buf: this.brownBuf, when: d * .8 });
@@ -884,17 +1373,34 @@ export class AudioManager {
     let mood: MusicState;
     let intensity: number;
     if (!c.playing || c.mode === 'menu') { mood = 'menu'; intensity = .12; }
-    else if (c.runSource) {
+    // Wanted/pursuit heat (qa8h-r13): a police chase used to play calm
+    // explore music (only the siren said danger) unless a heist run was
+    // active. Active pursuit or wanted>=3 is tension outright and wins
+    // over run/activity moods; wanted 1-2 only lifts intensity below.
+    else if (c.pursuit || (c.wanted || 0) >= 3) {
+      mood = 'tension';
+      intensity = Math.min(.95, .72 + Math.min(5, c.wanted || 0) * .05
+        + (c.pursuit ? .08 : 0));
+    } else if (c.runSource) {
       const urgent = c.timerRatio !== undefined && c.timerRatio < .25 && c.runState === 'active';
       const tenseKind = ['chase', 'stealth', 'escort', 'hunt'].includes(c.stageKind || '');
-      if (urgent || (tenseKind && c.runState === 'active')) mood = 'tension';
+      // Heist stages are scan/choice/sequence/stealth/coop/carry/
+      // checkpoints — only 'stealth' matched tenseKind, so the vault,
+      // the money carry and the police escape all played generic
+      // mission music. Active heist work past planning is tension.
+      const heistTense = c.runSource === 'heist' && c.runState === 'active'
+        && !['scan', 'choice'].includes(c.stageKind || '');
+      if (urgent || heistTense || (tenseKind && c.runState === 'active')) mood = 'tension';
       else if (c.runSource === 'minigame' || c.runSource === 'place' || c.runSource === 'event') mood = 'activity';
       else mood = 'mission';
       intensity = c.runState === 'countdown' ? .45
-        : c.runState === 'active' ? .68 + Math.min(.2, (c.combo || 0) * .02) + (urgent ? .12 : 0)
+        : c.runState === 'active' ? .68 + Math.min(.2, (c.combo || 0) * .02)
+            + (urgent ? .12 : 0) + (heistTense ? .08 : 0)
         : .42;
     } else if (this.isNight) { mood = 'night'; intensity = .22; }
     else { mood = 'explore'; intensity = .3; }
+    if ((c.wanted || 0) >= 1 && (c.wanted || 0) < 3 && mood !== 'menu')
+      intensity = Math.min(1, intensity + .07 * (c.wanted || 0)); // heat, not yet a chase
     if (c.inVehicle && (c.speed || 0) > 14) intensity = Math.min(1, intensity + .18);
     if (this.rainLevel > .5 && mood === 'explore') intensity *= .75;
     if (c.inside) intensity *= .6;
@@ -904,78 +1410,31 @@ export class AudioManager {
     if (!this.ready()) this.mood = mood;
   }
 
-  // Original progressions (semitone offsets from the tonic, chord quality).
-  // District shifts the tonic so each area has its own colour.
-  private progression(): { root: number; chords: { deg: number; minor: boolean }[]; tempo: number; density: number } {
-    const tonicByDistrict: Record<DistrictKind, number> = {
-      city: 50, market: 53, sea: 48, mountain: 55, port: 45, rural: 52, unknown: 50,
-    };
-    const root = tonicByDistrict[this.district];
-    switch (this.mood) {
-      case 'menu': return { root, tempo: 66, density: .25, chords: [{ deg: 0, minor: false }, { deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 7, minor: false }] };
-      case 'night': return { root: root - 2, tempo: 70, density: .3, chords: [{ deg: 0, minor: true }, { deg: 8, minor: false }, { deg: 3, minor: false }, { deg: 10, minor: false }] };
-      case 'mission': return { root: root - 2, tempo: 104, density: .75, chords: [{ deg: 0, minor: true }, { deg: 0, minor: true }, { deg: 8, minor: false }, { deg: 10, minor: false }] };
-      case 'activity': return { root: root + 2, tempo: 112, density: .85, chords: [{ deg: 0, minor: false }, { deg: 7, minor: false }, { deg: 9, minor: true }, { deg: 5, minor: false }] };
-      case 'tension': return { root: root - 4, tempo: 122, density: .9, chords: [{ deg: 0, minor: true }, { deg: 1, minor: false }, { deg: 0, minor: true }, { deg: 10, minor: false }] };
-      default: return { root, tempo: this.isDawnDusk ? 78 : 84, density: .5, chords: [{ deg: 0, minor: false }, { deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 7, minor: false }] };
-    }
+  private progression() {
+    return musicProgression(this.mood, this.musicDistrict, this.bar, this.isDawnDusk);
   }
 
   private scheduleStep(step: number, bar: number, at: number) {
     const ctx = this.ctx!;
     const when = Math.max(0, at - ctx.currentTime);
-    const { root, chords, density } = this.progression();
-    const chord = chords[bar % chords.length];
-    const chordRoot = root + chord.deg;
-    const third = chord.minor ? 3 : 4;
-    const inten = this.intensity;
-    const rainSparse = 1 - this.rainLevel * .35;
-    const rng = mulberry(this.melodySeed * 7919 + bar * 104729 + step * 1299709);
-
-    const thin = this.frameEmaMs > 34; // long frames: fewer voices
-    if (step === 0) {
-      // Pad: two detuned triangles + fifth, slow attack, through reverb.
-      // Under load the detune layer goes first; root/third/fifth stay.
-      const padGain = .028 + inten * .02;
-      for (const semi of [0, third, 7, 12]) {
-        const f = NOTE(chordRoot + 12 + semi);
-        this.tone(f, 3.4, 'triangle', padGain * (semi === 12 ? .5 : 1), this.musicGain, 0, when, .5);
-        if (!thin) this.tone(f * 1.003, 3.4, 'sine', padGain * .55, this.musicGain, 0, when, .6);
+    const events = planMusicBar({
+      mood: this.mood, district: this.musicDistrict, bar,
+      intensity: this.intensity, seed: this.melodySeed,
+      rain: this.rainLevel, dawnDusk: this.isDawnDusk,
+      thin: this.frameEmaMs > 34, tempo: this.tempoSmooth || undefined,
+    });
+    for (const e of events) {
+      if (e.step !== step) continue;
+      const dest = e.dest === 'send' ? (this.musicSend || this.musicGain)
+        : e.dest === 'delay' ? (this.delaySend || this.musicGain) : this.musicGain;
+      if (e.noise) {
+        this.noiseBurst(e.dur, e.gain, e.noise.type, e.noise.freq,
+          { dest, when, q: e.noise.q, sweepTo: e.noise.sweepTo,
+            buf: e.noise.buf === 'pink' ? this.pinkBuf : this.whiteBuf });
+      } else {
+        this.tone(NOTE(e.midi), e.dur, e.wave, e.gain, dest,
+          e.slideTo !== undefined ? NOTE(e.slideTo) : 0, when, e.attack);
       }
-      if (this.musicSend) this.tone(NOTE(chordRoot + 19), 3.2, 'sine', padGain * .5, this.musicSend, 0, when, .7);
-    }
-    // Bass pulse on beats once the music has any drive.
-    if (step % 4 === 0 && inten > .24) {
-      const bounce = this.mood === 'activity' && step === 8 ? 7 : 0;
-      this.tone(NOTE(chordRoot - 12 + bounce), .5, 'sine', .05 + inten * .035, this.musicGain, 0, when, .01);
-      this.tone(NOTE(chordRoot), .3, 'triangle', .016, this.musicGain, 0, when, .01);
-    }
-    if (step % 8 === 4 && inten > .55) this.tone(NOTE(chordRoot - 5), .35, 'sine', .035, this.musicGain, 0, when, .01);
-    // Pluck melody: pentatonic over the chord, seeded per bar so phrases
-    // repeat with variation instead of pure randomness.
-    const scale = chord.minor ? [0, 3, 5, 7, 10, 12, 15] : [0, 2, 4, 7, 9, 12, 14];
-    const playChance = density * rainSparse * (step % 2 === 0 ? .62 : .3) * (.45 + inten);
-    if (rng() < playChance) {
-      const idx = Math.min(scale.length - 1, Math.floor(Math.pow(rng(), 1.4) * scale.length));
-      const midi = chordRoot + 24 + scale[idx];
-      const bright = this.district === 'market' || this.mood === 'activity';
-      const g = .026 + inten * .02;
-      this.tone(NOTE(midi), bright ? .5 : .9, bright ? 'triangle' : 'sine', g, this.musicGain, 0, when, .006);
-      if (!thin) this.tone(NOTE(midi) * 2, .3, 'sine', g * .3, this.musicGain, 0, when, .004);
-      if (!thin && (this.mood === 'night' || this.mood === 'menu') && this.delaySend) {
-        this.tone(NOTE(midi), .8, 'sine', g * .7, this.delaySend, 0, when, .006);
-      }
-    }
-    // Soft percussion layer for mission/activity/tension.
-    if (inten > .52) {
-      if (step % 8 === 0 || step % 8 === 4) this.tone(96, .16, 'sine', .05 * inten, this.musicGain, 48, when, .004); // kick-ish
-      if (step % 8 === 4) this.noiseBurst(.12, .02 * inten, 'bandpass', 1800, { dest: this.musicGain, when, buf: this.pinkBuf });
-      if (!thin && step % 2 === 1) this.noiseBurst(.04, .008 * inten, 'highpass', 6500, { dest: this.musicGain, when });
-      if (this.mood === 'tension' && step % 4 === 2) this.tone(NOTE(chordRoot + 12), .18, 'square', .012, this.musicGain, 0, when, .004);
-    }
-    // Occasional high shimmer at dawn/dusk and by the sea.
-    if (step === 12 && (this.isDawnDusk || this.district === 'sea') && rng() < .5) {
-      this.tone(NOTE(chordRoot + 31), 1.6, 'sine', .012, this.musicSend || this.musicGain, 0, when, .3);
     }
   }
 
@@ -986,8 +1445,14 @@ export class AudioManager {
     // pad+melody voices: they starve the SFX voice cap for nothing.
     // nextStepAt goes stale and the gap-drop below resyncs on unmute.
     if (this.settings.muted || this.settings.music <= 0 || this.settings.master <= 0) return;
-    const { tempo } = this.progression();
-    const stepDur = 60 / tempo / 4;
+    // Tempo glides (~1 s) instead of jump-cutting on a mood/district
+    // change; the district tonic likewise only moves on a bar line
+    // (below), so crossing into the port mid-bar no longer clashes
+    // new-key bass/plucks against the old-key pad.
+    const targetTempo = this.progression().tempo;
+    this.tempoSmooth = this.tempoSmooth > 0
+      ? lerp(this.tempoSmooth, targetTempo, 1 - Math.exp(-dt * 1.4)) : targetTempo;
+    const stepDur = 60 / this.tempoSmooth / 4;
     const now = this.ctx!.currentTime;
     // Drop steps that are already in the past instead of firing them
     // all at once (the stacked-notes crackle after a long frame).
@@ -1016,10 +1481,13 @@ export class AudioManager {
     let scheduled = 0;
     while (this.nextStepAt < now + horizon && scheduled < 10) {
       scheduled++;
-      if (this.musicStep === 0 && this.pendingMood !== this.mood) {
-        // State changes land on the bar line — no harmonic jump cuts.
-        this.mood = this.pendingMood;
-        this.melodySeed = 1 + Math.floor(this.rand() * 100000);
+      if (this.musicStep === 0) {
+        this.musicDistrict = this.district;
+        if (this.pendingMood !== this.mood) {
+          // State changes land on the bar line — no harmonic jump cuts.
+          this.mood = this.pendingMood;
+          this.melodySeed = 1 + Math.floor(this.rand() * 100000);
+        }
       }
       this.scheduleStep(this.musicStep, this.bar, this.nextStepAt);
       this.nextStepAt += stepDur;
@@ -1074,7 +1542,7 @@ export class AudioManager {
     this.lastEngineAt = 0;
     let panner: PannerNode | null = null;
     if (pos) {
-      panner = this.spatial(pos, 5, 120, 'HRTF', true);
+      panner = this.spatial(pos, 5, 120, 'HRTF', true, 'engine');
       if (panner) out.connect(panner);
     }
     if (!panner) out.connect(this.engineGain!);
@@ -1139,6 +1607,9 @@ export class AudioManager {
       e.panner.positionZ.setTargetAtTime(state.pos.z, t, .05);
     }
     if (e.kind === 'bicycle') {
+      // Profile level is 0 (no engine), but wind/skid route through
+      // out too — at the startEngine level (0) they were silent.
+      e.out.gain.setTargetAtTime(1, t, .08);
       e.voiceGain.gain.setTargetAtTime(0, t, .05);
       e.exhaustGain.gain.setTargetAtTime(0, t, .05);
       e.windGain.gain.setTargetAtTime(Math.min(.05, speed * .004), t, .12);
@@ -1292,7 +1763,7 @@ export class AudioManager {
         const og = ctx.createGain(); og.gain.value = .5;
         osc.connect(og).connect(filter); osc.start();
         const noise = this.loopNoise('bandpass', 800, gain, this.pinkBuf);
-        voice = { osc, noise: noise.src, noiseGain: noise.gain, filter, gain, panner, lastSeen: now, kind: item.kind || 'sedan' };
+        voice = { osc, noise: noise.src, noiseGain: noise.gain, filter, gain, panner, lastSeen: now, kind: item.kind || 'sedan', lastPos: null, lastAt: 0 };
         this.traffic.set(item.id, voice);
       }
       voice.lastSeen = now;
@@ -1300,10 +1771,34 @@ export class AudioManager {
       const p = profileFor(voice.kind);
       const speed = Number.isFinite(item.speed) ? Math.abs(item.speed!) : 0;
       const rpm = clamp01(.22 + speed / 34);
-      const freq = lerp(p.idle, p.top, rpm);
+      // Pass-by Doppler from radial velocity toward the listener: an
+      // approaching car rises, a receding one falls — a constant pitch
+      // at constant gain read as a parked engine, not a pass-by.
+      let radial = 0;
+      if (voice.lastPos && now - voice.lastAt >= .05) {
+        const dtv = now - voice.lastAt;
+        const vx = (item.pos.x - voice.lastPos.x) / dtv;
+        const vy = (item.pos.y - voice.lastPos.y) / dtv;
+        const vz = (item.pos.z - voice.lastPos.z) / dtv;
+        const dx = this.listenerPos.x - item.pos.x;
+        const dy = this.listenerPos.y - item.pos.y;
+        const dz = this.listenerPos.z - item.pos.z;
+        const dist = Math.max(1, Math.hypot(dx, dy, dz));
+        radial = (vx * dx + vy * dy + vz * dz) / dist;
+      }
+      voice.lastPos = { ...item.pos };
+      voice.lastAt = now;
+      const freq = lerp(p.idle, p.top, rpm) * dopplerFactor(radial);
       voice.osc.frequency.setTargetAtTime(freq, now, .12);
-      voice.filter.frequency.setTargetAtTime(500 + speed * 46, now, .15);
-      voice.noiseGain.gain.setTargetAtTime(Math.min(.5, speed * .02), now, .15);
+      const tDist = Math.hypot(item.pos.x - this.listenerPos.x,
+        item.pos.y - this.listenerPos.y, item.pos.z - this.listenerPos.z);
+      const airCap = clamp(14000 * Math.pow(12 / Math.max(tDist, 12), .7), 900, 14000)
+        * (this.inside ? .3 : 1);
+      voice.filter.frequency.setTargetAtTime(
+        Math.min(500 + speed * 46, Math.max(650, airCap)), now, .15);
+      const proximity = clamp(18 / Math.max(tDist, 6), .35, 1.6);
+      voice.noiseGain.gain.setTargetAtTime(
+        Math.min(.55, speed * .02 * proximity), now, .15);
       voice.gain.gain.setTargetAtTime(p.level * .85, now, .2);
       if (voice.panner.positionX) {
         voice.panner.positionX.setTargetAtTime(item.pos.x, now, .09);
@@ -1457,6 +1952,16 @@ export class AudioManager {
   // ------------------------------------------------------------ UI / feedback
   ui(cue: UiCue = 'click') {
     if (!this.ready()) return;
+    // Muted/master-0: schedule nothing (master gain already silences
+    // it, but the voices would still eat the shared voice cap).
+    if (this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
+    // Hover/click delegation in main can fire many times a second
+    // sweeping across a toolbar; throttle per cue so UI feedback
+    // never machine-guns or starves world SFX.
+    const nowMs = performance.now();
+    const minGap = cue === 'hover' ? 90 : cue === 'click' ? 45 : 60;
+    if (nowMs - (this.lastUiCueAt[cue] || 0) < minGap) return;
+    this.lastUiCueAt[cue] = nowMs;
     const dest = this.uiGain;
     switch (cue) {
       case 'hover': this.tone(880, .05, 'sine', .014, dest); break;
@@ -1489,7 +1994,7 @@ export class AudioManager {
   }
 
   success() {
-    if (!this.ready()) return;
+    if (!this.ready() || this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
     [523, 659, 784, 1046].forEach((f, i) => {
       this.tone(f, .42, 'triangle', .045, this.uiGain, 0, i * .085, .006);
       if (this.uiSend) this.tone(f * 2, .5, 'sine', .012, this.uiSend, 0, i * .085, .01);
@@ -1497,13 +2002,13 @@ export class AudioManager {
   }
 
   fail() {
-    if (!this.ready()) return;
+    if (!this.ready() || this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
     this.tone(392, .3, 'triangle', .04, this.uiGain, 330);
     this.tone(330, .45, 'triangle', .04, this.uiGain, 262, .16);
   }
 
   pickup() {
-    if (!this.ready()) return;
+    if (!this.ready() || this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
     this.tone(880, .16, 'triangle', .04, this.uiGain, 1318, 0, .005);
     this.tone(1760, .22, 'sine', .02, this.uiGain, 0, .06, .005);
   }
@@ -1523,16 +2028,215 @@ export class AudioManager {
     }
   }
 
+  private musicDuckFactor() {
+    return this.overlayDucked ? (this.ducked ? .1 : .16) : this.ducked ? .3 : 1;
+  }
+  private ambientDuckFactor() {
+    return this.overlayDucked ? .22 : this.ducked ? .5 : 1;
+  }
+  private sfxDuckFactor() {
+    return this.overlayDucked ? .14 : this.ducked ? .78 : 1;
+  }
+
+  /** One gain computation for voice duck + UI overlay duck, so the two
+   *  can never fight (closing pause must not un-duck live speech, and
+   *  speech ending must not un-duck an open LUMA/settings layer). */
+  private refreshDuckGains(tc = .12) {
+    if (!this.ctx) return; // recorded; resume() applies it on unlock
+    const t = this.ctx.currentTime;
+    this.musicDuck?.gain.setTargetAtTime(this.musicDuckFactor(), t, tc);
+    this.ambientDuck?.gain.setTargetAtTime(this.ambientDuckFactor(), t, tc);
+    this.sfxDuck?.gain.setTargetAtTime(this.sfxDuckFactor(), t, tc);
+    this.engineGain?.gain.setTargetAtTime(this.overlayDucked ? 0 : 1, t,
+      this.overlayDucked ? .035 : .09);
+    this.refreshSendGains(tc);
+  }
+
   private applyDuck(on: boolean) {
     if (on === this.ducked && this.ctx) return; // already applied to gains
     this.ducked = on;
-    if (!this.ctx) return; // recorded; resume() applies it on unlock
-    const t = this.ctx.currentTime;
-    const tc = on ? .07 : .38; // fast attack, slow release: no pumping
-    this.musicDuck?.gain.setTargetAtTime(on ? .3 : 1, t, tc);
-    this.ambientDuck?.gain.setTargetAtTime(on ? .5 : 1, t, tc);
-    this.sfxDuck?.gain.setTargetAtTime(on ? .78 : 1, t, tc);
-    this.refreshSendGains(tc);
+    // Fast attack, slow release: no pumping under conversation.
+    this.refreshDuckGains(on ? .07 : .38);
+  }
+
+  /**
+   * Pause / LUMA / settings / lobby / credits over live play: engine
+   * cuts out, music + ambient + world SFX drop to a bed. UI cues stay
+   * audible (uiGain bypasses the duck) so the overlay still answers.
+   * Safe before unlock — the state is recorded and applied in resume().
+   */
+  setOverlayDucked(on: boolean) {
+    const next = !!on;
+    if (next === this.overlayDucked && this.ctx) return;
+    this.overlayDucked = next;
+    this.refreshDuckGains(next ? .05 : .16);
+  }
+  get isOverlayDucked() { return this.overlayDucked; }
+
+  // ------------------------------------------------------------ cinematic
+  /**
+   * Intro/outro motif on the shared context, routed to master with
+   * the music slider folded into its own gain: mute/master/music
+   * volume govern it, the overlay duck lowers the game bed under it
+   * (not the motif itself), and it can never stack a second context.
+   * Starting one replaces any current/pending cinematic. Returns false
+   * when muted/zero-volume or the context is not unlocked yet; a
+   * suspended context (autoplay policy) queues exactly one pending
+   * motif that stopCinematic() can still cancel before it sounds.
+   */
+  playCinematic(kind: CinematicKind): boolean {
+    this.stopCinematic(.03);
+    if (this.settings.muted || this.settings.master <= 0 || this.settings.music <= 0)
+      return false;
+    if (!this.ctx || !this.master) return false;
+    if (this.ctx.state !== 'running') {
+      this.pendingCinematic = kind;
+      void this.ctx.resume().then(() => {
+        if (this.pendingCinematic !== kind) return; // skipped meanwhile
+        this.pendingCinematic = null;
+        if (this.ctx?.state === 'running') this.startCinematic(kind);
+      }).catch(() => {
+        if (this.pendingCinematic === kind) this.pendingCinematic = null;
+      });
+      return true;
+    }
+    this.startCinematic(kind);
+    return true;
+  }
+
+  /** Skip/close/mute: fade the motif out and stop every source. */
+  stopCinematic(fadeSeconds = .12) {
+    this.pendingCinematic = null;
+    const voice = this.cinematic;
+    this.cinematic = null;
+    if (!voice) return;
+    if (voice.timer) window.clearTimeout(voice.timer);
+    const fade = Math.max(0, Math.min(2, Number.isFinite(fadeSeconds) ? fadeSeconds : .12));
+    if (this.ctx && fade > 0) {
+      const t = this.ctx.currentTime;
+      try {
+        voice.gain.gain.cancelScheduledValues(t);
+        voice.gain.gain.setTargetAtTime(0, t, Math.max(.01, fade / 3));
+      } catch { /* context closing */ }
+    }
+    const stopAll = () => {
+      for (const src of voice.sources) {
+        try { src.stop(); } catch { /* already stopped */ }
+        try { src.disconnect(); } catch { /* noop */ }
+      }
+      voice.sources.clear();
+      try { voice.gain.disconnect(); } catch { /* noop */ }
+    };
+    if (fade > 0) window.setTimeout(stopAll, fade * 1000 + 60);
+    else stopAll();
+  }
+  get cinematicKind(): CinematicKind | null {
+    return this.cinematic?.kind ?? this.pendingCinematic;
+  }
+
+  private startCinematic(kind: CinematicKind) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    if (this.settings.muted || this.settings.master <= 0 || this.settings.music <= 0) return;
+    const score = CINEMATIC_SCORES[kind];
+    const t0 = ctx.currentTime + .03;
+    // Straight to master (mute/master apply there) with the music
+    // slider folded in; bypassing musicDuck keeps the motif at full
+    // level while the overlay duck lowers engine/music underneath.
+    const gain = ctx.createGain();
+    gain.gain.value = .55 * this.settings.music;
+    gain.connect(this.master);
+    const voice: CinematicVoice = { kind, gain, sources: new Set(), timer: 0 };
+    this.cinematic = voice;
+    const track = <T extends AudioScheduledSourceNode>(src: T): T => {
+      voice.sources.add(src);
+      src.onended = () => { voice.sources.delete(src); };
+      return src;
+    };
+    try {
+      // Short generated impulse reverb; its return lands on the motif
+      // gain, so the wet path obeys the same volume/mute/duck path.
+      const verb = ctx.createConvolver();
+      const vlen = Math.floor(ctx.sampleRate * 1.4);
+      const vbuf = ctx.createBuffer(2, vlen, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = vbuf.getChannelData(ch);
+        for (let i = 0; i < vlen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / vlen, 2.6);
+      }
+      verb.buffer = vbuf;
+      const wet = ctx.createGain(); wet.gain.value = .22;
+      verb.connect(wet).connect(gain);
+      const send = (node: AudioNode) => { node.connect(gain); node.connect(verb); };
+      // String pad: detuned saws through a slow lowpass swell.
+      const padFilter = ctx.createBiquadFilter();
+      padFilter.type = 'lowpass'; padFilter.Q.value = .4;
+      padFilter.frequency.setValueAtTime(520, t0);
+      padFilter.frequency.linearRampToValueAtTime(980, t0 + score.dur * .55);
+      padFilter.frequency.linearRampToValueAtTime(620, t0 + score.dur);
+      const padGain = ctx.createGain();
+      padGain.gain.setValueAtTime(0, t0);
+      padGain.gain.linearRampToValueAtTime(.045, t0 + 1.1);
+      padGain.gain.setValueAtTime(.045, t0 + score.dur - 1.4);
+      padGain.gain.linearRampToValueAtTime(0, t0 + score.dur);
+      padFilter.connect(padGain); send(padGain);
+      for (const freq of score.pad) for (const det of [-5, 5]) {
+        const o = track(ctx.createOscillator()); o.type = 'sawtooth';
+        o.frequency.value = freq; o.detune.value = det;
+        o.connect(padFilter); o.start(t0); o.stop(t0 + score.dur + .1);
+      }
+      // Piano-like notes: fundamental + decaying harmonics, fast attack.
+      for (const [freq, at, vel] of score.piano) {
+        const start = t0 + at;
+        for (const [mult, amp, dec] of [[1, 1, 2.6], [2, .42, 1.5], [3, .16, .8], [4.02, .06, .4]] as const) {
+          const o = track(ctx.createOscillator());
+          o.type = mult === 1 ? 'triangle' : 'sine';
+          o.frequency.value = freq * mult;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0, start);
+          g.gain.linearRampToValueAtTime(.14 * vel * amp, start + .008);
+          g.gain.exponentialRampToValueAtTime(.0001, start + dec);
+          o.connect(g); send(g); o.start(start); o.stop(start + dec + .1);
+        }
+      }
+      // Subtle whoosh: bandpassed noise sweeping up as the light opens.
+      const nlen = Math.floor(ctx.sampleRate * 1.3);
+      const nbuf = ctx.createBuffer(1, nlen, ctx.sampleRate);
+      const nd = nbuf.getChannelData(0);
+      for (let i = 0; i < nlen; i++) nd[i] = Math.random() * 2 - 1;
+      const noise = track(ctx.createBufferSource()); noise.buffer = nbuf;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.1;
+      const wt = t0 + score.whooshAt;
+      bp.frequency.setValueAtTime(380, wt);
+      bp.frequency.exponentialRampToValueAtTime(2300, wt + .55);
+      bp.frequency.exponentialRampToValueAtTime(640, wt + 1.2);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0, wt);
+      ng.gain.linearRampToValueAtTime(.028, wt + .5);
+      ng.gain.linearRampToValueAtTime(0, wt + 1.25);
+      noise.connect(bp).connect(ng); send(ng);
+      noise.start(wt); noise.stop(wt + 1.3);
+      // Light shimmer at the reveal.
+      const st = t0 + score.shimmerAt;
+      for (const [freq, at] of [[1318.5, 0], [1760, .09], [2637, .2]] as const) {
+        const o = track(ctx.createOscillator()); o.type = 'sine'; o.frequency.value = freq;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, st + at);
+        g.gain.linearRampToValueAtTime(.016, st + at + .05);
+        g.gain.exponentialRampToValueAtTime(.0001, st + at + 1.1);
+        o.connect(g); send(g); o.start(st + at); o.stop(st + at + 1.2);
+      }
+      voice.timer = window.setTimeout(() => {
+        if (this.cinematic === voice) this.stopCinematic(.25);
+      }, (score.dur + 1.2) * 1000);
+    } catch {
+      // Sound is decoration, never a blocker — but leave no half graph.
+      if (this.cinematic === voice) this.cinematic = null;
+      for (const src of voice.sources) {
+        try { src.stop(); } catch { /* noop */ }
+        try { src.disconnect(); } catch { /* noop */ }
+      }
+      try { gain.disconnect(); } catch { /* noop */ }
+    }
   }
 
   // ------------------------------------------------------------ per-frame
@@ -1605,15 +2309,20 @@ export class AudioManager {
       unlocked: this.unlocked,
       ctxState: this.ctx?.state || 'none',
       mood: this.mood,
+      motif: this.mood === 'menu' || this.mood === 'night' ? this.mood : null,
       pendingMood: this.pendingMood,
       intensity: Math.round(this.intensity * 100) / 100,
       district: this.district,
+      musicDistrict: this.musicDistrict,
+      tempo: Math.round(this.tempoSmooth),
       districtName: this.districtName,
       weather: this.weather,
       hour: Math.round(this.hour * 100) / 100,
       inside: this.inside,
       rain: this.rainLevel,
       ducked: this.ducked,
+      overlayDucked: this.overlayDucked,
+      cinematic: this.cinematicKind,
       engineKind: this.engine?.kind || null,
       trafficVoices: this.traffic.size,
       spatialDests: this.spatialDests.size,

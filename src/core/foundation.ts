@@ -1,47 +1,79 @@
 import * as THREE from 'three';
-export class FixedTimestep { accumulator=0; constructor(public step=1/60,public maxSteps=4){}
- advance(frame:number,fn:(dt:number)=>void){this.accumulator+=Math.min(Math.max(frame,0),.1);let n=0;
+export class FixedTimestep { accumulator=0; step:number; maxSteps:number;
+ constructor(step=1/60,maxSteps=4){
+  // A non-positive/NaN step made advance() fire maxSteps zero-dt steps
+  // every frame forever; clamp both knobs to sane values once.
+  this.step=Number.isFinite(step)&&step>0?step:1/60;
+  this.maxSteps=Number.isFinite(maxSteps)?Math.min(16,Math.max(1,Math.floor(maxSteps))):4;}
+ advance(frame:number,fn:(dt:number)=>void){ // NaN frame (bad rAF timestamp
+  // diff) poisoned the accumulator forever: sim froze, alpha NaN.
+  if(!Number.isFinite(frame))frame=0;
+  if(!Number.isFinite(this.accumulator))this.accumulator=0;
+  this.accumulator+=Math.min(Math.max(frame,0),.1);let n=0;
   // Epsilon: rAF timestamp diffs at 144Hz accumulate float error that
   // left accumulator a hair under one step (alpha pinned at 1.0), so
   // sim steps bunched irregularly instead of an even 5-per-12-frames.
-  while(this.accumulator>=this.step-1e-9&&n<this.maxSteps){fn(this.step);this.accumulator=Math.max(0,this.accumulator-this.step);n++;}
+  // Subtract BEFORE fn: a throwing step (listener cascade in fixedUpdate)
+  // used to leave its time in the accumulator, so every later frame
+  // retried the same poisoned step until the loop-error halt fired.
+  while(this.accumulator>=this.step-1e-9&&n<this.maxSteps){
+   this.accumulator=Math.max(0,this.accumulator-this.step);n++;fn(this.step);}
   if(n===this.maxSteps)this.accumulator=0;return n;}
  /** Interpolation alpha in [0,1) toward the next fixed step. */
  get alpha(){return Math.min(1,this.accumulator/this.step);}
  reset(){this.accumulator=0;} }
+const LOD_RATES=[1,.5,.22,0];
 export class LODManager { constructor(public distances=[55,130,260]){}
- level(distance:number,qualityScale=1,prevLevel?:number){const d=distance/Math.max(.35,qualityScale);
+ level(distance:number,qualityScale=1,prevLevel?:number){
+  const qs=Number.isFinite(qualityScale)?Math.max(.35,qualityScale):1;
+  const d=(Number.isFinite(distance)?Math.abs(distance):Infinity)/qs;
   let lvl=d<this.distances[0]?0:d<this.distances[1]?1:d<this.distances[2]?2:3;
   // Hysteresis: hold the previous level inside an 8% band around a boundary
   // so an object hovering at the threshold does not flicker every frame.
-  if(prevLevel!==undefined&&lvl!==prevLevel){
+  // Adjacent levels only: a teleport from culled (3) to 52m used to hold
+  // level 3 inside the 55m band (pop-in delayed until 50.6m) because the
+  // boundary was picked from min(prev,lvl) regardless of jump size.
+  if(prevLevel!==undefined&&Math.abs(lvl-prevLevel)===1){
     const boundary=this.distances[Math.min(prevLevel,lvl)];
     if(boundary&&Math.abs(d-boundary)<boundary*.08)lvl=prevLevel;}
   return lvl;}
  shouldAnimate(distance:number,qualityScale=1){return this.level(distance,qualityScale)<3;}
- updateRate(distance:number,qualityScale=1){return [1,.5,.22,0][this.level(distance,qualityScale)];} }
+ updateRate(distance:number,qualityScale=1){return LOD_RATES[this.level(distance,qualityScale)];} }
 export type AABB={x:number;z:number;hw:number;hd:number;y0:number;y1:number};
 export class PhysicsWorld { // deterministic capsule/AABB equivalent for browser open-world
- resolveCircle(pos:THREE.Vector3,radius:number,colliders:AABB[]){let hit=false;for(const c of colliders){if(pos.y>c.y1)continue;
+ resolveCircle(pos:THREE.Vector3,radius:number,colliders:AABB[]){
+  if(!Number.isFinite(pos.x)||!Number.isFinite(pos.z)||!(radius>0))return false;
+  let hit=false;for(const c of colliders){
+   // y0 was ignored: walking UNDER an elevated collider (bridge deck,
+   // housing floor slab) collided with it horizontally.
+   if(pos.y>c.y1||pos.y<c.y0)continue;
    const dx=pos.x-c.x,dz=pos.z-c.z,px=c.hw+radius-Math.abs(dx),pz=c.hd+radius-Math.abs(dz);
    if(px>0&&pz>0){hit=true;if(px<pz)pos.x=c.x+Math.sign(dx||1)*(c.hw+radius);else pos.z=c.z+Math.sign(dz||1)*(c.hd+radius);}}return hit;}
  raycastDown(x:number,z:number,ground:(x:number,z:number)=>number){return ground(x,z);} }
-export class ChunkStreamer { loaded=new Set<string>(); private lastCell=''; private lastRadius=-1;
+const EMPTY_KEYS:string[]=[];
+export class ChunkStreamer { loaded=new Set<string>();
+ private lastCx=NaN; private lastCz=NaN; private lastRadius=-1;
  constructor(public chunkSize=90,public radius=2){}
  key(x:number,z:number){return `${Math.floor(x/this.chunkSize)},${Math.floor(z/this.chunkSize)}`;}
  desired(x:number,z:number){const cx=Math.floor(x/this.chunkSize),cz=Math.floor(z/this.chunkSize),out=new Set<string>();
   for(let i=-this.radius;i<=this.radius;i++)for(let j=-this.radius;j<=this.radius;j++)out.add(`${cx+i},${cz+j}`);return out;}
  /** Called every frame by the game loop: when the player is still inside
   *  the same chunk (the overwhelmingly common case) this returns without
-  *  allocating a Set or any key strings. */
- update(x:number,z:number){const cell=this.key(x,z);
-  if(cell===this.lastCell&&this.radius===this.lastRadius)
-    return {load:[] as string[],unload:[] as string[],loaded:this.loaded.size,cached:true};
-  this.lastCell=cell;this.lastRadius=this.radius;
+  *  allocating a Set, key strings or empty arrays — cell coords compare
+  *  numerically and the empty load/unload arrays are shared. A NaN
+  *  position (one bad physics frame) used to unload every chunk and
+  *  load 'NaN,*' keys; it now leaves the loaded set untouched. */
+ update(x:number,z:number){
+  if(!Number.isFinite(x)||!Number.isFinite(z))
+    return {load:EMPTY_KEYS,unload:EMPTY_KEYS,loaded:this.loaded.size,cached:true};
+  const cx=Math.floor(x/this.chunkSize),cz=Math.floor(z/this.chunkSize);
+  if(cx===this.lastCx&&cz===this.lastCz&&this.radius===this.lastRadius)
+    return {load:EMPTY_KEYS,unload:EMPTY_KEYS,loaded:this.loaded.size,cached:true};
+  this.lastCx=cx;this.lastCz=cz;this.lastRadius=this.radius;
   const want=this.desired(x,z);const load=[...want].filter(k=>!this.loaded.has(k));const unload=[...this.loaded].filter(k=>!want.has(k));
   load.forEach(k=>this.loaded.add(k));unload.forEach(k=>this.loaded.delete(k));
   return {load,unload,loaded:this.loaded.size,cached:false};}
- reset(){this.loaded.clear();this.lastCell='';this.lastRadius=-1;} }
+ reset(){this.loaded.clear();this.lastCx=NaN;this.lastCz=NaN;this.lastRadius=-1;} }
 /**
  * FPS-cap pacer driven by requestAnimationFrame timestamps.
  * The naive check `if(frame < 1/cap) return` after updating `last=now`
@@ -57,6 +89,7 @@ export class FramePacer {
   reset(){this.deadline=0;}
   /** True when this rAF tick should render. cap<=0 means unlimited. */
   shouldRender(nowMs:number,cap:number){
+    if(!Number.isFinite(nowMs)){this.deadline=0;return true;} // NaN deadline disabled the cap forever
     if(!cap||cap<=0){this.cap=0;this.deadline=0;return true;}
     if(cap!==this.cap){this.cap=cap;this.deadline=0;}
     const interval=1000/cap;
@@ -111,10 +144,76 @@ export function mouseDeltaLimit(dtMs:number){
 export function extrapolationLead(vx:number,vy:number,vz:number,accSec:number,
   maxLead:number,out:{x:number;y:number;z:number}){
   const acc=Math.min(Math.max(Number.isFinite(accSec)?accSec:0,0),1/60);
-  out.x=vx*acc;out.y=vy*acc;out.z=vz*acc;
+  // A NaN velocity component used to pass straight through (NaN>maxLead
+  // is false) and poison the rendered mesh/camera position for good.
+  const f=(v:number)=>Number.isFinite(v)?v:0;
+  out.x=f(vx)*acc;out.y=f(vy)*acc;out.z=f(vz)*acc;
   const m=Math.hypot(out.x,out.y,out.z);
-  if(m>maxLead&&m>0){const k=maxLead/m;out.x*=k;out.y*=k;out.z*=k;}
+  const cap=Number.isFinite(maxLead)&&maxLead>0?maxLead:0;
+  if(m>cap&&m>0){const k=cap/m;out.x*=k;out.y*=k;out.z*=k;}
   return out;
+}
+/**
+ * Rotate a camera boom offset by the yaw/pitch delta the player just
+ * applied, preserving its length. Mouse-look updates camYaw instantly,
+ * but the camera position then lerped toward the new desired spot at
+ * 9/s: at a 2.5rad/s flick the view trailed the hand by ~14 degrees
+ * and the boom chord-shrank 8.5m -> 8.2m, then re-expanded — the
+ * floaty/swingy TPS feel. Rotating the existing offset by the same
+ * delta removes the angular lag stage entirely; the position lerp
+ * afterwards only smooths focus translation, zoom and collision
+ * push-out, which is what it is for. Pitch is clamped to the same
+ * range the input allows so a saturated pitch cannot wind the boom
+ * past vertical.
+ */
+export function rotateBoomOffset(ox:number,oy:number,oz:number,
+  dYaw:number,dPitch:number,out:{x:number;y:number;z:number}){
+  const len=Math.hypot(ox,oy,oz);
+  if(!(len>1e-6)||!Number.isFinite(dYaw)||!Number.isFinite(dPitch)
+    ||(!dYaw&&!dPitch)){out.x=ox;out.y=oy;out.z=oz;return out;}
+  const yaw=Math.atan2(ox,oz)+dYaw;
+  const pitch=Math.min(1.05,Math.max(-.18,
+    Math.asin(Math.min(1,Math.max(-1,oy/len)))+dPitch));
+  const cp=Math.cos(pitch);
+  out.x=Math.sin(yaw)*cp*len;out.y=Math.sin(pitch)*len;
+  out.z=Math.cos(yaw)*cp*len;return out;
+}
+/**
+ * NPC/traffic sim-rate governor. Medium+ simulates at the full fixed
+ * 60Hz; Potato/VeryLow/Low at 30Hz (their render budgets assume it).
+ * The old inline check `profiler.fps<52` had three defects: fps reads
+ * 0 before the first samples and after every profiler reset (resume,
+ * Auto quality step), so Medium dropped to 30Hz exactly when the
+ * player resumed; a machine hovering at 50-54fps flip-flopped the
+ * rate, alternating NPC step sizes 16/33ms (visible judder against a
+ * ~52fps render); and a user FPS cap of 45 read as "struggling" even
+ * when perfectly cap-bound. Hysteresis (enter half-rate <48fps, leave
+ * >56fps), cap-aware thresholds, and fps<=0 = no evidence (keep the
+ * current rate, which starts at full) fix all three. A cap <=30 keeps
+ * half-rate: it matches the render rate, so nothing judders and the
+ * CPU saving is real.
+ */
+export class NpcRateGovernor {
+  half=false; private forced=false;
+  reset(){this.half=false;this.forced=false;}
+  /** Sim step to accumulate toward: dt (full 60Hz) or 1/30. */
+  step(level:string,fps:number,fpsCap:number,dt:number){
+    if(level==='potato'||level==='verylow'||level==='low'
+      ||(fpsCap>0&&fpsCap<=30)){this.half=true;this.forced=true;return 1/30;}
+    if(fps>0){
+      const enter=fpsCap>0?Math.min(48,fpsCap*.9):48;
+      const leave=fpsCap>0?Math.min(56,fpsCap*.97):56;
+      // Half-rate forced by the old preset/cap must not stick after the
+      // user raises quality: at a stable 52fps on Medium the leave
+      // threshold (56) was never crossed, so NPCs stayed 30Hz forever
+      // against a 52fps render. Releasing the force re-evaluates from
+      // the enter threshold; fps-driven half-rate keeps hysteresis.
+      if(this.forced){this.forced=false;if(fps>=enter)this.half=false;}
+      if(!this.half&&fps<enter)this.half=true;
+      else if(this.half&&fps>leave)this.half=false;
+    }
+    return this.half?1/30:dt;
+  }
 }
 /**
  * Pointer lock with raw input (unadjustedMovement: no OS pointer
