@@ -126,8 +126,7 @@ function failOf(mechanic: MechanicType, custom?: FailDef[]): FailDef[] {
     ({ condition, message, retry, penaltyPct });
   switch (mechanic) {
     case 'carry-timed': case 'delivery-fragile': case 'flood-delivery': case 'blackout-delivery':
-      return [F('Hàng hỏng quá 60% (va chạm mạnh, làm rơi, ngâm nước)', 'Hàng hỏng mất rồi, quay lại lấy kiện khác nhé.'),
-        F('Hết giờ mà chưa giao tới nơi', 'Khách chờ lâu quá đã hủy đơn.', 'mission', 15)];
+      return [F('Hàng hỏng quá 60% (va chạm mạnh, làm rơi, ngâm nước)', 'Hàng hỏng mất rồi, quay lại lấy kiện khác nhé.')];
     case 'carry-stack':
       return [F('Chồng hàng đổ 3 lần trong một lượt', 'Đổ hết rồi, xếp lại từ đầu thôi.', 'stage', 5)];
     case 'checkpoint-race': case 'drift-checkpoint-race': case 'mountain-drive': case 'alley-route': case 'chase':
@@ -138,7 +137,7 @@ function failOf(mechanic: MechanicType, custom?: FailDef[]): FailDef[] {
     case 'stealth-search': case 'search-pet':
       return [F('Bị phát hiện / làm con vật hoảng chạy mất 3 lần', 'Động tĩnh lớn quá, nó chạy mất rồi.', 'stage', 5)];
     case 'photo-frame': case 'golden-hour-photo': case 'waterfall-photo': case 'rainbow-photo': case 'photo-guess':
-      return [F('Hết cửa sổ ánh sáng mà chưa có tấm nào đạt điểm tối thiểu', 'Nắng tắt rồi, mai quay lại chụp tiếp nhé.', 'mission', 0)];
+      return [F('Chụp lệch khung hoặc chủ thể bị che (không tính điểm, chụp lại)', 'Ảnh lệch khung rồi, căn lại chủ thể vào giữa khung nhé.', 'stage', 0)];
     case 'repair-diagnose':
       return [F('Thay sai phụ tùng 3 lần', 'Đoán mò tốn tiền khách, kiểm tra lại từ đầu.', 'stage', 10)];
     case 'fishing-timing':
@@ -146,7 +145,7 @@ function failOf(mechanic: MechanicType, custom?: FailDef[]): FailDef[] {
     case 'cooking-sequence': case 'camp-setup':
       return [F('Làm sai thứ tự bước 3 lần (món cháy / lửa tắt)', 'Cháy khét rồi, làm lại mẻ khác thôi.', 'stage', 10)];
     case 'rescue-escort': case 'escort': case 'boat-rescue': case 'tow-rescue':
-      return [F('Người được cứu tụt sức khỏe về 0 hoặc bị bỏ lại quá xa quá lâu', 'Không kịp rồi, quay lại đón lại từ điểm an toàn.', 'stage', 10)];
+      return [F('Người được cứu tụt sức khỏe về 0 (xe cộ, bão, nước)', 'Không kịp rồi, quay lại đón lại từ điểm an toàn.', 'stage', 10)];
     case 'puzzle-clues': case 'citywide-clues': case 'puzzle-switches': case 'maze': case 'treasure-hunt':
       return [F('Kích hoạt sai thứ tự 3 lần liên tiếp', 'Cơ chế khóa lại rồi, đọc lại manh mối đã.', 'stage', 0)];
     case 'coop-sync': case 'coop-build': case 'coop-clear':
@@ -156,11 +155,11 @@ function failOf(mechanic: MechanicType, custom?: FailDef[]): FailDef[] {
     case 'rhythm':
       return [F('Trượt nhịp làm tụt thanh khán giả về 0', 'Khán giả nguội mất rồi, vào lại từ đoạn điệp khúc.', 'stage', 5)];
     case 'storm-prep':
-      return [F('Bão vào mà chưa neo xong các điểm bắt buộc', 'Gió lớn quá, rút vào chỗ an toàn rồi làm lại.', 'mission', 10)];
+      return [F('Rời khu vực cảng trước khi neo xong các điểm bắt buộc', 'Quay lại cảng neo nốt các điểm còn lại nhé.', 'stage', 0)];
     case 'kite-flying':
       return [F('Diều rơi xuống biển hoặc đứt dây 3 lần', 'Diều ướt mất rồi, hong khô rồi thả lại nhé.', 'stage', 5)];
     case 'timed-arrival':
-      return [F('Đến nơi sau khi sự kiện đã bắt đầu', 'Muộn mất rồi, chờ lượt sau nhé.', 'mission', 0)];
+      return [F('Chụp lệch khung khoảnh khắc đèn sáng (không tính điểm, chụp lại)', 'Lệch khung rồi, căn lại tháp vào giữa khung nhé.', 'stage', 0)];
     default:
       return [F('Rời khu vực nhiệm vụ quá xa và quá lâu', 'Quay lại khu vực nhiệm vụ để tiếp tục.', 'stage', 0)];
   }
@@ -199,7 +198,7 @@ function playOf(id: string, mechanicType: MechanicType, anchorX: number, anchorZ
     timer: {
       limitSec: opts.limitSec === undefined ? null : opts.limitSec,
       parSec,
-      overtime: opts.overtime ?? (opts.limitSec ? 'fail' : 'score-decay'),
+      overtime: 'score-decay', // never 'fail': no timer-based failure (user rule)
       warnAtSec: 30,
     },
     score: {
@@ -289,11 +288,11 @@ export const CAMPAIGN: MissionDef[] = [
      ['sequence', 'Kê giường, bàn, đèn theo thứ tự gợi ý trên tường', 2, 2, { count: 3 }],
      ['photo', 'Chụp góc phòng đầu tiên của hai đứa', -2, -2]],
     { difficulty: 1, parSec: 240, params: { furnitureSlots: 3 }, fail: [{ condition: 'Kê sai thứ tự chỉ phải kê lại món đó', message: 'Chỗ này kê vậy vướng cửa rồi.', retry: 'stage', penaltyPct: 0 }] }),
-  M(1, 5, 'Người giữ bản đồ', 'Tìm ông Phát ở Phố Cũ', -205, 30, 'hội thoại', 'Ông Phát',
-    'Bản đồ cũ có một con đường không ai còn nhớ.', 'dialogue-clue',
-    [['talk', 'Nghe ông Phát kể về bản đồ cũ', 0, 0],
+  M(1, 5, 'Người giữ bản đồ', 'Tìm bà Sáu ở Phố Cũ', -205, 30, 'hội thoại', 'Bà Sáu',
+    'Bà Sáu giữ tấm bản đồ mực xanh, có một con đường không ai còn nhớ.', 'dialogue-clue',
+    [['talk', 'Nghe bà Sáu kể về bản đồ mực xanh', 0, 0],
      ['collect', 'Tìm 3 dấu khắc trên tường quanh nhà cổ', 8, 6, { count: 3, radius: 12 }],
-     ['return', 'Quay lại đối chiếu với ông Phát', 0, 0]],
+     ['return', 'Quay lại đối chiếu với bà Sáu', 0, 0]],
     { difficulty: 1, parSec: 300, params: { clues: 3, clueHintRadiusM: 18 } }),
   M(1, 6, 'Đêm đầu tiên', 'Ngắm thành phố từ phố đi bộ', 92, 58, 'chụp ảnh', 'Linh',
     'Đêm đầu tiên ở Vịnh Dương, phải chụp một tấm chứ.', 'photo-frame',
@@ -418,7 +417,7 @@ export const CAMPAIGN: MissionDef[] = [
      ['wait', 'Ngồi bên lửa nghe suối, giữ lửa không tắt', 0, 3, { holdSec: 20 }]],
     { difficulty: 2, parSec: 480, coop: 'duo-recommended', params: { tentSteps: 4, fireTimingHits: 6, cookingSteps: 4 } }),
   // Chương 5 — Cơn bão
-  M(5, 1, 'Cơn bão đến', 'Kiểm tra cảng trước bão', 205, -52, 'thời tiết', 'Thảo',
+  M(5, 1, 'Cơn bão đến', 'Kiểm tra cảng trước bão', 205, -52, 'thời tiết', 'Ông Tư',
     'Neo chặt container, bão sắp vào.', 'storm-prep',
     [['hold', 'Neo 6 điểm container, giữ dây qua từng cơn gió giật', 0, 0, { count: 6, radius: 16, holdSec: 5 }],
      ['interact', 'Khóa cổng cảng và hạ cần cẩu', -10, 8, { holdSec: 4 }],
@@ -672,7 +671,7 @@ export const SIDE_MISSIONS: SideMissionDef[] = JOBS.flatMap(job =>
     return {
       id, job: job.id, title, objective, x, z, reward, tier: i + 1,
       play: playOf(id, mechanic, x, z, reward,
-        (id === 'side-repair-3' || id === 'side-tour-4') ? eventStages(mechanic, item) : JOB_BASE[job.id].stages(item, i), {
+        mechanic !== JOB_BASE[job.id].mechanic ? eventStages(mechanic, item) : JOB_BASE[job.id].stages(item, i), {
         difficulty: TIER_DIFFICULTY[i], limitSec, parSec: limitSec ? Math.round(limitSec * 0.75) : 420,
         coop, params: { ...params, tier: i + 1, item },
         xp: 50 + i * 25, repeatPct: i === 5 ? 25 : 40, checkpointStage: 1,
@@ -707,6 +706,15 @@ function eventStages(mechanic: MechanicType, noun: string): StageInput[] {
       return [['talk', `Hỏi người quanh đó về ${noun}`, 0, 0, { count: 2, radius: 14 }],
         ['search', 'Lần theo dấu vết/manh mối trong khu vực khoanh tròn', 12, 8, { radius: 9 }],
         ['return', 'Đưa về cho chủ hoặc điểm tập kết', -6, -4, { radius: 5 }]];
+    case 'carry-stack':
+      return [['pickup', `Hai người cùng nâng ${noun}, giữ thăng bằng hai đầu`, 0, 0],
+        ['carry', 'Khiêng bộ qua đoạn hẹp, bước cùng nhịp, không dùng xe', 16, 10, { radius: 6 }],
+        ['deliver', 'Đặt xuống nhẹ nhàng, kiểm tra không trầy xước', 30, 18, { radius: 5 }]];
+    case 'delivery-multi':
+      return [['pickup', `Nhận ${noun} và xếp theo thứ tự khách hẹn`, 0, 0],
+        ['carry', 'Giao điểm đầu tiên đúng thứ tự', 16, 10, { radius: 6 }],
+        ['carry', 'Giao điểm thứ hai, không xáo thứ tự còn lại', 30, 18, { radius: 6 }],
+        ['deliver', 'Giao điểm cuối và đối chiếu danh sách', 44, 26, { radius: 5 }]];
     case 'delivery-fragile': case 'carry-timed': case 'flood-delivery': case 'blackout-delivery':
       return [['pickup', `Nhận ${noun}`, 0, 0],
         ['carry', 'Mang đi cẩn thận, tránh va chạm và chỗ ngập sâu', 18, 12, { radius: 6 }],
@@ -764,7 +772,7 @@ const EVENT_ROWS: EventRow[] = [
   ['Thi ảnh', 'photo-frame', 'Thi chụp ảnh đường phố với các nhiếp ảnh gia khác, chấm bố cục', 'góc phố dự thi', 'mọi lúc', 'versus', 480, { minCompositionScore: 0.65, judged: true }],
   ['Lễ hội phố', 'festival', 'Phụ dựng gian hàng và bắt nhịp múa tập thể ở lễ hội phố', 'lễ hội phố', 'mọi lúc', 'duo-recommended', 600, { activities: 2 }],
   ['Chợ đặc biệt', 'job-shift', 'Chợ phiên cuối tuần thiếu người, phụ 3 sạp hàng lúc đông nhất', 'chợ phiên', 'sáng', 'duo-recommended', 540, { stalls: 3 }],
-  ['Cầu đóng tạm', 'alley-route', 'Cầu nhỏ đóng sửa, dẫn đoàn xe đi đường vòng qua hẻm an toàn', 'tuyến đường vòng', 'mọi lúc', 'duo-recommended', 480, { convoy: 3 }],
+  ['Cầu đóng tạm', 'alley-route', 'Cầu nhỏ đóng sửa: đi thử tuyến vòng qua hẻm Phố Cũ để đánh dấu đường an toàn cho đoàn xe', 'tuyến đường vòng', 'mọi lúc', 'duo-recommended', 480, { convoy: 3 }],
   ['Thuyền cần hỗ trợ', 'boat-rescue', 'Thuyền cá mắc cạn gần bờ, kéo ra vùng nước sâu trước khi thủy triều rút', 'thuyền mắc cạn', 'mọi lúc', 'duo-recommended', 420, { tideFalling: true }],
   ['Mất điện khu phố', 'blackout-delivery', 'Cả khu mất điện, mang đèn bão tới các nhà có người già', 'đèn bão', 'đêm', 'duo-recommended', 420, { lamps: 3, batterySec: 420 }],
   ['Biểu diễn nhạc', 'rhythm', 'Ban nhạc đường phố mời khán giả vỗ nhịp theo điệp khúc', 'buổi biểu diễn', 'mọi lúc', 'duo-recommended', 240, { notes: 16 }],
@@ -774,9 +782,9 @@ const EVENT_ROWS: EventRow[] = [
   ['NPC bí ẩn ban đêm', 'dialogue-clue', 'Ông lão chỉ xuất hiện ban đêm kể chuyện thành phố xưa, nghe và ghi lại 3 chi tiết', 'ông lão ban đêm', 'đêm', 'solo-ok', 480, { clues: 3 }],
   ['Xe cổ xuất hiện', 'photo-frame', 'Chiếc xe cổ hiếm chạy qua phố, chụp kịp trước khi nó rẽ mất', 'chiếc xe cổ', 'mọi lúc', 'duo-recommended', 240, { movingSubject: true }],
   ['Tuyến bí mật', 'search-clues', 'Dân địa phương chỉ một lối tắt chưa có trên bản đồ, đi thử và đánh dấu', 'lối tắt bí mật', 'mọi lúc', 'duo-recommended', 480, { clues: 3 }],
-  ['Lời mời thử thách', 'checkpoint-race', 'Tay đua lạ thách đua checkpoint ngắn ven biển', 'tuyến đua thử thách', 'mọi lúc', 'versus', 300, { checkpoints: 6 }],
+  ['Lời mời thử thách', 'checkpoint-race', 'Tay đua lạ thách đua qua các cổng ngắn ven biển', 'tuyến đua thử thách', 'mọi lúc', 'versus', 300, { checkpoints: 4 }],
   ['Quán ăn đông khách', 'cooking-sequence', 'Quán cô Ba đông bất ngờ, phụ bếp ra món đúng thứ tự gọi', 'bếp quán ăn', 'mọi lúc', 'duo-recommended', 420, { orders: 6 }],
-  ['Đua xe đạp', 'checkpoint-race', 'Đua xe đạp quanh phố đi bộ, không được xuống xe dắt bộ', 'tuyến đua xe đạp', 'sáng', 'versus', 360, { vehicle: 'xe-dap', checkpoints: 6 }],
+  ['Đua vòng phố đi bộ', 'checkpoint-race', 'Đua xe qua các cổng quanh phố đi bộ theo thứ tự, giữ xe nguyên vẹn', 'tuyến đua phố đi bộ', 'sáng', 'versus', 360, { checkpoints: 4 }],
   ['Chợ đêm', 'festival', 'Chợ đêm mở, phụ treo đèn và dọn lối đi cho khách', 'chợ đêm', 'đêm', 'duo-recommended', 600, { lanterns: 6 }],
   ['Thả diều ven biển', 'kite-flying', 'Gió biển lên đúng lúc, giữ diều bay ổn định qua các cơn gió giật', 'con diều ven biển', 'mọi lúc', 'duo-recommended', 360, { gustIntervalSec: 20 }],
   ['Dọn rác bãi biển', 'cleanup', 'Sau lễ hội bãi biển đầy rác, dọn sạch 4 khu vực trước giờ tắm biển', 'bãi biển', 'sáng', 'duo-recommended', 600, { zones: 4 }],
@@ -818,6 +826,7 @@ const EVENT_ANCHOR_OVERRIDE: Record<number, [number, number]> = {
   9: [-190, 205], 12: [238, 176], 17: [-218, 174], 21: [-185, 48],
   23: [218, 150], 27: [34, 12], 33: [92, 58], 35: [28, -242],
   37: [238, 176], 42: [218, 168], 47: [-220, 166],
+  8: [-185, 82], 18: [205, 82], 20: [92, 58],
 };
 
 export const WORLD_EVENTS: WorldEventDef[] = EVENT_ROWS.map(
@@ -871,25 +880,25 @@ type ActivityRow = [name: string, mechanic: MechanicType, rules: string, coop: C
 
 const ACTIVITY_ROWS: ActivityRow[] = [
   ['Trốn tìm thành phố', 'hide-seek',
-    'Người trốn có 30 giây chuẩn bị; người tìm không nhận vị trí người trốn từ máy chủ, chỉ thấy khi tới gần. Bắt được trong 120 giây tìm thì người tìm thắng, hết giờ người trốn thắng. Xong đổi vai. Chơi một mình: tìm 3 NPC quanh quảng trường trong 180 giây.',
+    'Người trốn có 30 giây chuẩn bị; người tìm không nhận vị trí người trốn từ máy chủ, chỉ thấy khi tới gần. Bắt được trong 120 giây tìm thì người tìm thắng, hết giờ người trốn thắng. Xong đổi vai. Chơi một mình: tìm 3 NPC quanh quảng trường, mốc điểm 180 giây, quá mốc vẫn tìm tiếp.',
     'versus', 330, { prepSec: 30, seekSec: 120, hiderPositionHidden: true },
     [['wait', 'Người trốn tản ra tìm chỗ nấp, người tìm đứng yên ở đài phun nước', 0, 0, { holdSec: 30 }],
      ['search', 'Người tìm lần theo tiếng động và dấu vết trong bán kính quy định', 20, 14, { radius: 30 }],
      ['interact', 'Chạm được người trốn là thắng; hết giờ thì đổi vai', 0, 0, { radius: 3 }]]],
-  ['Đuổi bắt xe', 'chase',
-    'Một người chạy xe máy trốn, một người đuổi theo; đuổi kịp và giữ khoảng cách dưới 5 m trong 3 giây là bắt được. Ra khỏi khu vực quy định coi như thua.',
+  ['Đuổi bắt kẻ trộm', 'chase',
+    'Kẻ trộm chạy trốn quanh khu vực; chạy bộ đuổi theo và chạm vào để bắt. Hắn chạy càng lâu càng mệt, đừng để mất dấu sau góc phố.',
     'versus', 300, { catchDistanceM: 5, catchHoldSec: 3, arenaRadiusM: 220 },
     [['drive-through', 'Xe trốn xuất phát trước 5 giây', 0, 0, { radius: 7 }],
      ['drive-through', 'Xe đuổi bám theo qua các phố, không tông thẳng vào xe bạn', 30, 20, { radius: 12 }],
      ['hold', 'Giữ khoảng cách bắt trong 3 giây liên tục', 0, 0, { holdSec: 3, radius: 5 }]]],
   ['Đua checkpoint', 'checkpoint-race',
-    'Đua qua các checkpoint ven biển theo thứ tự, về đích trước đối thủ Vy; bỏ sót mốc phải quay lại. Va chạm mạnh cộng 5 giây phạt.',
+    'Đua qua 5 cổng ven biển theo thứ tự rồi vòng về điểm xuất phát, về đích trước đối thủ Vy; bỏ sót cổng phải quay lại.',
     'versus', 300, { checkpoints: 5, collisionTimePenaltySec: 5 },
     [['drive-through', 'Xuất phát cùng lúc khi đèn xanh', 0, 0, { radius: 8 }],
-     ['drive-through', 'Qua 10 checkpoint ven biển theo thứ tự', 16, -40, { count: 10, radius: 10 }],
+     ['drive-through', 'Qua 5 cổng ven biển theo thứ tự', 16, -40, { count: 5, radius: 10 }],
      ['reach', 'Về đích ở bãi đỗ cầu tàu', -12, -62, { radius: 8 }]]],
   ['Đua đèo', 'mountain-drive',
-    'Leo đèo Hải Vân qua 6 cua tay áo; đoạn sương mù giới hạn 40 km/h, vượt tốc bị cộng giờ. Về đích nguyên vẹn được thưởng thêm.',
+    'Đua qua 5 cổng trên đèo Hải Vân, về đích trước Vy; cua gắt nên giữ xe nguyên vẹn để ăn điểm cao.',
     'versus', 480, { hairpins: 6, fogSpeedLimitKmh: 40, cleanRunBonus: true },
     [['drive-through', 'Vào chân đèo, qua 6 cua tay áo', 28, -40, { count: 6, radius: 10 }],
      ['drive-through', 'Đoạn sương mù giữ tốc độ dưới giới hạn', 14, -14, { radius: 10 }],
@@ -907,35 +916,35 @@ const ACTIVITY_ROWS: ActivityRow[] = [
   ['Parkour', 'parkour',
     'Chạy qua các cổng hẻm Phố Cũ và nhảy qua từng cổng bằng Space; chạy bộ qua cổng không tính.',
     'versus', 300, { checkpoints: 5, jumpGate: true },
-    [['reach', 'Xuất phát ở đầu hẻm, leo lên mái hiên đầu tiên', 0, 0, { radius: 4 }],
-     ['reach', 'Qua 7 mốc trên mái và giàn giáo', 18, 12, { count: 7, radius: 4 }],
-     ['reach', 'Nhảy xuống điểm đích ở sân chợ', 34, 22, { radius: 5 }]]],
+    [['reach', 'Xuất phát ở đầu hẻm Phố Cũ', 0, 0, { radius: 4 }],
+     ['reach', 'Nhảy qua từng cổng hẻm bằng Space', 18, 12, { count: 5, radius: 4 }],
+     ['reach', 'Qua cổng cuối ở phía chợ', 34, 22, { radius: 5 }]]],
   ['Câu cá', 'fishing-timing',
     'Câu 3 con cá ở cầu tàu; giật cần đúng lúc phao chìm rồi giữ lực căng trong vùng xanh. Cá hiếm nhân đôi điểm, cá thoát 3 lần là thua.',
     'versus', 300, { rareFishDouble: true, biteWindowSec: 1.2 },
     [['interact', 'Chọn mồi và quăng câu', 0, 0, { radius: 5 }],
      ['timing', 'Giật cần đúng nhịp phao chìm, câu càng nhiều càng tốt', 2, 4, { windowSec: 1.2 }]]],
   ['Bóng rổ', 'basketball-shots',
-    'Ném bóng từ 5 vị trí quanh sân, mỗi vị trí 3 lượt; ném xa và ném liên tiếp vào rổ được cộng điểm.',
+    '5 lượt ném rổ: mỗi lượt bấm E canh lực rồi bấm E canh góc; vào rổ đẹp được điểm cao.',
     'versus', 240, { spots: 5, shotsPerSpot: 3, streakBonus: true },
-    [['score', 'Ném từ 5 vị trí quanh sân, mỗi vị trí 3 lượt', 0, 0, { count: 15, radius: 10 }]]],
+    [['score', '5 lượt ném: canh lực rồi canh góc', 0, 0, { count: 5, radius: 10 }]]],
   ['Bóng đá 1v1', 'football-1v1',
-    'Đá 1v1 sân nhỏ, ai ghi 5 bàn trước thắng; phạm lỗi nặng bị phạt đền.',
+    'Rê bóng qua 4 cọc trên sân rồi sút 3 lượt: mỗi lượt canh lực và góc bằng phím E.',
     'versus', 420, { targetGoals: 5, foulPenalty: true },
-    [['score', 'Thi đấu tới 5 bàn, đổi sân sau mỗi 3 bàn', 0, 0, { count: 5, radius: 14 }]]],
+    [['score', 'Rê qua 4 cọc rồi sút 3 lượt', 0, 0, { count: 3, radius: 14 }]]],
   ['Cầu lông', 'badminton-rally',
-    'Đánh cầu lông tới 11 điểm ở công viên; gió nhẹ đổi hướng mỗi vài phút, phải tự canh lực.',
+    'Đỡ cầu đúng nhịp trong vùng xanh để giữ chuỗi 10 nhịp liên tục; trượt là đứt chuỗi.',
     'versus', 420, { targetPoints: 11, windShifts: true },
-    [['score', 'Thi đấu tới 11 điểm, thắng cách biệt 2 điểm', 0, 0, { count: 11, radius: 10 }]]],
+    [['score', 'Giữ chuỗi đỡ cầu 10 nhịp', 0, 0, { count: 10, radius: 10 }]]],
   ['Săn kho báu', 'treasure-hunt',
-    'Mỗi người nhận một nửa bản đồ; ghép manh mối qua mic để tìm 3 dấu X rồi đào kho báu chung.',
+    'Máy đo nóng/lạnh dẫn tới kho báu giấu trong Phố Cũ; đào khi đủ gần (giữ E), hỏi NPC xin manh mối, rồi mang về điểm hẹn.',
     { mode: 'asymmetric', roles: ['Giữ nửa bản đồ phía bắc', 'Giữ nửa bản đồ phía nam'], note: 'Không ai thấy toàn bộ manh mối, phải đọc cho nhau nghe.' },
     900, { clues: 3, splitMap: true },
     [['search', 'Tìm dấu X đầu tiên theo nửa bản đồ của mình', -10, 8, { radius: 9 }],
      ['search', 'Tìm dấu X thứ hai theo manh mối bạn đọc', 14, -6, { radius: 9 }],
      ['interact', 'Cùng đào ở điểm cuối, chia kho báu đều nhau', 0, 0, { holdSec: 6 }]]],
   ['Đoán địa điểm qua ảnh', 'photo-guess',
-    'Xem ảnh chụp một góc thành phố, đoán vị trí rồi tới đó chụp lại cùng góc; càng gần điểm gốc càng nhiều điểm.',
+    'Một góc ảnh bí ẩn ở Vịnh Lam: tới đúng nơi trong ảnh và chụp lại góc đó, càng đúng khung càng nhiều điểm.',
     'versus', 600, { rounds: 3, distanceScored: true },
     [['search', 'Xem ảnh và khoanh vùng đoán trên bản đồ', 0, 0, { radius: 8 }],
      ['photo', 'Tới nơi đoán, chụp lại cùng góc với ảnh mẫu', 20, 14, { radius: 8 }]]],
@@ -945,36 +954,36 @@ const ACTIVITY_ROWS: ActivityRow[] = [
     [['reach', 'Nhận chủ đề chụp ở quảng trường', 0, 0, { radius: 6 }],
      ['photo', 'Chụp tấm ưng ý nhất trong thời gian quy định', 14, 10, { windowSec: 300 }]]],
   ['Vượt chướng ngại vật', 'obstacle-course',
-    'Chạy qua đường chướng ngại ở sân chợ: nhảy thùng, chui rào, leo giàn; chạm chướng ngại cộng 3 giây.',
+    'Chạy bộ qua 4 cổng chướng ngại trong Phố Cũ theo thứ tự, càng nhanh càng nhiều điểm.',
     'versus', 240, { obstacles: 9, touchPenaltySec: 3 },
     [['reach', 'Xuất phát ở cổng sân chợ', 0, 0, { radius: 4 }],
      ['reach', 'Qua 9 chướng ngại theo thứ tự', 16, 10, { count: 9, radius: 4 }],
      ['reach', 'Về đích và bấm chuông', 30, 18, { radius: 4 }]]],
   ['Giao hàng đối kháng', 'delivery-versus',
-    'Hai người giao cùng một tuyến 3 đơn; nhanh hơn chưa đủ, hàng hỏng bị trừ nặng. Ai tổng điểm cao hơn thắng.',
+    'Nhận hàng rồi giao tới 2 điểm theo thứ tự; hàng dễ vỡ nên lái êm, giao nhanh mà nguyên vẹn mới điểm cao.',
     'versus', 480, { stops: 3, damagePenaltyHeavy: true },
     [['pickup', 'Nhận 3 gói hàng cùng lúc ở điểm phát', 0, 0, { count: 3 }],
      ['deliver', 'Giao 3 đơn theo thứ tự, giữ hàng nguyên vẹn', 26, 18, { count: 3, radius: 10 }]]],
   ['Lái xe chính xác', 'precision-drive',
-    'Lái qua hàng cọc tiêu hẹp mà không chạm cọc; chạm một cọc cộng 5 giây, tốc độ không quan trọng bằng sạch.',
+    'Lái qua 4 cổng trong phố mà không va chạm; xe càng nguyên vẹn điểm càng cao.',
     'versus', 300, { cones: 12, conePenaltySec: 5 },
     [['drive-through', 'Vào đường cọc tiêu, giữ tốc độ vừa phải', 0, 0, { radius: 6 }],
      ['drive-through', 'Luồn qua 12 cọc tiêu không chạm', 22, 14, { count: 12, radius: 5 }],
      ['park', 'Dừng đúng vạch đích', 38, 22, { radius: 3 }]]],
   ['Mê cung Phố Cũ', 'maze',
-    'Vào mê cung hẻm Phố Cũ tìm lối ra phía chợ; một người ở ngoài nhìn bản đồ chỉ đường qua mic.',
+    'Luồn qua mê cung hẻm Phố Cũ: qua 5 cổng hẻm theo thứ tự để ra phía chợ.',
     { mode: 'asymmetric', roles: ['Người trong mê cung', 'Người ngoài giữ bản đồ chỉ đường'], note: 'Người trong mê cung không thấy bản đồ.' },
     600, { navigatorHasMap: true },
     [['reach', 'Vào đầu hẻm mê cung', 0, 0, { radius: 4 }],
      ['search', 'Đi theo chỉ dẫn, qua 4 ngã rẽ đúng', 12, 10, { count: 4, radius: 6 }],
      ['reach', 'Ra khỏi mê cung ở phía chợ', 24, 20, { radius: 5 }]]],
   ['Tìm đồ vật', 'find-object',
-    'Một người giấu 3 món đồ quanh quảng trường trong 2 phút, người kia tìm theo gợi ý nóng/lạnh.',
+    'Một món đồ bị giấu quanh chợ: lần theo máy đo nóng/lạnh, đào khi đủ gần (giữ E) rồi mang về điểm hẹn.',
     'versus', 420, { items: 3, hideSec: 120, hotColdHints: true },
     [['wait', 'Người giấu đồ tản ra, người tìm đứng yên ở đài phun nước', 0, 0, { holdSec: 120 }],
      ['search', 'Tìm 3 món đồ theo gợi ý nóng/lạnh', 16, 12, { count: 3, radius: 16 }]]],
   ['Hành trình khám phá phối hợp', 'coop-journey',
-    'Đi tuyến ven biển qua cảng: một người lái, một người chụp 4 điểm mốc; đổi vai ở trạm dừng giữa đường.',
+    'Kích hoạt hai bệ ở hai đầu quảng trường (một mình: khóa bệ đầu rồi chạy sang bệ kia trước khi hết khóa), sau đó cùng về đích ở phố đi bộ.',
     { mode: 'asymmetric', roles: ['Lái xe', 'Chụp ảnh điểm mốc'], note: 'Đổi vai ở trạm dừng để cả hai đều được lái và chụp.' },
     1200, { landmarks: 4, swapRolesMidway: true },
     [['drive-through', 'Lái tuyến ven biển, dừng ở 2 điểm mốc đầu', 30, -20, { count: 2, radius: 9 }],

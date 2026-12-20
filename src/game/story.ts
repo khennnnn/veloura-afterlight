@@ -10,7 +10,7 @@
 export type RelKey = 'baSau' | 'chiLan' | 'khai' | 'ongTu' | 'trieuDuong';
 export const REL_NAMES: Record<RelKey, string> = {
   baSau: 'Bà Sáu (giữ bản đồ)', chiLan: 'Chị Lan (chợ Vĩnh An)',
-  khai: 'Khải (đối thủ đua xe)', ongTu: 'Ông Tư (cảng Đông Thành)',
+  khai: 'Vy (đối thủ đua xe)', ongTu: 'Ông Tư (cảng Đông Thành)',
   trieuDuong: 'Tập đoàn Triều Dương',
 };
 export interface StoryState {
@@ -43,7 +43,16 @@ export function normalizeStory(raw: unknown): StoryState {
   const knownClues = new Set([...Object.values(BEATS).flatMap(b => b.clue ? [b.clue] : []),
     'Hồ sơ vay ép lãi của Triều Dương']);
   const knownKeepsakes = new Set(Object.values(BEATS).flatMap(b => b.keepsake ? [b.keepsake] : []));
-  d.clues = strs(r.clues).filter(c => knownClues.has(c));
+  // Legacy clue text from before the rival was unified as Vy (the
+  // runtime racer/NPC): map old saves forward instead of dropping
+  // earned clues. Internal rel key stays 'khai' for the same reason.
+  const CLUE_ALIASES: Record<string, string> = {
+    'Khải nợ tiền Triều Dương': 'Vy nợ tiền Triều Dương',
+    'Khải chặn người Triều Dương trong đêm mất điện': 'Vy chặn người Triều Dương trong đêm mất điện',
+    'Khải xé hợp đồng Triều Dương': 'Vy xé hợp đồng Triều Dương',
+  };
+  d.clues = [...new Set(strs(r.clues).map(c => CLUE_ALIASES[c] || c))]
+    .filter(c => knownClues.has(c));
   d.keepsakes = strs(r.keepsakes, 12).filter(c => knownKeepsakes.has(c));
   // Beats/epilogue ids must be real content ids: a corrupt save listing
   // fake beats must not pre-complete story it never played.
@@ -71,18 +80,18 @@ export const BEATS: Record<string, Beat> = {
   c1m4: { before: 'Phòng trọ nhỏ nhìn ra hẻm. Hàng xóm để lại tờ giấy: "Đừng bán phòng cho người mặc vest."', after: 'Tờ rơi của Triều Dương kẹp dưới cửa: thu mua nhà Phố Cũ, giá "thỏa thuận riêng".', clue: 'Tờ rơi thu mua của Triều Dương', rel: { trieuDuong: -1 } },
   c1m5: { before: 'Bà Sáu trải bản đồ: ba dấu X mực xanh — chợ, cảng, và một chỗ bà không nói tên.', after: '"Dấu X thứ ba là nơi thành phố bắt đầu. Khi nào bão tới, con sẽ hiểu."', clue: 'Ba dấu X: chợ, cảng, chỗ không tên', rel: { baSau: 1 } },
   c1m6: { before: 'Đêm đầu tiên, đèn chợ lên. Chị Lan: "Chụp đi, để sau này còn nhớ chợ từng sáng thế này."', after: 'Trong ảnh có người đàn ông mặc vest đứng đếm từng sạp chợ.', clue: 'Người vest đếm sạp trong ảnh', rel: { chiLan: 1 } },
-  c2m1: { before: 'Hẻm tắt là đường của dân chợ. Khải chặn đầu hẻm: "Người mới mà rành hẻm dữ?"', after: 'Khải cười bỏ đi, nhưng để lại lời: "Triều Dương trả tiền cho ai chỉ đường hẻm đấy."', clue: 'Triều Dương mua đường hẻm', rel: { khai: 1 } },
+  c2m1: { before: 'Hẻm tắt là đường của dân chợ. Vy chặn đầu hẻm: "Người mới mà rành hẻm dữ?"', after: 'Vy cười bỏ đi, nhưng để lại lời: "Triều Dương trả tiền cho ai chỉ đường hẻm đấy."', clue: 'Triều Dương mua đường hẻm', rel: { khai: 1 } },
   c2m2: { before: 'Chợ sáng đông nhất tuần. Chị Lan nhờ giữ sạp: "Hôm nay ngân hàng xuống kiểm tra."', after: 'Nhân viên Quỹ tín dụng Vĩnh An ghi chép rồi đi. Chị Lan thở dài: "Nợ chợ còn 15.000 xu."', clue: 'Nợ chợ: 15.000 xu ở Quỹ Vĩnh An', rel: { chiLan: 1 } },
   c2m3: { before: 'Nhà cổ cuối hẻm, nơi bà Sáu lớn lên. Tường còn vết mực xanh vẽ chiều cao từng năm.', after: 'Sau tủ gỗ: hộp thiếc đựng ảnh chợ xưa và giấy tờ đất mang tên cả hẻm, không phải một người.', clue: 'Giấy tờ đất mang tên cả hẻm', keepsake: 'Hộp thiếc ảnh chợ xưa', rel: { baSau: 1 } },
   c2m4: { before: 'Món nợ ân tình: ông Tư từng cứu chợ một mùa bão. Giờ tới lượt bạn chọn cách trả.', after: 'Quyết định của bạn lan khắp hẻm ngay trong ngày.', rel: {} },
   c2m5: { before: 'Bản đồ bí ẩn khớp với giấy tờ đất: ba dấu X là ba nơi giữ "quyền của hẻm".', after: 'Dấu X ở cảng chỉ vào kho cũ của ông Tư — nơi Triều Dương muốn thuê gấp.', clue: 'Ba dấu X giữ quyền của hẻm', rel: { baSau: 1, ongTu: 1 } },
   c2m6: { before: 'Lễ hội hẻm: lần đầu cả Phố Cũ cùng làm một việc không vì tiền.', after: 'Người vest quay lại, lần này mang theo hợp đồng. Bà Sáu xé tờ đầu tiên trước mặt cả hẻm.', clue: 'Bà Sáu xé hợp đồng Triều Dương', rel: { baSau: 1, chiLan: 1, trieuDuong: -2 } },
-  c3m1: { before: 'Thành phố lên đèn, Trung Tâm rực rỡ. Khải: "Thấy chưa, tiền ở đây này."', after: 'Bảng quảng cáo Triều Dương sáng nhất phố: "Vịnh Dương mới — bắt đầu từ Phố Cũ."', clue: 'Quảng cáo "Vịnh Dương mới"', rel: { khai: 1 } },
-  c3m2: { before: 'Đối thủ Khải thách đua: "Thắng tao, tao kể cho nghe ai thuê tao chặn hẻm hôm đó."', after: 'Khải thua nhưng giữ lời: người thuê là quản lý dự án Triều Dương. "Tao cũng nợ họ tiền sửa xe."', clue: 'Khải nợ tiền Triều Dương', rel: { khai: 2 } },
+  c3m1: { before: 'Thành phố lên đèn, Trung Tâm rực rỡ. Vy: "Thấy chưa, tiền ở đây này."', after: 'Bảng quảng cáo Triều Dương sáng nhất phố: "Vịnh Dương mới — bắt đầu từ Phố Cũ."', clue: 'Quảng cáo "Vịnh Dương mới"', rel: { khai: 1 } },
+  c3m2: { before: 'Đối thủ Vy thách đua: "Thắng mình, mình kể cho nghe ai thuê mình chặn hẻm hôm đó."', after: 'Vy thua nhưng giữ lời: người thuê là quản lý dự án Triều Dương. "Mình cũng nợ họ tiền sửa xe."', clue: 'Vy nợ tiền Triều Dương', rel: { khai: 2 } },
   c3m3: { before: 'Danh tiếng bắt đầu có giá: Triều Dương mời bạn làm "gương mặt cộng đồng" cho dự án.', after: 'Lời mời vẫn để ngỏ. Chị Lan nghe tin, chỉ hỏi: "Em định đứng bên nào?"', rel: { trieuDuong: 1 } },
   c3m4: { before: 'Địa điểm đặc biệt trên bản đồ: sân thượng nhìn thấy cả chợ lẫn cảng.', after: 'Từ đây thấy rõ: kho cảng, chợ, và dấu X thứ ba nằm dưới chân hải đăng cũ.', clue: 'Dấu X thứ ba dưới hải đăng cũ', keepsake: 'Ảnh toàn cảnh từ sân thượng' },
-  c3m5: { before: 'Đêm nhạc ở quảng trường. Khải chơi guitar, lần đầu không đua với ai.', after: 'Khải nói nhỏ: "Hợp đồng của tao với Triều Dương có điều khoản mua cả đội xe hẻm."', clue: 'Điều khoản mua đội xe hẻm', rel: { khai: 1 } },
-  c3m6: { before: 'Lời thách đấu cuối: thắng Khải trước mặt cả thành phố, hoặc nhường để giữ hòa khí với Triều Dương.', after: 'Kết quả cuộc đua thành tin tức đầu tiên về Phố Cũ không do Triều Dương viết.', rel: {} },
+  c3m5: { before: 'Đêm nhạc ở quảng trường. Vy chơi guitar, lần đầu không đua với ai.', after: 'Vy nói nhỏ: "Hợp đồng của mình với Triều Dương có điều khoản mua cả đội xe hẻm."', clue: 'Điều khoản mua đội xe hẻm', rel: { khai: 1 } },
+  c3m6: { before: 'Lời thách đấu cuối: thắng Vy trước mặt cả thành phố, hoặc nhường để giữ hòa khí với Triều Dương.', after: 'Kết quả cuộc đua thành tin tức đầu tiên về Phố Cũ không do Triều Dương viết.', rel: {} },
   c4m1: { before: 'Bên kia đèo là quê của ông Tư. Ông gửi bạn mang theo hộp thiếc của bà Sáu.', after: 'Người quê nhận hộp thiếc, khóc: "Sáu còn giữ à… hồi đó tụi tui hứa giữ hẻm cho nhau."', clue: 'Lời hứa giữ hẻm năm xưa', rel: { ongTu: 1, baSau: 1 } },
   c4m2: { before: 'Công trình cũ trên đèo: trạm quan trắc bão bỏ hoang, vẫn còn sổ ghi tay.', after: 'Sổ ghi: mùa bão lớn nhất từng nhấn chìm chợ — và ai là người cứu chợ năm đó: ông Tư.', clue: 'Ông Tư cứu chợ mùa bão lớn', keepsake: 'Sổ quan trắc bão cũ' },
   c4m3: { before: 'Manh mối cuối của bản đồ: mực xanh chỉ hiện rõ khi giấy ướt.', after: 'Nhúng nước: dòng chữ hiện ra — "Đất hẻm thuộc về người ở hẻm, ký: cả hẻm."', clue: 'Dòng chữ mực xanh khi giấy ướt', rel: { baSau: 2 } },
@@ -90,17 +99,17 @@ export const BEATS: Record<string, Beat> = {
   c4m5: { before: 'Thác nước — nơi bà Sáu và ông Tư từng hứa hẹn thời trẻ.', after: 'Khắc trên đá: hai cái tên và năm tháng. Bà Sáu không chỉ giữ bản đồ, bà giữ cả một đời người.', keepsake: 'Ảnh khắc tên trên đá thác', rel: { baSau: 1, ongTu: 1 } },
   c4m6: { before: 'Đêm cắm trại, radio báo: bão lớn đang hình thành ngoài khơi.', after: 'Bà Sáu gọi: "Bão tới rồi đó con. Dấu X thứ ba… là nơi trú bão của cả hẻm."', clue: 'Dấu X thứ ba là nơi trú bão', rel: { baSau: 1 } },
   c5m1: { before: 'Cơn bão đến. Triều Dương phát thông báo: "Hỗ trợ di dời Phố Cũ vĩnh viễn."', after: 'Chị Lan xé thông báo: "Di dời tạm thì được. Vĩnh viễn thì không."', rel: { chiLan: 1, trieuDuong: -1 } },
-  c5m2: { before: 'Mất điện toàn Phố Cũ. Chỉ còn đèn dầu của bà Sáu sáng cuối hẻm.', after: 'Trong bóng tối, người của Triều Dương lẻn vào nhà cổ — bị Khải chặn lại.', clue: 'Khải chặn người Triều Dương trong đêm mất điện', rel: { khai: 2 } },
+  c5m2: { before: 'Mất điện toàn Phố Cũ. Chỉ còn đèn dầu của bà Sáu sáng cuối hẻm.', after: 'Trong bóng tối, người của Triều Dương lẻn vào nhà cổ — bị Vy chặn lại.', clue: 'Vy chặn người Triều Dương trong đêm mất điện', rel: { khai: 2 } },
   c5m3: { before: 'Hỗ trợ dân trong mưa: chợ thành bếp ăn chung, kho cảng thành nơi trú.', after: 'Ông Tư mở kho cảng cho cả hẻm trú — đúng dấu X thứ hai trên bản đồ.', rel: { ongTu: 2, chiLan: 1 } },
-  c5m4: { before: 'Khôi phục giao thông: đường hẻm là tuyến duy nhất xe cứu trợ vào được.', after: 'Khải dẫn đội xe hẻm chở hàng cứu trợ, xé hợp đồng với Triều Dương giữa đường.', clue: 'Khải xé hợp đồng Triều Dương', rel: { khai: 2, trieuDuong: -2 } },
+  c5m4: { before: 'Khôi phục giao thông: đường hẻm là tuyến duy nhất xe cứu trợ vào được.', after: 'Vy dẫn đội xe hẻm chở hàng cứu trợ, xé hợp đồng với Triều Dương giữa đường.', clue: 'Vy xé hợp đồng Triều Dương', rel: { khai: 2, trieuDuong: -2 } },
   c5m5: { before: 'Người mắc kẹt ở chân hải đăng — dấu X thứ ba. Bà Sáu đã ở đó từ lúc nào.', after: 'Bà Sáu mở hầm trú bão cũ dưới hải đăng: đủ chỗ cho cả hẻm, như bản đồ đã vẽ.', clue: 'Hầm trú bão dưới hải đăng', keepsake: 'Chìa khóa hầm trú bão', rel: { baSau: 2 } },
   c5m6: { before: 'Sau cơn bão, chợ tan hoang nhưng người còn đủ. Chị Lan: "Chụp lại đi. Lần này là ảnh bắt đầu."', after: 'Triều Dương gửi thư: nếu nợ chợ không trả trong tháng, họ mua lại khoản nợ và siết đất.', clue: 'Triều Dương sẽ mua khoản nợ chợ', rel: { chiLan: 1 } },
   c6m1: { before: 'Ánh sáng sau cùng: cả thành phố quyên góp dựng lại chợ. Thiếu đúng một thứ: giấy tờ.', after: 'Giấy tờ đất mang tên cả hẻm + dòng mực xanh là đủ để kháng lại — nếu hồ sơ vay ép lãi lộ ra.', clue: 'Cần hồ sơ vay ép lãi để kháng' },
   c6m2: { before: 'Ba dấu X lần cuối: chợ, cảng, hải đăng. Hồi tưởng ùa về từng nơi đã qua.', after: 'Ba kỷ vật khớp nhau thành một tấm bản đồ hoàn chỉnh. Bà Sáu: "Giờ nó là của hai đứa."', keepsake: 'Tấm bản đồ mực xanh hoàn chỉnh', rel: { baSau: 2 } },
-  c6m3: { before: 'Thử thách đôi: dựng lại cổng chợ bằng sức hai người, như lễ hội hẻm ngày trước.', after: 'Cổng chợ dựng xong. Khải treo biển mới: "Chợ Vĩnh An — của người Vĩnh An."', rel: { khai: 1, chiLan: 1 } },
+  c6m3: { before: 'Thử thách đôi: dựng lại cổng chợ bằng sức hai người, như lễ hội hẻm ngày trước.', after: 'Cổng chợ dựng xong. Vy treo biển mới: "Chợ Vĩnh An — của người Vĩnh An."', rel: { khai: 1, chiLan: 1 } },
   c6m4: { before: 'Lựa chọn cuối: giữ chợ cũ với nợ nần và kỷ niệm, hay xây khu mới với tiền và việc làm.', after: 'Cả hẻm chờ quyết định của người giữ bản đồ.', rel: {} },
   c6m5: { before: 'Lễ hội Vịnh Dương: lần đầu Phố Cũ được mời đứng giữa quảng trường Trung Tâm.', after: 'Bà Sáu trao bản đồ cho chị Lan trước mặt cả thành phố. Triều Dương rút dự án — hoặc chờ thời.', rel: { baSau: 1, chiLan: 1 } },
-  c6m6: { before: 'Hậu cốt truyện: thành phố vẫn sống, nợ vẫn còn đó, và két ngân hàng vẫn giữ hồ sơ ép lãi.', after: 'Câu chuyện của Vịnh Dương giờ do bạn viết tiếp: làm nghề, giữ nhà, hoặc mở két lấy lại công bằng theo cách của mình.', rel: {} },
+  c6m6: { before: 'Hậu truyện: thành phố vẫn sống, nợ vẫn còn đó, và két ngân hàng vẫn giữ hồ sơ ép lãi.', after: 'Câu chuyện của Vịnh Dương giờ do bạn viết tiếp: làm nghề, giữ nhà, hoặc mở két lấy lại công bằng theo cách của mình.', rel: {} },
 };
 
 export interface StoryChoice { missionId: string; key: string; label: string;
@@ -113,12 +122,12 @@ export const STORY_CHOICES: StoryChoice[] = [
         rel: { chiLan: 2, baSau: 1, trieuDuong: -1 }, toast: 'Cả hẻm nhớ ơn bạn. Chợ giảm giá đồ cho bạn từ nay.' },
       { label: 'Nhận tiền Triều Dương', desc: 'Có tiền ngay, nhưng hẻm sẽ biết.', value: 'take-money',
         rel: { chiLan: -2, trieuDuong: 2 }, toast: 'Triều Dương chuyển tiền. Chị Lan không nói gì, chỉ đóng sổ chợ lại.' }] },
-  { missionId: 'c3m6', key: 'raceFinal', label: 'Cuộc đua cuối với Khải?',
+  { missionId: 'c3m6', key: 'raceFinal', label: 'Cuộc đua cuối với Vy?',
     options: [
-      { label: 'Đua hết mình', desc: 'Thắng thua rõ ràng, Khải nể bạn.', value: 'race-hard',
-        rel: { khai: 2, trieuDuong: -1 }, toast: 'Khải thua tâm phục: "Từ nay tao đứng về phía hẻm."' },
-      { label: 'Nhường Khải thắng', desc: 'Giữ hòa khí với Triều Dương, Khải mang nợ bạn.', value: 'let-win',
-        rel: { khai: 1, trieuDuong: 1 }, toast: 'Khải biết bạn nhường. Món nợ này cậu ta sẽ trả lúc bão tới.' }] },
+      { label: 'Đua hết mình', desc: 'Thắng thua rõ ràng, Vy nể bạn.', value: 'race-hard',
+        rel: { khai: 2, trieuDuong: -1 }, toast: 'Vy thua tâm phục: "Từ nay mình đứng về phía hẻm."' },
+      { label: 'Nhường Vy thắng', desc: 'Giữ hòa khí với Triều Dương, Vy mang nợ bạn.', value: 'let-win',
+        rel: { khai: 1, trieuDuong: 1 }, toast: 'Vy biết bạn nhường. Món nợ này cô ấy sẽ trả lúc bão tới.' }] },
 ];
 
 export const CHAPTER_INTROS: Record<number, string> = {
@@ -433,7 +442,17 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
   const newer = remote.savedAt > local.savedAt ? remote : local;
   if (JSON.stringify(local.housing) !== JSON.stringify(remote.housing))
     conflicts.push('housing:newer-wins');
-  const vehicleConfig = { ...remote.vehicles.config, ...local.vehicles.config };
+  // Newer snapshot's config wins per vehicle; older only fills gaps.
+  // Local always winning resurrected stale paint/upgrades over the
+  // room's newer config on every rejoin (local savedAt is the last
+  // synced time, usually older than the room copy).
+  const olderSide = newer === remote ? local : remote;
+  const vehicleConfig = { ...olderSide.vehicles.config, ...newer.vehicles.config };
+  // States merge per id: wholesale newer-states dropped parked cars
+  // the newer sender had not spawned/seen yet.
+  const stateById = new Map<string, RoomSnapshotV1['vehicles']['states'][number]>();
+  for (const st of olderSide.vehicles.states) stateById.set(st.id, st);
+  for (const st of newer.vehicles.states) stateById.set(st.id, st);
   return {
     conflicts,
     snapshot: {
@@ -452,7 +471,7 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
       vehicles: {
         owned: union(local.vehicles.owned, remote.vehicles.owned),
         config: vehicleConfig,
-        states: newer.vehicles.states.length ? newer.vehicles.states : local.vehicles.states,
+        states: [...stateById.values()].slice(0, 32),
       },
       world: { ...newer.world },
     },

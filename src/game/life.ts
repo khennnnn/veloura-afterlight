@@ -20,24 +20,33 @@ export interface BankDef {
   variant: string;
 }
 
+// Round-13 crime-economy rebalance (see tests/economy-round13-crime.test.ts
+// for the before/after hourly model): legal repeat income is capped at
+// ~4,200 xu/h (content.ts REPEAT_FARM_CAP_PER_HOUR), but the old bank
+// rotation (6,500/9,000/13,000 dirty on 25/30/40-min cooldowns) converted
+// to ~28-38k clean/h and bought the 98,000-xu villa in ~3h. Payouts and
+// cooldowns below, plus the progressive launder fee, put perfect stealth
+// at ~2.2x legal, perfect combined crime (heist+chop) at ~2.9x, and loud
+// or sloppy play at/below legal. Theft stays available from chapter 1 and
+// heists keep their existing unlock; only the money math changed.
 export const BANKS: BankDef[] = [
   {
     id: 'bank-anh-duong', name: 'Ngân hàng Ánh Dương', district: 'Trung Tâm Ánh Dương',
-    x: 34, z: 12, payout: 9000, guards: 2, vaultSteps: 4, cooldownSec: 1800,
+    x: 34, z: 12, payout: 4800, guards: 2, vaultSteps: 4, cooldownSec: 3300,
     escape: [{ x: 62, z: 40 }, { x: 92, z: 58 }, { x: 48, z: 44 }],
     launder: { x: -185, z: 41, label: 'Tiệm cầm đồ hẻm Vĩnh An' },
     variant: 'Chi nhánh trung tâm: camera dày, đường thoát qua phố đi bộ đông người.',
   },
   {
     id: 'bank-vinh-an', name: 'Quỹ tín dụng Vĩnh An', district: 'Phố Cũ Vĩnh An',
-    x: -185, z: 30, payout: 6500, guards: 1, vaultSteps: 3, cooldownSec: 1500,
+    x: -185, z: 30, payout: 3600, guards: 1, vaultSteps: 3, cooldownSec: 2700,
     escape: [{ x: -196, z: 66 }, { x: -188, z: 52 }, { x: -170, z: 48 }],
     launder: { x: 212, z: -52, label: 'Kho cảng Đông Thành' },
     variant: 'Quỹ nhỏ trong phố cũ: ít bảo vệ nhưng hẻm hẹp, dễ bị chặn hai đầu.',
   },
   {
     id: 'bank-cang', name: 'Ngân hàng Cảng Đông Thành', district: 'Cảng Đông Thành',
-    x: 225, z: -85, payout: 13000, guards: 3, vaultSteps: 5, cooldownSec: 2400,
+    x: 225, z: -85, payout: 6800, guards: 3, vaultSteps: 5, cooldownSec: 4200,
     escape: [{ x: 205, z: -52 }, { x: 150, z: -20 }, { x: 92, z: 58 }],
     launder: { x: -220, z: 185, label: 'Nhà vườn An Bình' },
     variant: 'Két cảng lớn nhất thành phố: nhiều bảo vệ, đường thoát dài qua kho container.',
@@ -277,9 +286,12 @@ export type HeistApproach = 'stealth' | 'loud';
  *  detection burn part of the take. Never negative, never clean money. */
 const fin01 = (v: number) => Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
 export function heistPayout(bank: BankDef, approach: HeistApproach, integrity01: number, detection01: number): number {
-  const approachMul = approach === 'stealth' ? 1 : 0.82;
+  // Loud keeps only 72% (dye packs + dropped bags) and detection burns up
+  // to 45%: a loud/sloppy run must land at or below legal hourly income,
+  // so the premium is reserved for clean stealth (round-13 rebalance).
+  const approachMul = approach === 'stealth' ? 1 : 0.72;
   const integrityMul = 0.45 + 0.55 * fin01(integrity01);
-  const detectionMul = 1 - 0.35 * fin01(detection01);
+  const detectionMul = 1 - 0.45 * fin01(detection01);
   return Math.max(0, Math.round(bank.payout * approachMul * integrityMul * detectionMul));
 }
 
@@ -289,34 +301,140 @@ export function heistWanted(approach: HeistApproach, detection01: number, succes
   return detection01 < 0.25 ? 1 : 2;
 }
 
-export function heistCooldownLeft(life: LifeState, bank: BankDef, nowMs: number): number {
-  const last = life.heistLastAt?.[bank.id] || 0;
-  return Math.max(0, Math.ceil((last + bank.cooldownSec * 1000 - nowMs) / 1000));
+/** Reward/activity cooldown remaining (seconds). Wall-clock elapsed —
+ *  including time offline — counts (waiting out a heist/launder cooldown
+ *  by closing the game is intended, not a farm), but a future stamp
+ *  (clock moved back, skewed save, +1d sanitize tolerance) must never
+ *  lock the activity for longer than its own cooldown, and a corrupt
+ *  stamp must not produce NaN/Infinity waits. */
+export function cooldownLeftSec(lastAtMs: unknown, cooldownSec: number,
+  nowMs: number): number {
+  const cd = Number.isFinite(cooldownSec) ? Math.max(0, cooldownSec) : 0;
+  if (!cd || !Number.isFinite(nowMs)) return 0;
+  const last = typeof lastAtMs === 'number' && Number.isFinite(lastAtMs)
+    ? Math.min(lastAtMs, nowMs) : 0;
+  if (!last) return 0;
+  return Math.max(0, Math.min(cd, Math.ceil((last + cd * 1000 - nowMs) / 1000)));
 }
 
-/** Laundering fee grows with wanted level; at wanted>=4 contacts refuse. */
+/** Checkpoint reached: XZ inside the radius AND on the checkpoint's own
+ *  level. XZ alone let a player under a bridge/pier (or on a roof above
+ *  a street gate) score a gate they never physically passed. Tolerance
+ *  covers jump apex (~1.1m), vehicle seat height and deck lips. */
+export function checkpointReached(
+  pos: { x: number; y: number; z: number },
+  point: { x: number; z: number }, radius: number, pointY: number,
+): boolean {
+  if (![pos?.x, pos?.y, pos?.z, point?.x, point?.z, radius, pointY]
+    .every(Number.isFinite)) return false;
+  return Math.hypot(pos.x - point.x, pos.z - point.z) < radius
+    && Math.abs(pos.y - pointY) <= 2.6;
+}
+
+/** Push a circle centre out of another person's body circle (mutates
+ *  pos, returns true when it moved). Exact-overlap centres separate
+ *  along +x instead of dividing by zero / staying merged forever. */
+export function separateFromCircle(pos: { x: number; z: number },
+  ox: number, oz: number, minDist: number): boolean {
+  if (![pos?.x, pos?.z, ox, oz, minDist].every(Number.isFinite)
+    || minDist <= 0) return false;
+  let dx = pos.x - ox, dz = pos.z - oz;
+  const d = Math.hypot(dx, dz);
+  if (d >= minDist) return false;
+  if (d < 1e-6) { dx = 1; dz = 0; }
+  const push = minDist - d;
+  pos.x += dx / (d || 1) * push;
+  pos.z += dz / (d || 1) * push;
+  return true;
+}
+
+export function heistCooldownLeft(life: LifeState, bank: BankDef, nowMs: number): number {
+  return cooldownLeftSec(life.heistLastAt?.[bank.id] || 0, bank.cooldownSec, nowMs);
+}
+
+/** Phone convenience radii: LUMA can plan/launder/buy, but the transaction
+ *  happens at the place, not by teleport-logic from across the map. The
+ *  radii are generous (across the street / same block) so the phone stays
+ *  convenient once you are actually there; Game adds inside/height checks
+ *  and turns a far tap into a waypoint instead of a silent remote action. */
+export const HEIST_PLAN_RADIUS = 45;
+export const LAUNDER_RADIUS = 18;
+export const CLOTHING_SHOP_RADIUS = 18;
+export function nearPlacePoint(pos: { x: number; z: number },
+  point: { x: number; z: number }, radius: number): boolean {
+  return Number.isFinite(pos?.x) && Number.isFinite(pos?.z)
+    && Math.hypot(pos.x - point.x, pos.z - point.z) <= radius;
+}
+export function nearestLaunderPoint(pos: { x: number; z: number }):
+  { bank: BankDef; x: number; z: number; label: string; distance: number } {
+  let best: { bank: BankDef; x: number; z: number; label: string; distance: number } | null = null;
+  for (const bank of BANKS) {
+    const distance = Math.hypot(pos.x - bank.launder.x, pos.z - bank.launder.z);
+    if (!best || distance < best.distance)
+      best = { bank, x: bank.launder.x, z: bank.launder.z, label: bank.launder.label, distance };
+  }
+  return best!;
+}
+
+/** Abandoning a heist is only a clean walk-away while it is still pure
+ *  scouting (stealth, stage < 3: scan/choice/disguise). Once guards/cameras
+ *  have been engaged (stealth stage >= 3), the vault is open, or the alarm
+ *  is already loud, abandoning locks the bank for its full cooldown and
+ *  leaves a wanted floor — no free reset/retry loop after being seen. */
+export function applyHeistAbandon(life: LifeState, args: {
+  bank: BankDef; approach: HeistApproach; stageIdx: number; nowMs: number;
+}): { consequence: boolean; wanted: number; cooldownLeft: number } {
+  const stageIdx = Number.isFinite(args.stageIdx) ? Math.floor(args.stageIdx) : 0;
+  if (args.approach !== 'loud' && stageIdx < 3)
+    return { consequence: false, wanted: life.wanted, cooldownLeft: 0 };
+  life.heistLastAt[args.bank.id] = args.nowMs;
+  const floor = args.approach === 'loud' ? 3 : stageIdx >= 6 ? 2 : 1;
+  life.wanted = Math.max(life.wanted, floor);
+  if (life.wanted > 0) life.wantedAt = args.nowMs;
+  return { consequence: true, wanted: life.wanted,
+    cooldownLeft: heistCooldownLeft(life, args.bank, args.nowMs) };
+}
+
+/** Laundering fee grows with wanted level and with volume: converting
+ *  more than LAUNDER_VOLUME_THRESHOLD dirty in one visit pays a
+ *  progressive surcharge (marginal fee +30pts above the threshold), so
+ *  the contact is the shared bottleneck for heist + chop income — dirty
+ *  money can be stockpiled, but clean conversion is rate-limited by the
+ *  10-minute cooldown unless the player accepts the volume fee. Splitting
+ *  into threshold-sized chunks is the intended patient play. At
+ *  wanted>=4 contacts refuse outright. */
+export const LAUNDER_VOLUME_THRESHOLD = 2500;
+export const LAUNDER_VOLUME_FEE_PCT = 0.3;
 export function launderQuote(dirtyMoney: number, wanted: number): { ok: boolean; clean: number; fee: number; reason: string } {
   if (!Number.isFinite(dirtyMoney) || dirtyMoney <= 0) return { ok: false, clean: 0, fee: 0, reason: 'Chưa có tiền bẩn để rửa.' };
   dirtyMoney = Math.floor(dirtyMoney);
   wanted = Number.isFinite(wanted) ? Math.max(0, Math.min(5, Math.floor(wanted))) : 0;
   if (wanted >= 4) return { ok: false, clean: 0, fee: 0, reason: 'Truy nã quá cao, đầu mối không dám nhận. Giảm truy nã trước.' };
-  const feePct = 0.22 + wanted * 0.06;
+  const volumePct = LAUNDER_VOLUME_FEE_PCT
+    * Math.max(0, dirtyMoney - LAUNDER_VOLUME_THRESHOLD) / dirtyMoney;
+  const feePct = Math.min(0.8, 0.32 + wanted * 0.07 + volumePct);
   const fee = Math.round(dirtyMoney * feePct);
   return { ok: true, clean: dirtyMoney - fee, fee, reason: '' };
 }
 
 export const LAUNDER_COOLDOWN_SEC = 600;
 export function launderCooldownLeft(life: LifeState, nowMs: number): number {
-  return Math.max(0, Math.ceil((life.launderLastAt + LAUNDER_COOLDOWN_SEC * 1000 - nowMs) / 1000));
+  return cooldownLeftSec(life.launderLastAt, LAUNDER_COOLDOWN_SEC, nowMs);
 }
 
-/** Hospital treatment fee by missing health + injury surcharge. */
+/** Hospital treatment fee by missing health + prorated injury surcharge. */
 export function treatmentCost(health: number, injured: boolean): number {
   // NaN health made the whole fee NaN, which then NaN'd the wallet in
   // applyTreatment (money >= NaN is false, healed/paid became NaN).
   const hp = Number.isFinite(health) ? Math.min(100, Math.max(0, health)) : 100;
   const missing = 100 - hp;
-  return Math.round(missing * 6 + (injured ? 350 : 0));
+  // Injury surcharge is prorated by severity: a 120-xu base examination
+  // fee plus up to 230 scaled by missing health (350 total at 0 HP, so
+  // the downed-respawn fee is unchanged). The old flat 350 charged a
+  // 99-HP injury the same as a 0-HP one. The base fee also means healing
+  // to 100 HP in partial visits never makes clearing `injured` free.
+  const surcharge = injured ? 120 + Math.round(230 * missing / 100) : 0;
+  return Math.round(missing * 6 + surcharge);
 }
 
 /** Wanted decays one star per interval while not committing new offences;
@@ -392,10 +510,16 @@ export function applyHeistResult(life: LifeState, args: {
 export function policeCaptureDelta(args: {
   speed: number; distBank: number; approach: HeistApproach; dt: number;
 }): number {
-  const pressure = (args.speed < 2.5 ? 9 : args.speed < 7 ? 3.5 : -6)
-    + (args.distBank < 30 ? 5 : args.distBank > 90 ? -4 : 0)
+  const dt = Number.isFinite(args.dt) ? Math.max(0, args.dt) : 0;
+  const dist = Number.isFinite(args.distBank) ? Math.max(0, args.distBank) : 999;
+  const speed = Number.isFinite(args.speed) ? Math.abs(args.speed) : 0;
+  // Well clear of the bank the tail is lost: standing still 200m away
+  // used to keep gaining capture (+7.5/s loud) with nobody in sight.
+  if (dist > 140) return -8 * dt;
+  const pressure = (speed < 2.5 ? 9 : speed < 7 ? 3.5 : -6)
+    + (dist < 30 ? 5 : dist > 90 ? -6 : 0)
     + (args.approach === 'loud' ? 2.5 : 0);
-  return pressure * Math.max(0, args.dt);
+  return pressure * dt;
 }
 
 export function applyLaunder(life: LifeState, nowMs: number):
@@ -571,7 +695,7 @@ export function vehicleLockoutLeft(life: LifeState, vehicleId: string, nowMs: nu
   return Math.max(0, Math.ceil(((life.vehicleLockouts[vehicleId] || 0) - nowMs) / 1000));
 }
 export function chopCooldownLeft(life: LifeState, nowMs: number): number {
-  return Math.max(0, Math.ceil((life.chopLastAt + CHOP_COOLDOWN_SEC * 1000 - nowMs) / 1000));
+  return cooldownLeftSec(life.chopLastAt, CHOP_COOLDOWN_SEC, nowMs);
 }
 
 export interface LockpickProfile {
@@ -620,10 +744,11 @@ export function theftWanted(kind: TheftVehicleKind, args: {
 
 /** Dirty chop payout. Deliberately a small fraction of legal price,
  *  reduced by damage, heat and rapid repeat sales; capped below the
- *  smallest bank heist (6,500) so stealing the same class of car cannot
- *  replace the campaign. At the old 9,000 cap a parked sportscar paid a
- *  mid-bank heist every chop cooldown — by far the best income in game. */
-export const CHOP_MAX_DIRTY = 5500;
+ *  smallest bank heist (3,600) so stealing the same class of car cannot
+ *  replace the campaign. Round-13: at the old 5,500 cap / 10.5% fraction a
+ *  cap-class car paid ~32k clean/h on the 8-minute chop cooldown; 1,800 /
+ *  4.5% with a 30% repeat-sale penalty puts perfect chop at ~1.3x legal. */
+export const CHOP_MAX_DIRTY = 1800;
 export function chopQuote(record: Pick<StolenVehicleRecord, 'kind' | 'condition' | 'heat'>,
   args: { wanted?: number; recentSales?: number } = {}):
   { ok: boolean; dirty: number; reason: string } {
@@ -636,10 +761,13 @@ export function chopQuote(record: Pick<StolenVehicleRecord, 'kind' | 'condition'
   const heat = Number.isFinite(record.heat) ? record.heat : 1;
   const heatMul = 1 - Math.min(.38, Math.max(0, heat - 1) * .07
     + Math.max(0, Number.isFinite(args.wanted) ? args.wanted! : 0) * .035);
-  const repeatMul = 1 - Math.min(.45,
-    Math.max(0, Number.isFinite(args.recentSales) ? args.recentSales! : 0) * .15);
-  const dirty = Math.max(120, Math.min(CHOP_MAX_DIRTY,
-    Math.round(price * .105 * conditionMul * heatMul * repeatMul)));
+  const repeatMul = 1 - Math.min(.55,
+    Math.max(0, Number.isFinite(args.recentSales) ? args.recentSales! : 0) * .3);
+  // Cap the base BEFORE damage/heat/repeat multipliers: capping after
+  // them let a cap-class car ignore every penalty (5,310 base x 0.68
+  // still hit the 1,800 cap), so repeat sales of sportscars paid full.
+  const dirty = Math.max(120, Math.round(
+    Math.min(CHOP_MAX_DIRTY, price * .045) * conditionMul * heatMul * repeatMul));
   return { ok: true, dirty, reason: '' };
 }
 
@@ -702,16 +830,26 @@ export function policePursuitDelta(args: {
   wanted: number; speed: number; nearestPoliceDist: number;
   hotVehicle: boolean; hidden?: boolean; dt: number;
 }): number {
-  if (args.wanted <= 0) return -12 * Math.max(0, args.dt);
-  const dist = Math.max(0, args.nearestPoliceDist);
-  const speed = Math.abs(args.speed);
-  let pressure = dist < 7 ? 17 : dist < 14 ? 10 : dist < 28 ? 4.5
-    : dist < 55 ? .8 : dist > 115 ? -7 : -2.5;
-  pressure += speed < 2.5 ? 7 : speed < 7 ? 2.5 : speed > 22 ? -6 : speed > 14 ? -2.5 : 0;
-  pressure += Math.max(0, args.wanted - 1) * 1.35;
+  const dt = Number.isFinite(args.dt) ? Math.max(0, args.dt) : 0;
+  if (!(args.wanted > 0)) return -12 * dt;
+  // No visible unit (Infinity/NaN) or a unit far away cannot arrest
+  // anyone: pressure only ever decays there. The old formula added the
+  // slow/wanted/hot bonuses at ANY distance, so standing still with
+  // the nearest patrol 100m+ away still filled the meter to a bust.
+  const dist = Number.isFinite(args.nearestPoliceDist)
+    ? Math.max(0, args.nearestPoliceDist) : Infinity;
+  if (dist > 55) return (args.hidden ? -10 : dist > 115 ? -7 : -3.5) * dt;
+  const speed = Number.isFinite(args.speed) ? Math.abs(args.speed) : 0;
+  let pressure = dist < 7 ? 17 : dist < 14 ? 10 : dist < 28 ? 4.5 : .8;
+  // Slow/stopped only matters when a unit is actually close enough to
+  // box the player in; at 40m a stopped player is not yet caught.
+  if (dist < 28)
+    pressure += speed < 2.5 ? 7 : speed < 7 ? 2.5 : speed > 22 ? -6 : speed > 14 ? -2.5 : 0;
+  else if (speed > 14) pressure -= 2.5;
+  pressure += Math.max(0, Math.min(5, args.wanted) - 1) * 1.35;
   if (args.hotVehicle) pressure += 1.6;
   if (args.hidden) pressure -= 8;
-  return pressure * Math.max(0, args.dt);
+  return pressure * dt;
 }
 export function applyPoliceBust(life: LifeState, money: number, nowMs: number,
   vehicleId?: string): { money: number; fine: number; paid: number; confiscated: number } {
@@ -750,7 +888,7 @@ export function applyPoliceBust(life: LifeState, money: number, nowMs: number,
 // 0.36 keeps ~0.14m padding over the shoulder line, NPCs use 0.34.
 export const PLAYER_RADIUS = 0.36;
 export interface ObbLike { ux: number; uz: number; hl: number; hw: number; }
-export interface AabbLike { x: number; z: number; hw: number; hd: number; y0?: number; y1?: number; r?: number; obb?: ObbLike; }
+export interface AabbLike { x: number; z: number; hw: number; hd: number; y0?: number; y1?: number; r?: number; obb?: ObbLike; rad?: number; }
 const COLLIDER_EPS = 1e-4;
 function obbLocal(c: AabbLike, x: number, z: number): [number, number] {
   const dx = x - c.x, dz = z - c.z, o = c.obb!;
@@ -861,6 +999,51 @@ export function cameraSegmentHitT(
   }
   return best;
 }
+/** Eye-level line of sight between two ground points: a tall solid
+ *  (building/wall) between them blocks, a low planter/kerb the eye
+ *  passes over does not. Used so a theft prompt never offers a car
+ *  on the far side of a wall the player cannot reach or see. */
+export function lineOfSightClear(
+  x0: number, z0: number, x1: number, z1: number,
+  colliders: AabbLike[], y = 0,
+): boolean {
+  return cameraSegmentHitT(x0, y + 1.25, z0, x1, y + 1.25, z1,
+    colliders, 0.04) >= 0.985;
+}
+/** May a pocket settle move the centre from (ox,oz) to (cx,cz) without
+ *  jumping through a wall? The straight path may START embedded (that
+ *  is the pocket) and slide out, but once it is outside the expanded
+ *  footprint it may never re-enter, it may never enter a solid core it
+ *  started outside of, and exiting a core it started inside must be a
+ *  short nearest-face exit landing just past that face — traversing a
+ *  wall core and landing metres beyond it is exactly the old
+ *  settle-through-the-building teleport. `inside` is the body-expanded
+ *  test, `core` the unexpanded/shrunk solid test. */
+export function settlePathClear(
+  ox: number, oz: number, cx: number, cz: number,
+  inside: (x: number, z: number) => boolean,
+  core: (x: number, z: number) => boolean,
+): boolean {
+  const dx = cx - ox, dz = cz - oz;
+  const dist = Math.hypot(dx, dz);
+  const steps = Math.max(1, Math.ceil(dist / 0.05));
+  let outside = false, coreOutside = false, wasCore = false, coreExit = -1;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps, x = ox + dx * f, z = oz + dz * f;
+    if (inside(x, z)) { if (outside) return false; }
+    else outside = true;
+    if (core(x, z)) {
+      if (coreOutside) return false; // entered a solid it started outside
+      wasCore = true;
+    } else {
+      if (wasCore && coreExit < 0) coreExit = dist * f;
+      coreOutside = true;
+    }
+  }
+  if (coreExit >= 0 && (coreExit > 0.85 || dist - coreExit > 0.95))
+    return false;
+  return true;
+}
 export function resolveColliderPocket(pos: { x: number; z: number }, radius: number,
   colliders: AabbLike[], y = 0): boolean {
   // Clear case first (the overwhelmingly common one: 2x per vehicle
@@ -922,6 +1105,33 @@ export function resolveColliderPocket(pos: { x: number; z: number }, radius: num
   // among free candidates on a ring pick the one closest to where the
   // push-out passes left us, not the first angle scanned (east bias).
   const px0 = pos.x, pz0 = pos.z;
+  // Prefer a same-side settle: a ring candidate reachable without
+  // crossing a wall beats a nearer candidate on the wall's far side
+  // (the old search happily teleported through a thin wall/building
+  // corner). Only if no path-clear spot exists nearby (deep embed in
+  // a big solid, authored-point recovery) fall back to the plain
+  // nearest-free search below.
+  for (let ring = 0.1; ring <= 3.2; ring += 0.1) {
+    const steps = Math.max(16, Math.round(ring * 12));
+    let best: { x: number; z: number } | null = null, bestD = Infinity;
+    for (let i = 0; i < steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const cx = ox + Math.cos(a) * ring, cz = oz + Math.sin(a) * ring;
+      if (insideAnyCollider(cx, cz, radius, relevant, y)) continue;
+      if (!settlePathClear(ox, oz, cx, cz,
+        (x, z) => insideAnyCollider(x, z, radius, relevant, y),
+        (x, z) => insideAnyCollider(x, z, 0, relevant, y))) continue;
+      const d = (cx - px0) ** 2 + (cz - pz0) ** 2;
+      if (d < bestD) { bestD = d; best = { x: cx, z: cz }; }
+    }
+    if (best) { pos.x = best.x; pos.z = best.z; return true; }
+  }
+  // Plain nearest-free fallback is deep-embed recovery only (centre
+  // inside a solid core: authored point/spawn inside a building).
+  // A pocket centre outside every core must NOT jump through the
+  // thin wall beside it; it stays put and movement/push-out (or the
+  // caller's own fallback) resolves it on the same side.
+  if (!insideAnyCollider(ox, oz, 0, relevant, y)) return true;
   for (let ring = 0.1; ring <= 24; ring += ring < 2 ? 0.1 : 0.25) {
     const steps = Math.max(16, Math.round(ring * 12));
     let best: { x: number; z: number } | null = null, bestD = Infinity;
@@ -955,30 +1165,145 @@ export function vehicleCircles(length: number, width: number):
   const offset = Math.max(0, length / 2 - radius);
   return [{ offset, radius }, { offset: -offset, radius }];
 }
+/** Exact vehicle OBB vs one static collider. Returns penetration depth
+ *  (<=0 clear) and writes the minimum push-out axis (pointing from the
+ *  collider toward the vehicle) into `axis`. The old two-circle
+ *  footprint let all four body corners sink into walls/planters while
+ *  turning or parking at an angle — the visible "xe xuyên nhà" defect.
+ *  Circle colliders use closest-point OBB/circle; AABB/OBB colliders
+ *  use SAT on both shapes' axes. */
+const VEH_AXIS = { x: 0, z: 0 };
+function vehicleColliderPenetration(
+  x: number, z: number, fx: number, fz: number,
+  hl: number, hw: number, vehRad: number,
+  c: AabbLike, y: number,
+): number {
+  if (y > (c.y1 ?? Infinity) || y + 1.7 <= (c.y0 ?? 0)) return -1;
+  const dx = x - c.x, dz = z - c.z;
+  const reach = vehRad + (c.rad ?? Math.hypot(c.hw, c.hd));
+  if (dx * dx + dz * dz > reach * reach) return -1;
+  if (c.r !== undefined) {
+    // Circle centre in vehicle local space (u forward, v side).
+    const cu = -(dx * fx + dz * fz); // collider centre: forward coord
+    const cv = dx * fz - dz * fx; // collider centre: side coord
+    const pu = Math.max(-hl, Math.min(hl, cu));
+    const pv = Math.max(-hw, Math.min(hw, cv));
+    const du = cu - pu, dv = cv - pv;
+    const d2 = du * du + dv * dv;
+    if (d2 > 1e-9) {
+      const d = Math.sqrt(d2), pen = c.r - d;
+      if (pen <= 0) return pen;
+      // Push vehicle away from the closest point on its own body.
+      VEH_AXIS.x = -(fx * (du / d) + -fz * (dv / d));
+      VEH_AXIS.z = -(fz * (du / d) + fx * (dv / d));
+      return pen;
+    }
+    // Circle centre inside the body: exit through the nearest face.
+    const puPen = hl + c.r - Math.abs(cu), pvPen = hw + c.r - Math.abs(cv);
+    if (puPen < pvPen) {
+      const sign = cu >= 0 ? -1 : 1; // move opposite the centre offset
+      VEH_AXIS.x = fx * sign; VEH_AXIS.z = fz * sign;
+      return puPen;
+    }
+    const sign = cv >= 0 ? -1 : 1;
+    VEH_AXIS.x = -fz * sign; VEH_AXIS.z = fx * sign;
+    return pvPen;
+  }
+  // Collider axes + half extents.
+  let cux: number, cuz: number, chl: number, chw: number;
+  if (c.obb !== undefined) {
+    cux = c.obb.ux; cuz = c.obb.uz; chl = c.obb.hl; chw = c.obb.hw;
+  } else {
+    cux = 1; cuz = 0; chl = c.hw; chw = c.hd;
+  }
+  let best = Infinity, bestAx = fx, bestAz = fz, bestSign = 1;
+  for (let ai = 0; ai < 4; ai++) {
+    const ax = ai === 0 ? fx : ai === 1 ? -fz : ai === 2 ? cux : -cuz;
+    const az = ai === 0 ? fz : ai === 1 ? fx : ai === 2 ? cuz : cux;
+    const ra = hl * Math.abs(ax * fx + az * fz)
+      + hw * Math.abs(ax * -fz + az * fx);
+    const rb = chl * Math.abs(ax * cux + az * cuz)
+      + chw * Math.abs(ax * -cuz + az * cux);
+    const dist = dx * ax + dz * az;
+    const overlap = ra + rb - Math.abs(dist);
+    if (overlap <= 0) return overlap;
+    if (overlap < best) {
+      best = overlap; bestAx = ax; bestAz = az;
+      bestSign = dist >= 0 ? 1 : -1;
+    }
+  }
+  VEH_AXIS.x = bestAx * bestSign; VEH_AXIS.z = bestAz * bestSign;
+  return best;
+}
+/** True when the exact vehicle footprint overlaps any static collider
+ *  (plus `margin` clearance). Used to hard-stop route-locked traffic
+ *  and to validate spawns/summons before they become visible. */
+export function vehicleOverlapsColliders(
+  x: number, z: number, yaw: number, length: number, width: number,
+  colliders: AabbLike[], y = 0, margin = 0,
+): boolean {
+  // Forward/half-extents/radius once per query, not per collider:
+  // traffic overlap checks run this over grid cells many times per
+  // step, and the per-collider sin/cos/hypot dominated the cost.
+  const fx = Math.sin(yaw), fz = Math.cos(yaw);
+  const hl = length / 2 + margin, hw = width / 2 + margin;
+  const vehRad = Math.hypot(hl, hw);
+  for (let i = 0; i < colliders.length; i++) {
+    if (vehicleColliderPenetration(x, z, fx, fz, hl, hw, vehRad,
+      colliders[i], y) > 0) return true;
+  }
+  return false;
+}
 export function resolveVehicleColliders(
   pos: { x: number; z: number }, yaw: number, length: number, width: number,
-  colliders: AabbLike[], y = 0): boolean {
+  colliders: AabbLike[], y = 0, margin = 0.004,
+): boolean {
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
-  // Same circles as vehicleCircles(), computed inline: the array +
-  // per-circle probe objects were allocated every vehicle step
-  // (player, coasting, police, rival) even when nothing was touched.
-  const single = length < 2.6;
-  const radius = single ? Math.max(width / 2, length * 0.34) : width * 0.58;
-  const offset = single ? 0 : Math.max(0, length / 2 - radius);
-  const probe = { x: 0, z: 0 };
+  const hl = length / 2 + margin, hw = width / 2 + margin;
+  const vehRad = Math.hypot(hl, hw);
   let hit = false;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 6; pass++) {
     let moved = false;
-    for (let ci = 0; ci < (single ? 1 : 2); ci++) {
-      const off = ci === 0 ? offset : -offset;
-      probe.x = pos.x + fx * off; probe.z = pos.z + fz * off;
-      if (resolveColliderPocket(probe, radius, colliders, y)) {
-        pos.x += probe.x - (pos.x + fx * off);
-        pos.z += probe.z - (pos.z + fz * off);
+    for (let i = 0; i < colliders.length; i++) {
+      const pen = vehicleColliderPenetration(pos.x, pos.z, fx, fz,
+        hl, hw, vehRad, colliders[i], y);
+      if (pen > 0) {
+        pos.x += VEH_AXIS.x * (pen + 0.002);
+        pos.z += VEH_AXIS.z * (pen + 0.002);
         hit = true; moved = true;
       }
     }
     if (!moved) break;
+  }
+  if (hit && vehicleOverlapsColliders(pos.x, pos.z, yaw, length, width,
+    colliders, y, 0)) {
+    // Corner pocket narrower than the body (two solids fighting):
+    // settle at the nearest genuinely clear centre instead of leaving
+    // a corner buried in a building. Small radius only — this is a
+    // contact settle, never a teleport across the map, and never
+    // through a wall: the candidate must be reachable along a path
+    // that exits the pocket without crossing a solid (settlePathClear).
+    // No such candidate: stay overlapped and let the caller revert
+    // the substep instead of clipping to the wall's far side.
+    const ox = pos.x, oz = pos.z;
+    outer: for (let ring = 0.1; ring <= 3.2; ring += 0.1) {
+      const steps = Math.max(16, Math.round(ring * 14));
+      let bestX = 0, bestZ = 0, bestD = Infinity;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const cx = ox + Math.cos(a) * ring, cz = oz + Math.sin(a) * ring;
+        if (vehicleOverlapsColliders(cx, cz, yaw, length, width,
+          colliders, y, 0)) continue;
+        if (!settlePathClear(ox, oz, cx, cz,
+          (x, z) => vehicleOverlapsColliders(x, z, yaw, length, width,
+            colliders, y, 0),
+          (x, z) => vehicleOverlapsColliders(x, z, yaw, length, width,
+            colliders, y, -0.25))) continue;
+        const d = (cx - ox) ** 2 + (cz - oz) ** 2;
+        if (d < bestD) { bestD = d; bestX = cx; bestZ = cz; }
+      }
+      if (bestD < Infinity) { pos.x = bestX; pos.z = bestZ; break outer; }
+    }
   }
   return hit;
 }
@@ -1053,10 +1378,34 @@ export function resolveVehiclePair(
 export function resolveVehiclePairRaw(
   pos: { x: number; z: number }, yaw: number, length: number, width: number,
   ox: number, oz: number, oyaw: number, olength: number, owidth: number,
+  margin = 0,
 ): number {
+  // A negative margin would licence real body overlap (the traffic
+  // turnaround graze allowance did exactly that: bodies sank 0.65m
+  // into each other before contact counted). Pair clearance may
+  // only ever add separation, never subtract it.
+  if (margin < 0) margin = 0;
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
   const ofx = Math.sin(oyaw), ofz = Math.cos(oyaw);
-  const dx = pos.x - ox, dz = pos.z - oz;
+  const overlap = pairSatOverlap(pos.x, pos.z, fx, fz, length, width,
+    ox, oz, ofx, ofz, olength, owidth, margin);
+  if (overlap <= 0) return 0;
+  pos.x += PAIR_AXIS.x * overlap;
+  pos.z += PAIR_AXIS.z * overlap;
+  return overlap;
+}
+/** SAT overlap depth (<=0 clear) with precomputed forwards; writes
+ *  the minimum push axis into PAIR_AXIS. Shared by resolve (push)
+ *  and overlap tests so the test path allocates no probe object and
+ *  callers scanning many pairs compute their own trig once. */
+const PAIR_AXIS = { x: 0, z: 0 };
+function pairSatOverlap(
+  x: number, z: number, fx: number, fz: number,
+  length: number, width: number,
+  ox: number, oz: number, ofx: number, ofz: number,
+  olength: number, owidth: number, margin: number,
+): number {
+  const dx = x - ox, dz = z - oz;
   let bestOverlap = Infinity, bestAx = fx, bestAz = fz, bestSign = 1;
   for (let ai = 0; ai < 4; ai++) {
     const ax = ai === 0 ? fx : ai === 1 ? -fz : ai === 2 ? ofx : -ofz;
@@ -1066,16 +1415,59 @@ export function resolveVehiclePairRaw(
     const rb = (olength / 2) * Math.abs(ax * ofx + az * ofz)
       + (owidth / 2) * Math.abs(ax * -ofz + az * ofx);
     const dist = dx * ax + dz * az;
-    const overlap = ra + rb - Math.abs(dist);
-    if (overlap <= 0) return 0;
+    const overlap = ra + rb + margin - Math.abs(dist);
+    if (overlap <= 0) return overlap;
     if (overlap < bestOverlap) {
       bestOverlap = overlap; bestAx = ax; bestAz = az;
       bestSign = dist >= 0 ? 1 : -1;
     }
   }
-  pos.x += bestAx * bestSign * bestOverlap;
-  pos.z += bestAz * bestSign * bestOverlap;
+  PAIR_AXIS.x = bestAx * bestSign;
+  PAIR_AXIS.z = bestAz * bestSign;
   return bestOverlap;
+}
+/** Exact OBB-vs-OBB overlap test (no mutation), optional clearance. */
+export function vehiclePairOverlaps(
+  x: number, z: number, yaw: number, length: number, width: number,
+  ox: number, oz: number, oyaw: number, olength: number, owidth: number,
+  margin = 0,
+): boolean {
+  return vehiclePairOverlapsFwd(x, z, Math.sin(yaw), Math.cos(yaw),
+    length, width, ox, oz, oyaw, olength, owidth, margin);
+}
+/** Twin with the caller's forward precomputed (pair scans). */
+export function vehiclePairOverlapsFwd(
+  x: number, z: number, fx: number, fz: number,
+  length: number, width: number,
+  ox: number, oz: number, oyaw: number, olength: number, owidth: number,
+  margin = 0,
+): boolean {
+  if (margin < 0) margin = 0;
+  return pairSatOverlap(x, z, fx, fz, length, width,
+    ox, oz, Math.sin(oyaw), Math.cos(oyaw), olength, owidth, margin) > 0;
+}
+
+/** Largest yaw between yawBefore and yawAfter whose overlap count
+ *  does not exceed the count at yawBefore. Reverting translation
+ *  alone let a pocketed vehicle keep rotating in place, corners
+ *  sweeping through walls/other vehicles a fraction of a radian per
+ *  substep; clamping the yaw stops the sweep at contact while still
+ *  allowing rotation that reduces an existing overlap (escape). */
+export function clampYawToOverlap(
+  yawBefore: number, yawAfter: number,
+  overlapCount: (yaw: number) => number,
+): number {
+  if (yawAfter === yawBefore) return yawAfter;
+  const base = overlapCount(yawBefore);
+  if (overlapCount(yawAfter) <= base) return yawAfter;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 5; i++) {
+    const mid = (lo + hi) / 2;
+    if (overlapCount(yawBefore + (yawAfter - yawBefore) * mid) <= base)
+      lo = mid;
+    else hi = mid;
+  }
+  return yawBefore + (yawAfter - yawBefore) * lo;
 }
 
 /** Police cruise speed for a pursuit unit. Close in, match the
