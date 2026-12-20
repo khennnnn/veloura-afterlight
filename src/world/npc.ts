@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { surfaceHeight, stepVisualY, VEHICLE_STEP_UP, type Collider } from './city';
-import { resolveColliderPocket, insideAnyCollider } from '../game/life';
+import { resolveColliderPocket, insideAnyCollider, vehicleOverlapsColliders, vehiclePairOverlapsFwd } from '../game/life';
 import { Character } from '../entities/character';
 import type { Appearance } from '../../shared/protocol';
 export type NPCDef={id:string;name:string;job:string;district:string;home:[number,number];work:[number,number];leisure:[number,number];personality:string;color:string;lines:string[];important?:boolean};
@@ -11,12 +11,12 @@ export const NPCS:NPCDef[]=[
  {id:'chu-tam',name:'Chú Tám',job:'Ngư dân',district:'Vịnh Lam',home:[176,58],work:[238,150],leisure:[218,168],personality:'trầm, kể chuyện biển',color:'#23706b',lines:['Chiều nay biển êm, cá vào gần bờ.','Đi thuyền nhớ xem mây phía đông.'],important:true},
  {id:'mai',name:'Mai',job:'Nhiếp ảnh gia',district:'Vịnh Lam',home:[160,52],work:[205,120],leisure:[238,176],personality:'mơ mộng',color:'#a44a7a',lines:['Hoàng hôn ở cầu tàu đẹp nhất lúc 17 giờ 40.','Hai bạn đứng gần nhau chút, mình chụp cho.']},
  {id:'khoa',name:'Khoa',job:'Tài xế giao hàng',district:'Trung Tâm Ánh Dương',home:[42,64],work:[14,28],leisure:[-16,43],personality:'hài hước',color:'#d29a3a',lines:['Đơn này giao trước giờ cao điểm là thắng đời 1-0.','Hẻm Vĩnh An tắt hơn đường lớn đó.']},
- {id:'ba-sau',name:'Bà Sáu',job:'Chủ nhà vườn',district:'Ngoại Ô An Bình',home:[-248,150],work:[-238,142],leisure:[-205,222],personality:'hiền, nhớ dai',color:'#6b7f59',lines:['Vườn năm nay sai trái, hai đứa phụ bà một tay nhé.','Cây đa đầu làng có từ thời ông cố bà.'],important:true},
- {id:'thao',name:'Thảo',job:'Điều phối cảng',district:'Cảng Đông Thành',home:[205,-38],work:[205,-52],leisure:[238,82],personality:'kỷ luật',color:'#7a4a6b',lines:['Vào cảng nhớ đi đúng làn, xe nâng không đùa được đâu.','Lô hàng kia cần chuyển trước khi trời mưa.']},
+ {id:'ba-sau',name:'Bà Sáu',job:'Chủ nhà vườn, giữ bản đồ mực xanh',district:'Ngoại Ô An Bình',home:[-248,150],work:[-238,142],leisure:[-205,222],personality:'hiền, nhớ dai',color:'#6b7f59',lines:['Vườn năm nay sai trái, hai đứa phụ bà một tay nhé.','Bản đồ mực xanh bà giữ cả đời — thành phố này sắp bị người ta vẽ lại.'],important:true},
+ {id:'ong-tu',name:'Ông Tư',job:'Chủ kho cảng Đông Thành',district:'Cảng Đông Thành',home:[205,-38],work:[205,-52],leisure:[218,72],personality:'trầm, nghĩa khí',color:'#5d5346',lines:['Kho cảng này từng cứu cả chợ một mùa bão. Bão tới, cửa kho mở cho bà con.','Xe cũ của ông chưa từng bỏ ai giữa đường đâu con.'],important:true},
  {id:'duc',name:'Đức',job:'Hướng dẫn viên đèo',district:'Đèo Hải Vân',home:[8,-205],work:[-8,-262],leisure:[28,-248],personality:'phiêu lưu',color:'#5d7a3a',lines:['Qua cua nhớ giảm tốc, cảnh đẹp không chạy mất đâu.','Trên đèo có trạm cũ ít người biết.'],important:true},
  {id:'linh',name:'Linh',job:'Sinh viên',district:'Trung Tâm Ánh Dương',home:[58,-18],work:[0,24],leisure:[92,58],personality:'năng động',color:'#e9b44c',lines:['Chiều nay quảng trường có nhạc mộc đó.','Mình đang săn ảnh 6 khu của Vịnh Dương.']},
- {id:'ong-phat',name:'Ông Phát',job:'Người giữ bản đồ cũ',district:'Phố Cũ Vĩnh An',home:[-205,30],work:[-205,30],leisure:[-185,48],personality:'bí ẩn',color:'#655044',lines:['Thành phố này có những con đường không nằm trên bản đồ.','Khi đèn tháp tắt ba lần, hãy nhìn về phía đèo.'],important:true},
- {id:'vy',name:'Vy',job:'Vận động viên biển',district:'Vịnh Lam',home:[196,54],work:[205,132],leisure:[218,168],personality:'cởi mở',color:'#3a8ea5',lines:['Sáng mai mình chạy dọc bờ biển, tham gia không?','Sóng hôm nay vừa đẹp để bơi.']}];
+ {id:'ong-phat',name:'Ông Phát',job:'Người giữ nhà cổ Vĩnh An',district:'Phố Cũ Vĩnh An',home:[-205,30],work:[-205,30],leisure:[-185,48],personality:'bí ẩn',color:'#655044',lines:['Nhà cổ này còn vết mực xanh vẽ chiều cao của bà Sáu từng năm.','Bản đồ là của bà Sáu giữ; ông chỉ giữ căn nhà và những chuyện cũ.'],important:true},
+ {id:'vy',name:'Vy',job:'Tay đua ven biển',district:'Vịnh Lam',home:[196,54],work:[205,132],leisure:[218,168],personality:'hiếu thắng, giữ lời',color:'#3a8ea5',lines:['Đường ven biển này mình thuộc từng cua. Muốn đua thì hẹn giờ.','Thua thì mình giữ lời, thắng thì đừng khoe khắp chợ nhé.'],important:true}];
 
 // ---------------------------------------------------------------------------
 // Lightweight NPC / traffic rendering.
@@ -283,7 +283,7 @@ const LOOKS: Record<string, Look> = {
   'mai':      { female: true, hair: 'long', hairColor: '#2c1e16', pants: '#a44a7a', dress: true, longSkirt: true, tote: '#c9b896', height: 0.99, build: 0.93 },
   'khoa':     { hair: 'sidepart', hairColor: '#191512', pants: '#2f3a45', hat: 'cap', hatColor: '#2e4a63', backpack: '#b3543f', height: 1.0, build: 0.98 },
   'ba-sau':   { female: true, hair: 'bun', hairColor: '#8a8378', pants: '#54483a', hat: 'conical', sleeve: 1, longSleeve: true, height: 0.93, build: 0.97, elder: true },
-  'thao':     { female: true, hair: 'ponytail', hairColor: '#201612', pants: '#2c3138', vest: true, sleeve: 1, longSleeve: true, height: 1.0, build: 0.97 },
+  'ong-tu':    { hair: 'buzz', hairColor: '#8a8378', pants: '#3d4448', vest: true, sleeve: 1, longSleeve: true, height: 0.97, build: 1.02, broad: 1.05, elder: true },
   'duc':      { hair: 'short', hairColor: '#241a12', pants: '#4a5138', backpack: '#55663c', hat: 'bucket', hatColor: '#5d5546', capri: true, height: 1.02, build: 1.0, broad: 1.04 },
   'linh':     { female: true, hair: 'long', hairColor: '#4a2c1c', pants: '#3a4a63', backpack: '#7a4a6b', untucked: true, glasses: true, height: 0.98, build: 0.92 },
   'ong-phat': { hair: 'buzz', hairColor: '#9a938a', pants: '#4a4038', longSleeve: true, sleeve: 1, scarf: '#7a5a6e', height: 0.95, build: 0.92, elder: true },
@@ -304,6 +304,64 @@ export function rngFrom(seed: number): () => number {
   return () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
+// ---------------------------------------------------------- crowd gait
+// Round 9 FK audit (leg geometry simulated over the cycle): the old pure
+// sine hip swing made the stance foot speed vary 0->2x ground speed
+// (mean slide deviation 0.62 m/s at 1.4 m/s — the visible skate/stiff
+// read), cadence was 135 spm at 1.4 m/s (hurried shuffle: stride too
+// short), swing clearance was 19 cm (march), toe droop dragged through
+// the ground mid-swing, and the ankle pitch snapped 0.42->-0.02 at
+// toe-off. crowdSwing reshapes the swing toward constant angular
+// velocity during stance (asin shaping, smooth reversal), stride
+// lengthens with speed so cadence stays human, and knee/ankle/bob are
+// FK-tuned so the sole stays within ~1 cm through stance at walk speeds.
+export function crowdSwing(phase: number): number {
+  return Math.asin(0.97 * Math.sin(phase)) * 0.7546; // 1/asin(0.97)
+}
+export type CrowdGait = { stride: number; rate: number; run: number };
+export function crowdGaitParams(speed: number, build = 1, elder = false,
+  rainK = 0, out: CrowdGait = { stride: 0, rate: 0, run: 0 }): CrowdGait {
+  const sp = Math.max(0, speed);
+  out.run = THREE.MathUtils.clamp((sp - 2.05) / 1.05, 0, 1);
+  // Elder stride is shorter; cadence then rises to foot-lock (the old
+  // extra 0.9 cadence factor skated elders ~10%). Build scales the
+  // horizontal leg travel (group z-scale), so it divides the rate:
+  // ignoring it skated broad NPCs and glided slim ones by up to 18%.
+  out.stride = Math.min(0.74, 0.18 + sp * 0.17) * (elder ? 0.82 : 1)
+    * (1 - 0.07 * rainK);
+  // Foot-lock: step length 2*0.84*sin(stride)*build per half cycle.
+  out.rate = sp < 0.05 ? 0
+    : Math.min(13.5, Math.max(3.0,
+      sp / (0.535 * Math.sin(out.stride) * Math.max(0.7, build))));
+  return out;
+}
+/** Per-leg pose: out = [swing(-1..1), kneeFlex, anklePitch]. Phase 0 =
+ *  leg passing forward; heel strike at phase pi/2 (cyc 0). */
+export function crowdLegPose(phase: number, stride: number,
+  out: [number, number, number]): [number, number, number] {
+  const cyc = (((phase - Math.PI / 2) % (Math.PI * 2)) + Math.PI * 2)
+    % (Math.PI * 2) / (Math.PI * 2);
+  out[0] = crowdSwing(phase);
+  const toePitch = 0.20 + stride * 0.5; // full pitch at slow stride digs the toe 2 cm
+  out[1] = Math.max(0, -Math.sin(phase - 0.95)) * (0.18 + stride * 0.30)
+    + (cyc < 0.5 ? 0.08 * Math.exp(-((cyc - 0.18) ** 2) / 0.012) : 0)
+    + Math.max(0, Math.sin(phase + 2.0)) * 0.07;
+  if (cyc < 0.1) out[2] = -0.12 * Math.cos(Math.PI / 2 * cyc / 0.1); // heel strike, toe up
+  else if (cyc < 0.36) out[2] = 0; // flat stance
+  else if (cyc < 0.5) { const u = (cyc - 0.36) / 0.14; out[2] = toePitch * u * u * (3 - 2 * u); } // toe-off roll
+  else { const u = (cyc - 0.5) / 0.5;
+    out[2] = toePitch * Math.exp(-(cyc - 0.5) / 0.055)
+      - 0.15 * Math.sin(Math.PI * u) - 0.12 * u * u * u; } // decay + dorsiflex into contact: no snap/drag
+  return out;
+}
+/** Pelvis bob (<=0): drop grows with stride so the angled stance leg
+ *  reaches the ground without sinking at mid-stance. */
+export function crowdBob(phase: number, stride: number): number {
+  return (Math.pow(Math.abs(Math.cos(phase)), 1.4) - 1) * (0.005 + stride * 0.06);
+}
+const _gait: CrowdGait = { stride: 0, rate: 0, run: 0 };
+const _legPose: [number, number, number] = [0, 0, 0];
+
 class LightNPC {
   group = new THREE.Group();
   private hips = new THREE.Group();
@@ -317,14 +375,19 @@ class LightNPC {
   private tag: THREE.Sprite;
   lod = -1;
   look!: Look; skinTone = '#c98d64'; shirtTone = '#888888';
+  pantsTone = '#3c4653'; hairTone = '#241a14'; // actual drifted tones (hero-pool swap must not recolour)
   private detail: 'full' | 'ambient';
   private t: number; private phase: number;
   private walkAmt = 0; private sitAmt = 0; private exAmt = 0; private sleepAmt = 0; private workAmt = 0;
+  private waveAmt = 0; private smoothSpeed = 1.3;
+  private sitSpread = 0.1; private sitLean = 0; private sitArmAsym = 0;
+  private sitKneeAsym = 0; private tapSide = 0; private tapAmp = 0;
   private idleStance = 0; private idleArm = [0, 0]; private idleBend = [0, 0]; private idleShift = 0;
   private gestureSeed = 0;
   private faceVariant = 0; private headW = 0.093; private headH = 0.110;
   private jawK = 0.30; private slouch = 0; private hairSweep = 1;
   private hairVol = 1; private poseSeed = 0; private armAsym = 0;
+  private bellyK = 1; private chestK = 1; private stanceK = 1;
   seatY = 0.5; // world seat-top height when sitting (set by NPCSystem)
   private heroHidden = false;
 
@@ -332,21 +395,36 @@ class LightNPC {
     this.detail = opts.detail ?? 'full';
     const seedRng = rngFrom(hashSeed(opts.seed ?? 20261217, def.id, idx));
     this.t = seedRng() * 20; this.phase = seedRng() * 6;
-    this.idleStance = 0.01 + seedRng() * 0.07;
-    this.idleArm = [(seedRng() - 0.5) * 0.40, (seedRng() - 0.5) * 0.40];
-    this.idleBend = [0.10 + seedRng() * 0.55, 0.10 + seedRng() * 0.55];
-    this.idleShift = (seedRng() - 0.5) * 0.09;
+    this.idleStance = 0.01 + seedRng() * 0.10;
+    this.idleArm = [(seedRng() - 0.5) * 0.52, (seedRng() - 0.5) * 0.52];
+    this.idleBend = [0.06 + seedRng() * 0.72, 0.06 + seedRng() * 0.72];
+    this.idleShift = (seedRng() - 0.5) * 0.12;
     seedRng(); // (was fixed poseKind; idle pose now rotates in update)
     this.gestureSeed = seedRng() * 40;
     this.faceVariant = (seedRng() * 3) | 0;
-    this.headW = 0.089 + seedRng() * 0.009;
-    this.headH = 0.106 + seedRng() * 0.009;
+    this.headW = 0.086 + seedRng() * 0.015;
+    this.headH = 0.102 + seedRng() * 0.016;
     this.jawK = [0.24, 0.30, 0.37][this.faceVariant];
-    this.slouch = seedRng() * 0.05;
+    this.slouch = seedRng() * 0.075;
     this.hairSweep = seedRng() < 0.5 ? -1 : 1;
-    this.hairVol = 0.96 + seedRng() * 0.09;
+    this.hairVol = 0.92 + seedRng() * 0.20;
     this.poseSeed = seedRng() * 100;
-    this.armAsym = 0.88 + seedRng() * 0.24;
+    // Seated variation derived from poseSeed (no extra rng draws, so the
+    // seeded look sequence is unchanged): a cafe row in one identical
+    // sit pose was a clone read.
+    const sv = (k: number) => { const x = Math.sin(this.poseSeed * k) * 43758.5453; return x - Math.floor(x); };
+    this.sitSpread = 0.04 + sv(12.9898) * 0.13;
+    this.sitLean = -0.02 + sv(78.233) * 0.10;
+    this.sitArmAsym = (sv(39.425) - 0.5) * 0.34;
+    this.sitKneeAsym = (sv(17.317) - 0.5) * 0.16;
+    this.tapSide = sv(55.91) < 0.5 ? 0 : 1;
+    this.tapAmp = sv(91.17) < 0.45 ? 0.13 : 0;
+    this.armAsym = 0.84 + seedRng() * 0.32;
+    // Torso/stance silhouette: slim waist vs paunch, chest breadth,
+    // stance width — same lathe, different body per agent.
+    this.bellyK = 0.90 + seedRng() * 0.26;
+    this.chestK = 0.93 + seedRng() * 0.18;
+    this.stanceK = 0.88 + seedRng() * 0.30;
     // Ambient townsfolk get a seeded look (no hand-authored LOOKS entry) and
     // skip the near face LOD + name tag: mid silhouette (with face texture)
     // is their closest LOD, which keeps 84 extra pedestrians cheap.
@@ -363,9 +441,10 @@ class LightNPC {
       return {
         female, hair: pick(hairs),
         hairColor: retiree && r() < 0.6 ? pick(['#8a8378', '#9a938a', '#6e6258'])
-          : r() < 0.07 ? pick(['#6e4a3a', '#7a5a6e', '#5d4a38'])
+          : r() < 0.12 ? pick(['#6e4a3a', '#7a5a6e', '#5d4a38', '#8a4a3a', '#5d6e8a'])
           : pick(['#241a14', '#332016', '#4a423c', '#191512', '#2c1e16']),
-        pants: pick(['#3c4653', '#4a4038', '#33404d', '#54483a', '#2f3a45', '#5d5546', '#3a4a44']),
+        pants: pick(['#3c4653', '#4a4038', '#33404d', '#54483a', '#2f3a45', '#5d5546', '#3a4a44',
+          '#4a6a8a', '#6a86a8', '#a89878', '#ddd6c4', '#2c2c30', '#6b7a4a']),
         hat: farmer || (beach && r() < 0.5) ? 'conical' : r() < 0.16 ? 'cap' : r() < 0.1 ? 'bucket' : undefined,
         hatColor: pick(['#7a3b2e', '#2e4a63', '#3f5a4a', '#5d5546', '#8a6a52', '#44546b']),
         backpack: r() < 0.3 ? pick(['#9a5a48', '#55663c', '#6e5468', '#4a6274']) : undefined,
@@ -378,26 +457,46 @@ class LightNPC {
         stripe: r() < 0.3 ? pick(['#e6dcc8', '#3a4046', '#a85a4c', '#5d7d84']) : undefined,
         longSleeve: r() < 0.3, sleeve: (r() < 0.42 ? 0 : r() < 0.55 ? 2 : 1) as 0 | 1 | 2,
         capri: r() < 0.18, longSkirt: r() < 0.4, untucked: r() < 0.34,
-        broad: 0.92 + r() * 0.18, elder: retiree,
-        height: retiree ? 0.88 + r() * 0.09 : 0.9 + r() * 0.16, build: 0.87 + r() * 0.26,
-        shoes: r() < 0.42 ? pick(['#d5d5d0', '#8a8578', '#5d4a38', '#7a3b2e', '#3a4a63']) : undefined,
+        broad: 0.88 + r() * 0.26, elder: retiree,
+        height: retiree ? 0.86 + r() * 0.10 : 0.88 + r() * 0.20, build: 0.84 + r() * 0.34,
+        shoes: r() < 0.55 ? pick(['#d5d5d0', '#e8e4da', '#8a8578', '#5d4a38', '#7a3b2e', '#3a4a63', '#a83a32', '#3f7d8c']) : undefined,
       };
     };
     const look = LOOKS[def.id] ?? ambientLook();
     this.look = look;
     if (look.elder) { this.faceVariant = 2; this.jawK = 0.37; this.slouch += 0.075; }
-    const skin = SKINS[(seedRng() * SKINS.length) | 0], shirt = mix(def.color, '#6b6259', 0.2), shirtDark = shade(shirt, 0.72);
-    this.skinTone = skin; this.shirtTone = def.color;
-    const pants = look.pants, hairC = look.hairColor, shoeC = look.shoes ?? (idx % 2 ? '#4a3626' : '#33302c');
+    // Colour drift per agent: the same def.color at the same 0.2 grey mix
+    // made every crowd shirt one flat swatch. Desat + value wander, pants
+    // value wander, skin blended between two neighbouring tones.
+    const skinBase = SKINS[(seedRng() * SKINS.length) | 0];
+    const skin = shade(skinBase, 0.92 + seedRng() * 0.16); // value drift; face texture stays on the 7 cached tones
+    // Only ~55% desaturate toward grey-brown: applying it to everyone
+    // flattened the whole crowd to one muted earthy register.
+    const shirt = shade(seedRng() < 0.55
+      ? mix(def.color, seedRng() < 0.5 ? '#6b6259' : '#7a7268', 0.04 + seedRng() * 0.20)
+      : def.color, 0.80 + seedRng() * 0.34);
+    const shirtDark = shade(shirt, 0.72);
+    this.skinTone = skin; this.shirtTone = shirt;
+    const pants = shade(look.pants, 0.84 + seedRng() * 0.28);
+    const hairC = shade(look.hairColor, 0.85 + seedRng() * 0.4);
+    this.pantsTone = pants; this.hairTone = hairC;
+    // Dress skirt sometimes a contrasting colour (hash-derived, no rng
+    // shift): dress = shirt colour head-to-hem read as a uniform.
+    const skirtHash = hashSeed(def.id, 'skirt');
+    const skirtC = skirtHash % 3 === 0
+      ? ['#a85a4c', '#44546b', '#e6dcc8', '#4d6b62', '#7a5a6e', '#c9b18a'][skirtHash % 6]
+      : shade(shirt, 0.94);
+    const shoeC = look.shoes ?? (idx % 2 ? '#4a3626' : '#33302c');
     const f = !!look.female;
     this.group.scale.set(look.build, look.height, look.build);
+    this.group.rotation.order = 'YXZ'; // yaw, then slope pitch (NPCSystem)
     this.hips.position.y = HIP_Y;
     this.group.add(this.hips);
     this.headPivot.position.set(0, 0.585, 0); this.hips.add(this.headPivot);
     for (const s of [-1, 1]) {
-      const sh = new THREE.Group(); sh.position.set(s * 0.188 * (look.broad ?? 1), 0.498, 0); this.hips.add(sh);
+      const sh = new THREE.Group(); sh.position.set(s * 0.188 * (look.broad ?? 1), 0.498 + (s > 0 ? 1 : -1) * (this.armAsym - 1) * 0.02, 0); this.hips.add(sh);
       const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
-      const lh = new THREE.Group(); lh.position.set(s * 0.095, -0.02, 0); this.hips.add(lh);
+      const lh = new THREE.Group(); lh.position.set(s * 0.095 * this.stanceK, -0.02, 0); this.hips.add(lh);
       const kn = new THREE.Group(); kn.position.y = -0.42; lh.add(kn);
       const an = new THREE.Group(); an.position.y = -0.42; kn.add(an);
       this.shoulder.push(sh); this.elbow.push(el); this.legHip.push(lh); this.knee.push(kn);
@@ -413,9 +512,10 @@ class LightNPC {
       // at the belt and left a dark pelvis sphere reading as underwear.
       const hemY = look.dress ? 0.02 : look.untucked || look.shorts ? -0.105 : -0.018;
       const hemR = look.untucked || look.shorts ? 0.170 : 0.154;
+      const bk = this.bellyK, ck = this.chestK;
       const prof: [number, number][] = f
-        ? [[hemR, hemY], [0.156, 0.06], [0.122, 0.20], [0.136, 0.30], [0.154, 0.40], [0.152, 0.47], [0.118, 0.54], [0.064, 0.585]]
-        : [[hemR - 0.004, hemY], [0.150, 0.06], [0.136, 0.20], [0.152, 0.31], [0.172, 0.42], [0.166, 0.48], [0.130, 0.54], [0.066, 0.585]];
+        ? [[hemR * bk, hemY], [0.156 * bk, 0.06], [0.122 * (0.6 + bk * 0.4), 0.20], [0.136 * ck, 0.30], [0.154 * ck, 0.40], [0.152 * ck, 0.47], [0.118, 0.54], [0.064, 0.585]]
+        : [[(hemR - 0.004) * bk, hemY], [0.150 * bk, 0.06], [0.136 * (0.6 + bk * 0.4), 0.20], [0.152 * ck, 0.31], [0.172 * ck, 0.42], [0.166 * ck, 0.48], [0.130, 0.54], [0.066, 0.585]];
       const parts: Part[] = [
         P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, (f ? 1.02 : 1.08) * broad, 1, 0.72)),
         P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, look.shorts ? -0.05 : -0.02, 0, 0, 0, 0, f ? 0.166 : 0.162, look.shorts ? 0.11 : 0.085, 0.105)),
@@ -432,10 +532,10 @@ class LightNPC {
         const hem = look.longSkirt ? -0.52 : -0.32;
         const skirt: [number, number][] = [[look.longSkirt ? 0.205 : 0.222, hem],
           [0.196, hem + 0.18], [0.172, -0.02], [0.148, 0.10]];
-        parts.push(P(lathe(skirt, seg), shade(shirt, 0.94), M(0, 0, 0, 0, 0, 0, 1, 1, 0.82)));
+        parts.push(P(lathe(skirt, seg), skirtC, M(0, 0, 0, 0, 0, 0, 1, 1, 0.82)));
         parts.push(P(cyl(0.146, 0.150, 0.035, seg, true), shirtDark, M(0, 0.10, 0, 0, 0, 0, 1, 1, 0.78))); // waist seam
         if (level < 2) parts.push(P(cyl(look.longSkirt ? 0.207 : 0.224, look.longSkirt ? 0.209 : 0.226, 0.028, seg, true),
-          shirtDark, M(0, hem + 0.02, 0, 0, 0, 0, 1, 1, 0.82))); // hem band
+          shade(skirtC, 0.82), M(0, hem + 0.02, 0, 0, 0, 0, 1, 1, 0.82))); // hem band
       } else if (level < 2 && !look.untucked && !look.shorts) {
         parts.push(P(cyl(0.160, 0.163, 0.042, seg, true), '#3a2e24', M(0, -0.005, 0, 0, 0, 0, broad, 1, 0.76))); // belt
       }
@@ -661,7 +761,7 @@ class LightNPC {
         // mannequin/clone read in the crowd.
         {
           const head = new THREE.Mesh(level === 0 ? headGeometry(17, 12, this.jawK) : headGeometry(13, 10, this.jawK),
-            faceMaterial(skin, f, this.faceVariant));
+            faceMaterial(skinBase, f, this.faceVariant));
           head.scale.set(this.headW, this.headH, 0.100); head.position.y = 0.128;
           head.castShadow = level === 0;
           add(head, this.headPivot);
@@ -727,26 +827,35 @@ class LightNPC {
   setTagVisible(v: boolean) { this.tag.visible = v && this.detail === 'full'; }
 
   setHeroHidden(h: boolean) { this.heroHidden = h; this.hips.visible = !h; }
-  update(dt: number, anim: string, speed = 1.4) {
+  /** speed = measured ground speed (m/s) from NPCSystem displacement,
+   *  so phase advance is distance-locked through accel/turns/blocking.
+   *  rainK 0..1 hunch/folded arms; turnK -1..1 signed yaw error. */
+  update(dt: number, anim: string, speed = 1.4, rainK = 0, turnK = 0) {
     this.t += dt;
     const lerpAmt = (cur: number, on: boolean, rate = 4) => cur + ((on ? 1 : 0) - cur) * Math.min(1, dt * rate);
-    this.walkAmt = lerpAmt(this.walkAmt, anim === 'walk', 6);
+    this.walkAmt = lerpAmt(this.walkAmt, anim === 'walk', anim === 'walk' ? 9 : 7);
     this.sitAmt = lerpAmt(this.sitAmt, anim === 'sit', 3.2);
     this.exAmt = lerpAmt(this.exAmt, anim === 'exercise', 3.2);
     this.sleepAmt = lerpAmt(this.sleepAmt, anim === 'sleep', 2.5);
     this.workAmt = lerpAmt(this.workAmt, anim === 'work', 3.5);
-    // Stride amplitude follows speed; cadence from stride geometry so
-    // the stance foot matches ground speed. Foot separation is
-    // 2*0.84*sin(stride) and step length is pi*k*stride for phase
-    // rate speed/(k*stride), so k=0.535 foot-locks; the old k=0.62
-    // skated at ~86% and stride 0.52 split the legs 60° at hurry.
-    const elderK = this.look.elder ? 0.8 : 1;
-    const stride = Math.min(0.48, 0.24 + speed * 0.10) * elderK;
-    if (anim === 'walk') this.phase += dt * Math.min(12.5, Math.max(4.0, speed / (0.535 * stride))) * (this.look.elder ? 0.9 : 1);
+    this.waveAmt = lerpAmt(this.waveAmt, anim === 'greet', 6);
+    // Stride amplitude follows smoothed speed (no amplitude pop when a
+    // commute/rain/hurry multiplier steps); phase rate uses the actual
+    // speed so the stance foot stays planted through speed changes.
+    this.smoothSpeed += (speed - this.smoothSpeed) * Math.min(1, dt * 5);
+    const elderK = this.look.elder ? 0.82 : 1;
+    const gait = crowdGaitParams(this.smoothSpeed, this.look.build,
+      !!this.look.elder, rainK, _gait);
+    const stride = gait.stride * (1 - 0.30 * Math.min(1, Math.abs(turnK)));
+    const run = gait.run;
+    if (anim === 'walk' && speed > 0.03)
+      this.phase += dt * Math.min(13.5,
+        speed / (0.535 * Math.sin(stride) * Math.max(0.7, this.look.build)));
     const w = this.walkAmt, sit = this.sitAmt, ex = this.exAmt, sl = this.sleepAmt, wk = this.workAmt;
-    const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl) * (1 - wk);
-    const sw = Math.sin(this.phase), sw2 = Math.sin(this.phase + Math.PI);
-    const exRaise = 0.5 + 0.5 * Math.sin(this.t * 3.4);
+    const idleAmt = (1 - w) * (1 - sit) * (1 - ex) * (1 - sl) * (1 - wk) * (1 - this.waveAmt);
+    const sw = crowdSwing(this.phase);
+    const exFreq = 3.0 + (this.gestureSeed % 1) * 0.8;
+    const exRaise = 0.5 + 0.5 * Math.sin(this.t * exFreq);
     // Sitting: pelvis rests ON the actual seat top (bench 0.565, cafe chair
     // 0.485, market stool 0.285, banyan stone 0.84). The old fixed drop put
     // hips at 0.49 — sunk through every bench, floating over every stool.
@@ -754,34 +863,30 @@ class LightNPC {
     // Idle weight transfer: hold one hip ~9 s, ease across ~1.6 s,
     // hold the other (hash per segment). A sine sway around centre
     // never actually commits weight to a leg — the mannequin tell.
-    const wSeg = Math.floor((this.t + this.poseSeed) / 9);
+    const wSeg = Math.floor((this.t + this.poseSeed) / 7);
     const wHash = (n: number) => {
       const x = Math.sin(n * 127.1 + this.poseSeed * 311.7) * 43758.5453;
       return (x - Math.floor(x)) * 2 - 1;
     };
-    const wT = Math.min(1, ((this.t + this.poseSeed) % 9) / 1.6);
+    const wT = Math.min(1, ((this.t + this.poseSeed) % 7) / 1.5);
     const wEase = wT * wT * (3 - 2 * wT);
     const shift = (wHash(wSeg - 1) + (wHash(wSeg) - wHash(wSeg - 1)) * wEase)
       * idleAmt;
-    // Walk bob must drop the pelvis enough for the angled stance leg
-    // to reach the ground: the old +0.026/-0.008 bob left the stance
-    // sole hovering 1.5-3.6 cm through the whole cycle (simulated
-    // from the leg geometry; the toe-down rigid shoe masked part of
-    // it) — NPCs visibly floated over their shadows. Pelvis vertical
-    // excursion in real gait is ~4.5 cm, so range -0.044..+0.002
-    // around HIP_Y puts the flat sole within ~1 cm of the ground.
+    // Bob: crowdBob (stride-scaled drop, FK-tuned sole contact).
     this.hips.position.y = HIP_Y + (sitHipsY - HIP_Y) * sit
-      + (Math.pow(Math.abs(Math.cos(this.phase)), 1.4) * 0.046 - 0.044) * w
+      + (crowdBob(this.phase, stride) + run * 0.012) * w
       + ex * exRaise * 0.05 - Math.abs(shift) * 0.014
       + Math.sin(this.t * 0.55 + this.gestureSeed) * 0.004 * idleAmt;
     this.hips.position.x = this.idleShift * (1 - w) * (1 - sit)
-      + shift * 0.034 + Math.sin(this.phase) * 0.026 * w;
+      + shift * 0.043 + Math.sin(this.phase) * 0.026 * w;
     this.hips.rotation.set(
-      w * (0.06 + this.slouch) + sit * -0.03 + sl * 0.10 - ex * 0.04
+      w * (0.05 + this.slouch + run * 0.10 + rainK * 0.07)
+        + sit * (-0.03 + this.sitLean) + sl * 0.10 - ex * 0.04
         + this.slouch * idleAmt
         + wk * (0.10 + 0.05 * Math.sin(this.t * 1.7 + this.gestureSeed)),
-      sw * 0.08 * w + shift * 0.05,
-      sw * 0.038 * w + shift * 0.062
+      sw * 0.09 * w + shift * 0.05 + turnK * 0.5 * w, // pelvis leads into the turn
+      sw * 0.055 * w + shift * 0.078 - turnK * 0.10 * w // lean into turn
+        + sl * Math.sin(this.t * 0.45 + this.gestureSeed) * 0.022
         + Math.sin(this.t * 0.5 + this.gestureSeed) * 0.01 * idleAmt);
     // LOD3 (single merged mesh in hips) / hero-hidden (GLB shows instead):
     // hips bob/sway above is all that can read — amounts/phase already
@@ -790,19 +895,20 @@ class LightNPC {
     // rocks with the stride instead of gliding like a statue (visible
     // from ~25 m at Low, well inside the 68 m visibility range).
     if (this.lod >= 3 && w > 0.01) {
-      this.hips.rotation.x += 0.05 * w;
-      this.hips.rotation.y += sw * 0.07 * w;
-      this.hips.rotation.z += sw * 0.055 * w;
+      this.hips.rotation.x += (0.05 + run * 0.08) * w
+        + Math.cos(this.phase * 2) * 0.02 * w;
+      this.hips.rotation.y += sw * 0.10 * w;
+      this.hips.rotation.z += sw * 0.085 * w;
     }
     if (this.lod >= 3 || this.heroHidden) return;
     // LOD2: torso/head are merged into the hips mesh; the separate torso
     // meshes/head pivot are invisible there (limbs below still animate).
-    const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.009 * (1 - w);
+    const breathe = 1 + Math.sin(this.t * (sl > 0.5 ? 0.9 : 1.7)) * 0.014 * (1 - w);
     if (this.lod < 2) for (const m of this.torsoMeshes) {
       m.scale.set(breathe, 1, 1 + (breathe - 1) * 1.5);
       m.rotation.set(this.slouch * (idleAmt + w * 0.7),
         -sw * 0.06 * w - shift * 0.04
-          + Math.sin(this.t * 0.4 + this.gestureSeed) * 0.03 * idleAmt,
+          + Math.sin(this.t * 0.4 + this.gestureSeed) * 0.046 * idleAmt,
         -sw * 0.042 * w - shift * 0.045); // chest counter-roll vs pelvis
     }
     // Blink (near LOD eyelids): per-NPC phase from the seeded clock,
@@ -816,39 +922,41 @@ class LightNPC {
     // Head: stepped glances (hold, then turn) instead of sine drift,
     // plus stride counter-bob while walking. Work looks down at the task.
     if (this.lod < 2) {
-    const glanceSeg = Math.floor(this.t / 2.6);
+    const glanceSeg = Math.floor(this.t / 2.1);
     const glanceHash = (n: number) => {
       const x = Math.sin(n * 127.1 + this.phase * 311.7) * 43758.5453;
       return (x - Math.floor(x)) * 2 - 1;
     };
-    const glanceT = Math.min(1, (this.t % 2.6) / 0.45);
+    const glanceT = Math.min(1, (this.t % 2.1) / 0.45);
     const glanceEase = glanceT * glanceT * (3 - 2 * glanceT);
     const glance = glanceHash(glanceSeg - 1)
       + (glanceHash(glanceSeg) - glanceHash(glanceSeg - 1)) * glanceEase;
     const glanceDown = Math.max(0, glanceHash(glanceSeg + 40)) * 0.16 * idleAmt;
     this.headPivot.position.z = this.slouch * 0.38 * (1 - sit) * (1 - sl);
     this.headPivot.rotation.set(
-      sl * 0.44 + sit * 0.06 + wk * 0.22 + glanceDown
+      sl * (0.44 + Math.sin(this.t * 0.45 + this.gestureSeed) * 0.05)
+        + sit * 0.06 + wk * 0.22 + glanceDown + rainK * 0.10 * (w + idleAmt)
         + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.03
         - this.slouch * 0.55 * (idleAmt + w)
         + Math.sin(this.phase * 2) * 0.013 * w,
-      glance * 0.27 * (1 - w) * (1 - sl) * (1 - wk * 0.7) + sw * 0.025 * w
+      glance * 0.33 * (1 - w) * (1 - sl) * (1 - wk * 0.7) + sw * 0.025 * w
         - shift * 0.05,
       Math.sin(this.t * 0.5 + this.gestureSeed) * 0.025 * (1 - w)
         + shift * 0.035 - Math.cos(this.phase) * 0.02 * w);
     }
     // Occasional small idle gesture (shift weight, lift a hand) on a slow
     // per-agent cycle — stillness is what reads as "đơ cứng".
-    const gCycle = (this.t + this.gestureSeed * 3.1) % 11;
-    const gesture = idleAmt * (gCycle < 1.6 ? Math.sin(gCycle / 1.6 * Math.PI) : 0);
-    const gestSide = Math.floor((this.t + this.gestureSeed * 3.1) / 11) % 2;
+    const gCycle = (this.t + this.gestureSeed * 3.1) % 8.5;
+    const gesture = idleAmt * (gCycle < 1.9 ? Math.sin(gCycle / 1.9 * Math.PI) : 0);
+    const gestSide = Math.floor((this.t + this.gestureSeed * 3.1) / 8.5) % 2;
     // Sit leg geometry from seat height: thigh slopes down from a high
     // bench, knees up on a low stool, feet planted either way.
     const sitThigh = Math.max(-1.62, Math.min(-0.72, -1.50 + (this.seatY - 0.485) * 1.05));
     const sitKnee = Math.max(0.55, Math.min(2.05, 1.62 - (this.seatY - 0.485) * 1.55));
-    const swings0 = sw, swings1 = sw2;
     for (let i = 0; i < 2; i++) {
-      const side = i === 0 ? -1 : 1, s = i === 0 ? swings0 : swings1;
+      const side = i === 0 ? -1 : 1;
+      const pose = crowdLegPose(this.phase + (i ? Math.PI : 0), stride, _legPose);
+      const s = pose[0];
       // Legs (negative rotation.x = swing forward)
       // Free leg (opposite the weight shift) drifts forward, knee
       // soft, foot turned out; loaded leg stays straight.
@@ -858,36 +966,31 @@ class LightNPC {
         -s * stride * w * (1 - sit) + sit * sitThigh + ex * 0.05
           - free * 0.09
           + idleAmt * (i === 0 ? this.idleArm[0] * 0.18 : -this.idleArm[1] * 0.16),
-        sit * side * 0.10 + idleAmt * side * (0.03 + this.idleStance * 0.5)
+        sit * side * (0.06 + this.sitSpread) + idleAmt * side * (0.03 + this.idleStance * 0.5)
           + free * side * 0.13,
-        side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * 0.10 + ex * exRaise * 0.16));
-      this.knee[i].rotation.x = Math.max(0, -Math.sin(this.phase + (i ? Math.PI : 0) - 0.85)) * (0.46 + stride * 0.36) * w * (1 - sit) // real knee lift: straight scissor legs were the stiff read; amp trimmed so swing foot clears ~15 cm, not a 27 cm march
-        + Math.max(0, Math.sin(this.phase + (i ? Math.PI : 0) + 2.0)) * 0.16 * w // toe-off
-        + sit * sitKnee + ex * (1 - exRaise) * 0.42
+        side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * (0.05 + this.sitSpread * 0.6) + ex * exRaise * 0.16));
+      this.knee[i].rotation.x = pose[1] * w * (1 - sit)
+        + sit * (sitKnee + side * this.sitKneeAsym) + ex * (1 - exRaise) * 0.42
         + idleAmt * this.idleBend[i] * 0.10 + free * 0.17;
       // Ankle: foot pitch by gait phase (0 = heel strike, 0.5 =
       // toe-off, then swing droop), compensating hip+knee so the
       // sole meets the ground flat through stance instead of
       // rotating rigidly with the shin. Sit/idle keep the foot flat.
       {
-        const cyc = (((this.phase + (i ? Math.PI : 0) - Math.PI / 2)
-          % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI * 2);
-        let pitch: number;
-        if (cyc < 0.1) pitch = -0.14 * (1 - cyc / 0.1); // heel strike, toe up
-        else if (cyc < 0.34) pitch = 0; // flat stance
-        else if (cyc < 0.5) { const u = (cyc - 0.34) / 0.16; pitch = 0.55 * u * u * (3 - 2 * u); } // toe-off
-        else pitch = 0.18 * Math.sin((cyc - 0.5) * Math.PI * 2) - 0.02; // swing droop (more toe drags through the ground)
-        this.ankle[i].rotation.x = pitch * w
+        const pitch = pose[2]
+          + sit * (i === this.tapSide
+            ? this.tapAmp * Math.max(0, Math.sin(this.t * 2.3 + this.gestureSeed)) : 0);
+        this.ankle[i].rotation.x = pitch * w + (pitch - pose[2]) * sit
           - (this.legHip[i].rotation.x + this.knee[i].rotation.x);
       }
       // Arms: counter-swing walk; sit forearms rest toward thighs; work is
       // a two-hand task cycle (serve/type/sort), phase-offset per agent.
-      const workPhase = this.t * 2.4 + this.gestureSeed;
+      const workPhase = this.t * (2.0 + (this.gestureSeed % 1) * 0.9) + this.gestureSeed;
       const workGesture = wk * (i === 1
         ? 0.62 + 0.26 * Math.sin(workPhase)
         : 0.48 + 0.22 * Math.sin(workPhase + 2.1));
-      // Idle pose family rotates every ~22 s per agent and eases
-      // across 2 s (a pose held forever is a statue, however natural
+      // Idle pose family rotates every ~13 s per agent and eases
+      // across 2.6 s (a pose held forever is a statue, however natural
       // the pose). Params: shoulder x/z, elbow, shoulder yaw.
       const poseAt = (kind: number, out: number[]) => {
         if (kind === 1 && i === 1) { out[0]=0.16; out[1]=0.46; out[2]=1.62; out[3]=0.30; } // hand on hip
@@ -896,31 +999,49 @@ class LightNPC {
         else if (kind === 4) { out[0]=-0.26; out[1]=-0.12; out[2]=0.92; out[3]=-side * 0.48; } // hands clasped
         else { out[0]=this.idleArm[i]; out[1]=0.07; out[2]=this.idleBend[i]; out[3]=0; }
       };
-      const pSeg = Math.floor((this.t + this.poseSeed * 2.7) / 22);
+      const pSeg = Math.floor((this.t + this.poseSeed * 2.7) / 13);
       const pHash = (n: number) => {
         const x = Math.sin(n * 78.233 + this.poseSeed * 12.9) * 43758.5453;
         return Math.floor(((x - Math.floor(x)) * 5)) % 5;
       };
-      const pT = Math.min(1, ((this.t + this.poseSeed * 2.7) % 22) / 2);
+      const pT = Math.min(1, ((this.t + this.poseSeed * 2.7) % 13) / 2.6);
       const pEase = pT * pT * (3 - 2 * pT);
-      poseAt(pHash(pSeg - 1), _poseA); poseAt(pHash(pSeg), _poseB);
+      // Rain shelter idle: folded/clasped arms, not phone/hand-on-hip.
+      const rainPose = (k: number) => rainK > 0.45 && k !== 2 && k !== 4
+        ? (k % 2 ? 2 : 4) : k;
+      poseAt(rainPose(pHash(pSeg - 1)), _poseA);
+      poseAt(rainPose(pHash(pSeg)), _poseB);
       const pa = _poseA, pb = _poseB;
       const poseX = pa[0] + (pb[0] - pa[0]) * pEase;
       const poseZ = pa[1] + (pb[1] - pa[1]) * pEase;
       const poseElbow = pa[2] + (pb[2] - pa[2]) * pEase;
       const poseY = pa[3] + (pb[3] - pa[3]) * pEase;
-      const gestArm = i === gestSide ? gesture * 0.5 : gesture * 0.12;
+      const gestArm = i === gestSide ? gesture * 0.36 : gesture * 0.08; // small lift, not a zombie reach
+      const armSwing = crowdSwing(this.phase + (i ? Math.PI : 0) - 0.38);
+      const asym = i === 0 ? this.armAsym : 2 - this.armAsym;
+      // Tote strap hand stays down: that arm barely swings.
+      const carryK = this.look.tote && i === 1 ? 0.45 : 1;
+      const exRaiseI = 0.5 + 0.5 * Math.sin(this.t * exFreq + i * 0.35);
       this.shoulder[i].rotation.set(
-        Math.sin(this.phase + (i ? Math.PI : 0) - 0.38) * (0.34 + stride * 0.30) * (i === 0 ? this.armAsym : 2 - this.armAsym) // arm swing lags the leg: no metronome
-          * elderK * w * (1 - sit) - sit * 0.52 - workGesture - ex * 0.12
+        armSwing * (0.30 + stride * 0.34 + run * 0.22) * asym * carryK // arm swing lags the leg: no metronome
+          * elderK * w * (1 - sit) - sit * (0.52 + side * this.sitArmAsym) - workGesture - ex * 0.12
           + idleAmt * poseX - gestArm + Math.sin(this.t * 0.7 + i * 2.4) * 0.025 * idleAmt,
-        idleAmt * (side * 0.05 + poseY),
-        side * (0.055 + sit * 0.03 + ex * (0.22 + exRaise * 1.85)) + idleAmt * side * (poseZ - 0.07)
+        idleAmt * (side * 0.05 + poseY) + armSwing * 0.08 * w,
+        side * (0.055 - rainK * 0.02 + sit * 0.03 + ex * (0.22 + exRaiseI * 1.85)) + idleAmt * side * (poseZ - 0.07)
           + Math.sin(this.t * 1.3 + i * 2) * 0.014 * (1 - w));
-      this.elbow[i].rotation.x = -(0.16 + idleAmt * poseElbow + gesture * (i === gestSide ? 0.7 : 0.15)
-        + (0.44 + Math.max(0, s) * 0.42) * (i === 0 ? this.armAsym : 2 - this.armAsym) * w + sit * 0.55 // elbows carry bent while walking
+      this.elbow[i].rotation.x = -(0.14 + idleAmt * poseElbow + gesture * (i === gestSide ? 0.7 : 0.15)
+        // Elbow flexes most as the arm comes forward (armSwing<0); the
+        // old same-side-leg-forward phase flexed it backward — stiff.
+        + (0.30 + run * 0.34 + Math.max(0, -armSwing) * 0.40) * asym * w + sit * 0.55
         + wk * (i === 1 ? 0.55 + 0.28 * Math.sin(workPhase + 0.8) : 0.48 + 0.24 * Math.sin(workPhase + 2.9))
-        + ex * (0.22 + (1 - exRaise) * 0.35) + sl * 0.1);
+        + ex * (0.22 + (1 - exRaiseI) * 0.35) + sl * 0.1);
+      if (this.waveAmt > 0.01 && i === 1) { // greeting wave (right arm)
+        const wv = this.waveAmt;
+        this.shoulder[i].rotation.x += (-0.25 - this.shoulder[i].rotation.x) * wv;
+        this.shoulder[i].rotation.z +=
+          (2.45 + Math.sin(this.t * 7.5) * 0.28 - this.shoulder[i].rotation.z) * wv;
+        this.elbow[i].rotation.x += (-0.35 - this.elbow[i].rotation.x) * wv;
+      }
     }
   }
 }
@@ -1258,9 +1379,17 @@ class LightVehicle {
 // agents simulate at a reduced rate, animation is frame-throttled by
 // distance, pathfinding is cached and budgeted per frame.
 export type NPCProgress = { completed?: readonly string[] | number; campaignMission?: number; level?: number };
+export type VehicleObstacle = {
+  x: number; z: number; y: number; yaw: number; length: number; width: number;
+};
 export type NPCContext = {
   playerVelocity?: THREE.Vector3; playerInVehicle?: boolean; partnerPos?: THREE.Vector3;
   progress?: NPCProgress; hornAt?: number; hornPos?: THREE.Vector3;
+  /** Parked/owned/stolen/player/police/rival vehicles (exact OBBs).
+   *  Route-locked traffic must brake for and never overlap these —
+   *  previously it only saw the player point, so it drove through a
+   *  parked car the moment the player stepped out of it. */
+  vehicleObstacles?: readonly VehicleObstacle[];
 };
 export type NPCMemory = {
   talks: number; greetings: number; nearMisses: number; hornScares: number; shelterRuns: number;
@@ -1282,7 +1411,7 @@ const ARCHETYPES: Record<string, Archetype> = {
 };
 const NAMED_ARCHETYPE: Record<string, string> = {
   'co-ba': 'vendor', 'anh-hung': 'office', 'chi-lan': 'vendor', 'chu-tam': 'fisher', 'mai': 'guide',
-  'khoa': 'delivery', 'ba-sau': 'farmer', 'thao': 'port', 'duc': 'guide', 'linh': 'student',
+  'khoa': 'delivery', 'ba-sau': 'farmer', 'ong-tu': 'port', 'duc': 'guide', 'linh': 'student',
   'ong-phat': 'retiree', 'vy': 'athlete',
 };
 // Doorstep/work-spot anchors: raw home/work points of several defs sit inside
@@ -1295,7 +1424,7 @@ const NAMED_ANCHORS: Record<string, AnchorSet> = {
   'mai':      { home: [160, 72], work: [205, 120], leisure: [238, 176], shelter: [196, 146] },
   'khoa':     { home: [46, 54], work: [17.5, 29.5], leisure: [-16, 47], shelter: [-24.5, 50] }, // work was at bench/flower-planter edge
   'ba-sau':   { home: [-248, 154], work: [-238, 146], leisure: [-205, 214], shelter: [-238, 128] },
-  'thao':     { home: [190, -50], work: [205, -52], leisure: [218, 72], shelter: [214, -52] }, // home was on the loading dock
+  'ong-tu':    { home: [190, -50], work: [205, -52], leisure: [218, 72], shelter: [214, -52] }, // home was on the loading dock
   'duc':      { home: [1.2, -194.6], work: [-8, -262], leisure: [25.6, -244.8], shelter: [1.2, -194.6] },
   'linh':     { home: [57, 3], work: [0, 33], leisure: [92, 58], shelter: [-24.5, 50] },
   'ong-phat': { home: [-206, 26], work: [-206, 26], leisure: [-188, 58.5], shelter: [-206, 26] },
@@ -1449,7 +1578,7 @@ const AMBIENT_NAMES = ['Chị Hạnh', 'Anh Tuấn', 'Cô Mai', 'Chú Bình', 'C
   'Chị Vy Anh', 'Anh Đức Anh', 'Cô Phương', 'Chú Thắng', 'Chị Quỳnh', 'Anh Long', 'Bà Bảy', 'Chú Tâm'];
 const AMBIENT_COLORS = ['#5a6b7a', '#7a4a3a', '#3f5a4a', '#6b5a6e', '#8a6d3b', '#44546b', '#7a3b4a', '#4a5d3a',
   '#8a6242', '#3e5a72', '#5d7a52', '#715a78', '#9a6238', '#5d6638', '#7f5539', '#5e503f',
-  '#a89a7e', '#4d6b62', '#8c5a52', '#5a6e8a', '#77684e', '#63484e', '#48604e', '#93765a'];
+  '#f0ead8', '#c94f42', '#e0a83c', '#3f7d8c', '#d97b8f', '#5a7dc9', '#7a9a4d', '#e6dcc8'];
 function ambientDefs(): { def: NPCDef; anchors: AnchorSet; archetype: string }[] {
   const out: { def: NPCDef; anchors: AnchorSet; archetype: string }[] = [];
   AMBIENT_SPOTS.forEach((spot, di) => {
@@ -1555,13 +1684,14 @@ const CROWD_NAMES = ['Chị Lan Anh', 'Anh Tuấn Anh', 'Cô Thu Hằng', 'Chú 
   'Cô Tuyết', 'Anh Hoàng Nam', 'Bà Sáu Nhỏ', 'Chú Văn Ba', 'Chị Mỹ Duyên', 'Anh Tấn Phát',
   'Cô Ngọc Anh', 'Chú Hữu Nghĩa', 'Chị Thanh Trúc', 'Anh Minh Khang', 'Bà Hai', 'Chú Sáu'];
 const CROWD_COLORS = ['#e6dcc8', '#44546b', '#a85a4c', '#4d6b62', '#c9b18a', '#7a5a6e', '#5d7d84', '#8a6d3b',
-  '#3f5a4a', '#b98a92', '#6b7f59', '#7a4a3a', '#d8d2c0', '#546a7c', '#9a6238', '#63484e'];
+  '#3f5a4a', '#b98a92', '#6b7f59', '#7a4a3a', '#d8d2c0', '#546a7c', '#9a6238', '#63484e',
+  '#f0ead8', '#c94f42', '#e0a83c', '#3f7d8c', '#d97b8f'];
 function crowdDefs(): { def: NPCDef; anchors: AnchorSet; archetype: string; tier: number }[] {
   return CROWD_SPOTS.map((spot, i) => ({
     def: {
       id: `crowd-${i}`, name: CROWD_NAMES[i % CROWD_NAMES.length], job: spot.job, district: spot.district,
       home: spot.home, work: spot.work, leisure: spot.leisure,
-      personality: 'người dân địa phương', color: CROWD_COLORS[(i * 5 + 3) % CROWD_COLORS.length],
+      personality: 'người dân địa phương', color: CROWD_COLORS[(i * 8 + 3) % CROWD_COLORS.length], // 8 coprime with 21: full cycle
       lines: [`${spot.district} hôm nay đông vui ghê.`, 'Hai bạn đi dạo vui nhé, chỗ này dễ thương lắm.'],
     },
     // Jitter around the hotspot so groups spread out instead of stacking
@@ -1584,11 +1714,11 @@ function crowdDefs(): { def: NPCDef; anchors: AnchorSet; archetype: string; tier
 type Corridor = { id: string; center: [number, number][]; limit: number; kinds: TrafficKind[]; count: number };
 const CORRIDORS: Corridor[] = [
   { id: 'main', limit: 11, count: 12, kinds: ['motorbike', 'scooter', 'sedan', 'motorbike', 'hatchback', 'scooter', 'suv', 'delivery'],
-    center: [[-185, 21], [-132, 20], [-102, 22], [-92, 36], [-84, 50], [-62, 56.5], [-30, 57], [0, 57], [34, 58], [58, 55], [74, 52], [90, 43], [108, 38], [132, 50], [150, 70], [180, 77], [205, 82]] },
+    center: [[-185, 21], [-132, 20], [-102, 22], [-92, 36], [-84, 50], [-62, 56.5], [-30, 57], [0, 57], [34, 58], [58, 55], [74, 52], [90, 43], [108, 38], [132, 50], [150, 70], [180, 77]] }, // terminus west of the coast junction: arc at 205,82 sat on the coast lane apex
   { id: 'oldtown', limit: 7, count: 6, kinds: ['motorbike', 'scooter', 'motorbike', 'delivery'],
     center: [[-238, 21], [-206, 21], [-185, 21], [-155, 21], [-132, 20]] },
   { id: 'port', limit: 10, count: 8, kinds: ['delivery', 'sedan', 'motorbike', 'delivery', 'scooter'],
-    center: [[108, 38], [92, 30], [84, 12], [84, -16], [80, -44], [56, -58], [32, -60], [24, -64], [42, -78], [80, -84], [125, -83.2], [180, -83.2], [235, -83.2], [268, -82], [272, -55]] },
+    center: [[108, 38], [92, 30], [84, 12], [84, -16], [80, -44], [56, -58], [32, -60], [24, -64], [42, -78], [80, -84], [125, -83.2], [180, -83.2], [235, -83.2], [268, -82]] }, // terminus south of the coast arc: shared arc at 272,-55 wedged both routes
   { id: 'coast', limit: 9, count: 9, kinds: ['scooter', 'motorbike', 'hatchback', 'sedan', 'motorbike', 'suv'],
     center: [[272, -55], [288, -54], [289, -30], [289, 20], [277, 46], [276, 68], [248, 76], [214, 78], [205, 82], [214, 100], [222, 112]] }, // turnaround at promenade parking, never on sand
   { id: 'rural', limit: 7, count: 3, kinds: ['motorbike', 'delivery'],
@@ -1598,7 +1728,11 @@ const CORRIDORS: Corridor[] = [
   { id: 'north', limit: 8, count: 2, kinds: ['scooter'],
     center: [[-62, -48], [-56, -64], [-32, -66], [-8, -69], [10, -74], [28, -66], [48, -63], [62, -58]] },
 ];
-type RouteDef = { id: string; limit: number; center: [number, number][]; lane: THREE.Vector3[]; cum: number[]; length: number };
+type RouteDef = { id: string; limit: number; center: [number, number][]; lane: THREE.Vector3[]; cum: number[]; length: number;
+  // Turnaround arc zones [entryS, exitS, centreX, centreZ]: the arc
+  // crosses the opposing lane (and, at shared termini / through
+  // streets, other corridors' lanes), so entry is a yield point.
+  arcs: [number, number, number, number][] };
 function buildRoute(c: Corridor): RouteDef {
   const laneOffset = 1.95; // was 2.3: lanes clipped building corners in the 6.5m gaps between ring towers
   const offsetSide = (pts: [number, number][], side: number): [number, number][] => pts.map((p, i) => {
@@ -1635,7 +1769,13 @@ function buildRoute(c: Corridor): RouteDef {
     const a = lane[i - 1], b = lane[i % lane.length];
     cum.push(cum[i - 1] + Math.hypot(b.x - a.x, b.z - a.z));
   }
-  return { id: c.id, limit: c.limit, center: c.center, lane, cum, length: cum[cum.length - 1] };
+  const n = c.center.length, length = cum[cum.length - 1];
+  // Loop layout: fwd[0..n-1], arc[n..n+2], rev[n+3..2n+2], arc[2n+3..2n+5].
+  const arcs: RouteDef['arcs'] = [
+    [cum[n - 1], cum[n + 3], c.center[n - 1][0], c.center[n - 1][1]],
+    [cum[2 * n + 2], length, c.center[0][0], c.center[0][1]],
+  ];
+  return { id: c.id, limit: c.limit, center: c.center, lane, cum, length, arcs };
 }
 const ROUTES = CORRIDORS.map(buildRoute);
 const TRAFFIC_SEGMENTS = (() => {
@@ -1668,6 +1808,11 @@ const VEHICLE_SIZE: Record<TrafficKind, { length: number; width: number; accel: 
   suv: { length: 4.8, width: 1.98, accel: 2.3, brake: 4.8, cruise: 0.98 },
   delivery: { length: 4.7, width: 1.95, accel: 2.0, brake: 4.4, cruise: 0.86 },
 };
+// Footprint circumradius per kind: pair broadphase reach without
+// running SAT (or trig) on vehicles that cannot possibly touch.
+const VEHICLE_RAD: Record<TrafficKind, number> = Object.fromEntries(
+  Object.entries(VEHICLE_SIZE).map(([k, v]) =>
+    [k, Math.hypot(v.length / 2, v.width / 2)])) as Record<TrafficKind, number>;
 // Signalised junctions on the main road (visual heads at (±20, 53.5) in
 // city.ts; the carriageway centreline is z=57 there). These used to sit at
 // z=12, where no corridor runs, so no vehicle ever stopped for a light.
@@ -1720,6 +1865,7 @@ type AgentInternal = NPCAgent & {
   heroSlot: number; curAnim: string; curSpeed: number; seatIdx: number; floorY: number;
   crimeKind: '' | 'owner' | 'witness'; crimeTimer: number; crimeTarget: THREE.Vector3;
   stuckT: number; stuckX: number; stuckZ: number; wpT: number; wpDist: number; wpIdx: number;
+  velSm: number; pitchSm: number; prevFloorY: number;
 };
 export type TrafficAgent = {
   id: string;
@@ -1728,13 +1874,13 @@ export type TrafficAgent = {
   claimedUntil?: number;
 };
 export type StoppedTrafficInfo = {
-  id: string; kind: TrafficKind; x: number; z: number; yaw: number;
+  id: string; kind: TrafficKind; x: number; z: number; y: number; yaw: number;
   speed: number; color: string; distance: number;
 };
 type TrafficInternal = TrafficAgent & {
   routeDef: RouteDef; lateral: number; lateralTarget: number; stuckTimer: number; hornTimer: number;
   hornYield: number; priority: number; visualAcc: number; creepTimer: number; floorY?: number;
-  hx: number; hz: number; // cached heading sin/cos(yaw): dodge/crossing scans read it per agent
+  hx: number; hz: number; reverseTimer?: number; // cached heading sin/cos(yaw): dodge/crossing scans read it per agent
 };
 
 const EMPTY_ROUTE: TrafficInternal[] = [];
@@ -1762,9 +1908,9 @@ const PROGRESS_LINES: Record<string, string> = {
   'chi-lan': 'Chợ mình nghe hết rồi đó. Hai đứa làm được việc tốt, cả hẻm mừng cho hai đứa.',
   'mai': 'Mình nghe chuyện hai đứa rồi. Khoảnh khắc đẹp vậy phải chụp lại mới được.',
   'khoa': 'Nghe nói hai đứa vừa xử lý xong việc khó đó. Cần giao hàng gấp cứ gọi mình.',
-  'thao': 'Cảng cũng nghe tin hai đứa rồi. Làm việc chắc chắn vậy là tốt.',
+  'ong-tu': 'Cảng cũng nghe tin hai đứa rồi. Kho của ông luôn mở khi bà con cần.',
   'linh': 'Cả quảng trường đang kể chuyện hai đứa đó. Ngầu thật sự luôn!',
-  'vy': 'Nghe nói hai đứa vừa qua được thử thách khó. Thể lực vậy là đáng nể đó!',
+  'vy': 'Nghe nói hai đứa vừa qua được thử thách khó. Lái vậy mới đáng đua với mình!',
 };
 
 // Real seats in city.ts: [x, z, facingYaw, seatTopY, backOffset].
@@ -1863,6 +2009,7 @@ export class NPCSystem {
   private lastPlayerPos = new THREE.Vector3(0, 0, 40);
   private playerVel = new THREE.Vector3();
   private playerInVehicle = false;
+  private vehicleObstacles: readonly VehicleObstacle[] = [];
   private curRain = 0; private curPlayerSpeed = 0; // hoisted once per update (was per agent)
   private progress: NPCProgress = {};
   private lastHornAt = -1;
@@ -1891,6 +2038,8 @@ export class NPCSystem {
   setColliders(colliders: Collider[]) {
     this.colliderGrid.clear();
     for (const c of colliders) {
+      // Cache circumradius for overlap broadphase (life.ts reads it).
+      (c as { rad?: number }).rad = Math.hypot(c.hw, c.hd);
       if (c.y1 <= 0.32) continue; // step-over height (podium/dock lips)
       const x0 = Math.floor((c.x - c.hw - 0.35) / 24), x1 = Math.floor((c.x + c.hw + 0.35) / 24);
       const z0 = Math.floor((c.z - c.hd - 0.35) / 24), z1 = Math.floor((c.z + c.hd + 0.35) / 24);
@@ -1901,6 +2050,10 @@ export class NPCSystem {
         cell.push(c);
       }
     }
+    // Colliders arrive after the traffic pool is seeded: any active
+    // vehicle seeded inside a building/another vehicle retires to the
+    // checked density-spawn path instead of driving out through it.
+    if (this.traffic.length) this.retireOverlappedTraffic();
   }
   /** Returns the floor Y at pos when pos was not moved (caller reuses it
    *  instead of a second surfaceHeight query), else -1. */
@@ -1924,6 +2077,294 @@ export class NPCSystem {
       moved = true;
     }
     return -1;
+  }
+  /** Exact-footprint overlap count for a traffic vehicle at its current
+   *  placed position: static colliders (3x3 grid cells — the footprint
+   *  reaches past the centre cell), other active traffic, and external
+   *  vehicle obstacles. Route placement alone never checked any of
+   *  these, so lateral yields/creeps/spawns overlapped buildings and
+   *  parked cars ("xe xuyên nhà, xuyên xe"). */
+  private colliderScratch: Collider[] = [];
+  /** Broadphase static candidates for the footprint at its placed pose.
+   *  Only the grid cells the footprint actually reaches (usually 1,
+   *  max 2x2): colliders are registered in every cell their AABB
+   *  touches, so the old fixed 3x3 scan re-tested the same solids
+   *  up to 9 times per query. Returns the shared scratch array. */
+  private trafficStaticCandidates(t: TrafficInternal, margin = 0.03): Collider[] {
+    const cand = this.colliderScratch;
+    cand.length = 0;
+    if (!this.colliderGrid.size) return cand;
+    const pos = t.veh.group.position;
+    const rad = VEHICLE_RAD[t.veh.kind] + margin * 1.42;
+    const x0 = Math.floor((pos.x - rad) / 24), x1 = Math.floor((pos.x + rad) / 24);
+    const z0 = Math.floor((pos.z - rad) / 24), z1 = Math.floor((pos.z + rad) / 24);
+    for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+      const cell = this.colliderGrid.get((gx + 64) * 256 + (gz + 64));
+      if (!cell) continue;
+      for (const c of cell) {
+        if (cand.includes(c)) continue; // registered in several cells
+        const dx = c.x - pos.x, dz = c.z - pos.z;
+        const reach = rad + ((c as { rad?: number }).rad ?? Math.hypot(c.hw, c.hd));
+        if (dx * dx + dz * dz > reach * reach) continue;
+        cand.push(c);
+      }
+    }
+    return cand;
+  }
+  private trafficStaticOverlap(t: TrafficInternal, margin = 0.03): boolean {
+    const cand = this.trafficStaticCandidates(t, margin);
+    if (!cand.length) return false;
+    const pos = t.veh.group.position;
+    const size = VEHICLE_SIZE[t.veh.kind];
+    return vehicleOverlapsColliders(pos.x, pos.z, t.veh.group.rotation.y,
+      size.length, size.width, cand, t.floorY ?? pos.y, margin);
+  }
+  /** Static-hit flag from the most recent trafficOverlapCount, so
+   *  callers needing both never pay for a second static scan. */
+  private trafficStaticHit = false;
+  /** Exact-footprint overlap count. `limit` early-exits as soon as
+   *  the count exceeds it: most callers only compare against the
+   *  pre-step count, so lateral/binary tries that fail stop at the
+   *  first extra contact instead of scanning every vehicle. */
+  private trafficOverlapCount(t: TrafficInternal, margin = 0.03,
+    limit = Infinity): number {
+    const pos = t.veh.group.position;
+    const size = VEHICLE_SIZE[t.veh.kind];
+    const yaw = t.veh.group.rotation.y;
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const rad = VEHICLE_RAD[t.veh.kind] + margin * 1.42;
+    this.trafficStaticHit = this.trafficStaticOverlap(t, margin);
+    let count = this.trafficStaticHit ? 1 : 0;
+    if (count > limit) return count;
+    // Physics floors, not smoothed visual y: on a bridge/ramp the
+    // visual lag made a deck vehicle read as road-level (phantom
+    // hard stop) or a ramp queue read as separated (drive-in).
+    const myY = t.floorY ?? pos.y;
+    for (const o of this.activeTraffic) {
+      if (o === t) continue;
+      const op = o.veh.group.position;
+      const dx = op.x - pos.x, dz = op.z - pos.z;
+      if (dx > 6 || dx < -6 || dz > 6 || dz < -6) continue;
+      if (Math.abs((o.floorY ?? op.y) - myY) > 1.6) continue;
+      const reach = rad + VEHICLE_RAD[o.veh.kind];
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const oSize = VEHICLE_SIZE[o.veh.kind];
+      // Full margin for traffic pairs too: the old -0.65 turnaround
+      // graze allowance let bodies overlap up to 0.65m before contact
+      // counted ("xuyên xe" at every arc crossing). A crossing arc
+      // now hard-stops/yields like any other contact.
+      if (vehiclePairOverlapsFwd(pos.x, pos.z, fx, fz,
+        size.length, size.width,
+        op.x, op.z, o.veh.group.rotation.y, oSize.length, oSize.width,
+        margin) && ++count > limit)
+        return count;
+    }
+    for (const o of this.vehicleObstacles) {
+      const dx = o.x - pos.x, dz = o.z - pos.z;
+      if (dx > 7 || dx < -7 || dz > 7 || dz < -7) continue;
+      if (Math.abs(o.y - myY) > 1.6) continue;
+      const reach = rad + Math.hypot(o.length / 2, o.width / 2);
+      if (dx * dx + dz * dz > reach * reach) continue;
+      if (vehiclePairOverlapsFwd(pos.x, pos.z, fx, fz,
+        size.length, size.width,
+        o.x, o.z, o.yaw, o.length, o.width, margin)
+        && ++count > limit) return count;
+    }
+    return count;
+  }
+  /** Deepest exact-footprint penetration at the placed pose (<=0 clear),
+   *  across statics, traffic pairs and external obstacles. The hard stop
+   *  used to compare only contact COUNT before/after a step: a vehicle
+   *  already overlapped (seeded in, rammed, spawned at a junction) kept
+   *  count 1 while driving the whole length of a building or through
+   *  another vehicle ("xuyên nhà, xuyên xe"). Depth is the invariant:
+   *  an overlapped vehicle may only move where depth does not grow.
+   *  Only computed when a contact already exists or a lateral shift is
+   *  being swept — never on the clear-path hot loop. */
+  private trafficPenetration(t: TrafficInternal, margin = 0.03): number {
+    const pos = t.veh.group.position;
+    const size = VEHICLE_SIZE[t.veh.kind];
+    const yaw = t.veh.group.rotation.y;
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const hl = size.length / 2 + margin, hw = size.width / 2 + margin;
+    const myY = t.floorY ?? pos.y;
+    let best = 0;
+    const pairDepth = (ox: number, oz: number, oyaw: number,
+      olen: number, owid: number) => {
+      const ofx = Math.sin(oyaw), ofz = Math.cos(oyaw);
+      const dx = pos.x - ox, dz = pos.z - oz;
+      let depth = Infinity;
+      for (let ai = 0; ai < 4; ai++) {
+        const ax = ai === 0 ? fx : ai === 1 ? -fz : ai === 2 ? ofx : -ofz;
+        const az = ai === 0 ? fz : ai === 1 ? fx : ai === 2 ? ofz : ofx;
+        const ra = hl * Math.abs(ax * fx + az * fz)
+          + hw * Math.abs(ax * -fz + az * fx);
+        const rb = (olen / 2) * Math.abs(ax * ofx + az * ofz)
+          + (owid / 2) * Math.abs(ax * -ofz + az * ofx);
+        const overlap = ra + rb - Math.abs(dx * ax + dz * az);
+        if (overlap <= 0) return;
+        if (overlap < depth) depth = overlap;
+      }
+      if (depth > best) best = depth;
+    };
+    for (const c of this.trafficStaticCandidates(t, margin)) {
+      if (myY > c.y1 || myY + 1.7 <= c.y0) continue;
+      const dx = pos.x - c.x, dz = pos.z - c.z;
+      if (c.r !== undefined) {
+        const cu = -(dx * fx + dz * fz), cv = dx * fz - dz * fx;
+        const pu = Math.max(-hl, Math.min(hl, cu));
+        const pv = Math.max(-hw, Math.min(hw, cv));
+        const du = cu - pu, dv = cv - pv, d2 = du * du + dv * dv;
+        const pen = d2 > 1e-9 ? c.r - Math.sqrt(d2)
+          : Math.min(hl + c.r - Math.abs(cu), hw + c.r - Math.abs(cv));
+        if (pen > best) best = pen;
+        continue;
+      }
+      const cux = c.obb ? c.obb.ux : 1, cuz = c.obb ? c.obb.uz : 0;
+      const chl = c.obb ? c.obb.hl : c.hw, chw = c.obb ? c.obb.hw : c.hd;
+      let depth = Infinity, clear = false;
+      for (let ai = 0; ai < 4; ai++) {
+        const ax = ai === 0 ? fx : ai === 1 ? -fz : ai === 2 ? cux : -cuz;
+        const az = ai === 0 ? fz : ai === 1 ? fx : ai === 2 ? cuz : cux;
+        const ra = hl * Math.abs(ax * fx + az * fz)
+          + hw * Math.abs(ax * -fz + az * fx);
+        const rb = chl * Math.abs(ax * cux + az * cuz)
+          + chw * Math.abs(ax * -cuz + az * cux);
+        const overlap = ra + rb - Math.abs(dx * ax + dz * az);
+        if (overlap <= 0) { clear = true; break; }
+        if (overlap < depth) depth = overlap;
+      }
+      if (!clear && depth > best) best = depth;
+    }
+    const rad = VEHICLE_RAD[t.veh.kind] + margin * 1.42;
+    for (const o of this.activeTraffic) {
+      if (o === t) continue;
+      const op = o.veh.group.position;
+      const dx = op.x - pos.x, dz = op.z - pos.z;
+      if (dx > 6 || dx < -6 || dz > 6 || dz < -6) continue;
+      if (Math.abs((o.floorY ?? op.y) - myY) > 1.6) continue;
+      const reach = rad + VEHICLE_RAD[o.veh.kind];
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const oSize = VEHICLE_SIZE[o.veh.kind];
+      pairDepth(op.x, op.z, o.veh.group.rotation.y, oSize.length, oSize.width);
+    }
+    for (const o of this.vehicleObstacles) {
+      const dx = o.x - pos.x, dz = o.z - pos.z;
+      if (dx > 7 || dx < -7 || dz > 7 || dz < -7) continue;
+      if (Math.abs(o.y - myY) > 1.6) continue;
+      const reach = rad + Math.hypot(o.length / 2, o.width / 2);
+      if (dx * dx + dz * dz > reach * reach) continue;
+      pairDepth(o.x, o.z, o.yaw, o.length, o.width);
+    }
+    return best;
+  }
+  /** Instant lateral shift candidate (static-avoid / deadlock / reverse
+   *  escape), swept in <=0.3m increments: endpoint-only checks let a
+   *  narrow vehicle pop clean through a roadside tree / bike flank
+   *  between the two clear poses. Intermediate poses may not exceed
+   *  the worse of the pre-step and candidate contact count/depth —
+   *  shifting AWAY from the contact that triggered the try only ever
+   *  reduces depth along the way, crossing a second body spikes it.
+   *  Leaves the vehicle at the shifted pose; caller restores on reject.
+   *  Returns the endpoint overlap count (prevCount+1 when swept-blocked). */
+  private trafficLateralTry(t: TrafficInternal, off: number, prevYaw: number,
+    dt: number, prevCount: number, prevDepth: number,
+    candCount: number, candDepth: number): number {
+    const baseLateral = t.lateral;
+    const maxCount = Math.max(prevCount, candCount);
+    const maxDepth = Math.max(prevDepth, candDepth) + 0.02;
+    const steps = Math.max(1, Math.ceil(Math.abs(off) / 0.3));
+    for (let i = 1; i <= steps; i++) {
+      t.lateral = baseLateral + off * i / steps;
+      this.placeVehicle(t, dt);
+      t.veh.group.rotation.y = prevYaw + clamp(
+        ((t.veh.group.rotation.y - prevYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI,
+        -dt * 1.15, dt * 1.15);
+      const n = this.trafficOverlapCount(t, 0.03,
+        i === steps ? prevCount : maxCount);
+      if (i === steps) {
+        if (n > prevCount) return n;
+        if (prevCount > 0 && this.trafficPenetration(t) > prevDepth + 0.0015)
+          return prevCount + 1;
+        return n;
+      }
+      if (n > maxCount) return prevCount + 1;
+      if (n > 0 && this.trafficPenetration(t) > maxDepth)
+        return prevCount + 1;
+    }
+    return prevCount + 1; // unreachable: steps >= 1
+  }
+  /** Retire active traffic that starts overlapped (initial seeding,
+   *  setSeed teleport, colliders arriving after build): density
+   *  management respawns it far from the player through the checked
+   *  spawn path instead of it driving out through the other body.
+   *  Deterministic in pool order (setSeed must match across clients):
+   *  the first vehicle of an overlapping set keeps its spot. */
+  private retireOverlappedTraffic() {
+    const kept: TrafficInternal[] = [];
+    for (const t of this.traffic as TrafficInternal[]) {
+      if (!t.active) continue;
+      this.activeTraffic = kept;
+      if (this.trafficOverlapCount(t, 0, 0) > 0) {
+        t.active = false; t.retiring = false; t.veh.speed = 0;
+        t.veh.group.visible = false;
+      } else kept.push(t);
+    }
+    this.activeTraffic = kept;
+  }
+  /** Is the corridor directly behind this traffic vehicle clear
+   *  enough to reverse into? Deadlock reverse used to back up blind:
+   *  into the queued follower, a parked/player car, or a pedestrian
+   *  standing at the rear bumper. Statics behind are covered by the
+   *  hard overlap stop on the reverse step itself. */
+  private trafficRearClear(t: TrafficInternal, playerPos: THREE.Vector3): boolean {
+    const pos = t.veh.group.position;
+    const size = VEHICLE_SIZE[t.veh.kind];
+    const yaw = t.veh.group.rotation.y;
+    const hx = Math.sin(yaw), hz = Math.cos(yaw);
+    const blocked = (ox: number, oz: number, olen: number, owid: number,
+      gapMin: number) => {
+      const dx = ox - pos.x, dz = oz - pos.z;
+      const behind = -(dx * hx + dz * hz) - (size.length + olen) / 2;
+      const lateral = Math.abs(dx * hz - dz * hx);
+      return behind > -0.5 && behind < gapMin
+        && lateral < (size.width + owid) / 2 + 0.3;
+    };
+    // Broadphase: a blocker must sit within ~5.4m centre distance
+    // (half lengths + gap), so far vehicles/agents never reach the
+    // corridor math. Agent cells scanned only where the rear
+    // corridor can reach (pos +-4m, usually one 26m cell).
+    for (const o of this.activeTraffic) {
+      if (o === t) continue;
+      const op = o.veh.group.position;
+      const dx = op.x - pos.x, dz = op.z - pos.z;
+      if (dx > 6 || dx < -6 || dz > 6 || dz < -6) continue;
+      if (Math.abs(op.y - pos.y) > 1.6) continue;
+      const oSize = VEHICLE_SIZE[o.veh.kind];
+      if (blocked(op.x, op.z, oSize.length, oSize.width, 0.55)) return false;
+    }
+    for (const o of this.vehicleObstacles) {
+      const dx = o.x - pos.x, dz = o.z - pos.z;
+      if (dx > 7 || dx < -7 || dz > 7 || dz < -7) continue;
+      if (Math.abs(o.y - pos.y) > 1.6) continue;
+      if (blocked(o.x, o.z, o.length, o.width, 0.55)) return false;
+    }
+    if (Math.abs(playerPos.y - pos.y) <= 1.6
+      && blocked(playerPos.x, playerPos.z, 0.9, 0.9, 0.8)) return false;
+    const x0 = Math.floor((pos.x - 4) / 26), x1 = Math.floor((pos.x + 4) / 26);
+    const z0 = Math.floor((pos.z - 4) / 26), z1 = Math.floor((pos.z + 4) / 26);
+    for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+      const cell = this.agentGrid.get((gx + 64) * 128 + (gz + 64));
+      if (!cell) continue;
+      for (const a of cell) {
+        const ap = a.char.group.position;
+        const dx = ap.x - pos.x, dz = ap.z - pos.z;
+        if (dx > 5 || dx < -5 || dz > 5 || dz < -5) continue;
+        if (Math.abs(ap.y - pos.y) > 1.6) continue;
+        if (blocked(ap.x, ap.z, 0.7, 0.7, 0.8)) return false;
+      }
+    }
+    return true;
   }
   // Reused per-update working lists (no per-frame filter/map allocation):
   // active traffic for dodge/crossing scans, agents near the player for
@@ -1977,6 +2418,7 @@ export class NPCSystem {
         heroSlot: -1, curAnim: 'idle', curSpeed: 0, seatIdx: -1,
         crimeKind: '', crimeTimer: 0, crimeTarget: new THREE.Vector3(), floorY: spawnY,
         stuckT: 0, stuckX: spawnAt[0], stuckZ: spawnAt[1], wpT: 0, wpDist: Infinity, wpIdx: -1,
+        velSm: 0, pitchSm: 0, prevFloorY: spawnY,
       };
       char.group.rotation.y = agent.faceYaw;
       this.agents.push(agent);
@@ -2023,6 +2465,10 @@ export class NPCSystem {
         yield* ck();
       }
     }
+    // Seeded s-jitter across shared junctions can start two active
+    // vehicles inside each other (screenshot overlap): retire the
+    // later one; density respawn is spacing/overlap-checked.
+    this.retireOverlappedTraffic();
     // Menu / first-frame culling. NPC sim does not run in the menu, so
     // without this every one of the 96 agents + 18 active vehicles was
     // visible-flagged in the menu orbit view (measured 274 draw calls of
@@ -2058,6 +2504,9 @@ export class NPCSystem {
       t.floorY = undefined; // teleported: re-derive floor at the new spot
       this.placeVehicle(t);
     });
+    // Random re-seeding landed active vehicles inside each other at
+    // shared junctions; retire those to checked density respawn.
+    this.retireOverlappedTraffic();
   }
   setProgress(progress: NPCProgress) { this.progress = progress; }
 
@@ -2166,6 +2615,7 @@ export class NPCSystem {
       : agentOrId) as AgentInternal | undefined;
     if (!a) return '';
     if (context?.progress) this.progress = context.progress;
+    if (context?.vehicleObstacles) this.vehicleObstacles = context.vehicleObstacles;
     // Always recompose at talk time: the pending line was composed for
     // def.lines sync and can be stale re weather/time/activity/talks.
     const line = this.composeLine(a, this.lastTime >= 0 ? this.lastTime : 12, this.lastWeather);
@@ -2233,7 +2683,7 @@ export class NPCSystem {
       const p = t.veh.group.position;
       const distance = Math.hypot(p.x - pos.x, p.z - pos.z);
       if (distance > radius) continue;
-      out.push({ id: t.id, kind: t.veh.kind, x: p.x, z: p.z,
+      out.push({ id: t.id, kind: t.veh.kind, x: p.x, z: p.z, y: p.y,
         yaw: t.veh.group.rotation.y, speed: t.veh.speed,
         color: t.veh.color, distance });
     }
@@ -2246,7 +2696,7 @@ export class NPCSystem {
     const t = (this.traffic as TrafficInternal[]).find(x => x.id === id);
     if (!t) return null;
     const p = t.veh.group.position;
-    const info: StoppedTrafficInfo = { id: t.id, kind: t.veh.kind, x: p.x, z: p.z,
+    const info: StoppedTrafficInfo = { id: t.id, kind: t.veh.kind, x: p.x, z: p.z, y: p.y,
       yaw: t.veh.group.rotation.y, speed: t.veh.speed, color: t.veh.color, distance: 0 };
     t.claimedUntil = this.simTime + Math.max(30, seconds);
     t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
@@ -2350,6 +2800,7 @@ export class NPCSystem {
 
   private updateAgent(a: AgentInternal, dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
     const pos = a.char.group.position;
+    const startX = pos.x, startZ = pos.z;
     const pdx = pos.x - playerPos.x, pdz = pos.z - playerPos.z;
     const distPlayer = Math.sqrt(pdx * pdx + pdz * pdz);
     const rain = this.curRain;
@@ -2486,7 +2937,8 @@ export class NPCSystem {
     const waypoint = a.path[a.pathIdx];
     if (fleeing || (a.reactKind === 'startle' && a.reactTimer > 0.45)) {
       moveSpeed = fleeing ? 3.3 : 1.9;
-      pos.addScaledVector(a.avoid, moveSpeed * dt);
+      a.velSm = distPlayer < 45 ? a.velSm + clamp(moveSpeed - a.velSm, -8 * dt, 14 * dt) : moveSpeed;
+      pos.addScaledVector(a.avoid, a.velSm * dt);
       a.faceYaw = Math.atan2(a.avoid.x, a.avoid.z);
       moving = true; anim = 'walk';
     } else if (a.crimeKind === 'owner' && a.crimeTimer > 0) {
@@ -2494,7 +2946,9 @@ export class NPCSystem {
       const d = _to.length();
       a.faceYaw = Math.atan2(playerPos.x - pos.x, playerPos.z - pos.z);
       if (d > 2.35) {
-        moveSpeed = 3.15; pos.addScaledVector(_to.normalize(), Math.min(d - 2.2, moveSpeed * dt));
+        moveSpeed = 3.15;
+        a.velSm += clamp(moveSpeed - a.velSm, -8 * dt, 10 * dt);
+        pos.addScaledVector(_to.normalize(), Math.min(d - 2.2, a.velSm * dt));
         moving = true; anim = 'walk';
       } else anim = 'work'; // shouting/gesturing at the thief, no combat model
     } else if (!reacting && waypoint) {
@@ -2545,7 +2999,14 @@ export class NPCSystem {
           if (distPlayer < 2.1 && playerSpeed > 0.6)
             _tmp.addScaledVector(_tmp2.set(pos.x - playerPos.x, 0, pos.z - playerPos.z).normalize(), 1.1);
           _tmp.normalize();
-          pos.addScaledVector(_tmp, Math.min(d, moveSpeed * dt));
+          // Accel/decel smoothing: velocity used to step 0->full in one
+          // frame while legs blended in (glide start, march-in-place stop).
+          // Near-player only: far-agent trajectory timing is what the
+          // traffic yield/reverse logic is tuned against (smoothing it
+          // re-knotted the oldtown junction, maxWait 39 s in world-sim).
+          a.velSm = distPlayer < 45
+            ? a.velSm + clamp(moveSpeed - a.velSm, -7 * dt, 5 * dt) : moveSpeed;
+          pos.addScaledVector(_tmp, Math.min(d, a.velSm * dt));
           a.faceYaw = Math.atan2(_tmp.x, _tmp.z);
           moving = true; anim = 'walk';
         } else {
@@ -2555,11 +3016,13 @@ export class NPCSystem {
       }
     }
     if (!moving) {
+      a.velSm = Math.max(0, a.velSm - 6 * dt);
       if (a.activity === 'sleep') anim = 'sleep';
-      else if (reacting) anim = a.reactKind === 'talk' ? 'work' : 'idle';
+      else if (reacting) anim = a.reactKind === 'talk' ? 'work'
+        : a.reactKind === 'greet' ? 'greet' : 'idle';
       else anim = a.anim;
     }
-    a.curAnim = anim; a.curSpeed = moving ? moveSpeed : 0;
+    a.curAnim = anim; a.curSpeed = moving ? moveSpeed : 0; // refined below
     a.state = moving && Math.hypot(a.target.x - pos.x, a.target.z - pos.z) > 20 ? 'commute' : a.activity;
     // Stuck recovery: walking into a collider pocket/furniture push-out
     // loop left agents marching in place forever (two sleepers never
@@ -2600,7 +3063,31 @@ export class NPCSystem {
     }
     a.floorY = surfY >= 0 ? surfY : surfaceHeight(pos.x, pos.z, a.floorY);
     pos.y = stepVisualY(pos.y, a.floorY, dt);
-    a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw, dt * (fleeing ? 9 : 4.5));
+    // Measured ground speed (post-collider displacement): gait phase is
+    // distance-locked to this, so separation pushes, collider slides and
+    // accel ramps cannot skate. Intended-fast but barely moving = blocked
+    // against a collider: stop marching in place.
+    const disp = Math.hypot(pos.x - startX, pos.z - startZ);
+    const actualSpeed = dt > 0 && disp < 2.5 ? disp / dt : 0;
+    if (anim === 'walk' && a.velSm > 0.5 && actualSpeed < 0.10) anim = 'idle';
+    a.curAnim = anim;
+    a.curSpeed = moving ? actualSpeed : 0;
+    let yawErr = a.faceYaw - a.char.group.rotation.y;
+    while (yawErr > Math.PI) yawErr -= Math.PI * 2;
+    while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+    // Proportional turn rate: constant-rate yaw pivoted like a turret and
+    // snapped at small errors; body also lagged the instant velocity
+    // direction change at waypoints (sideways slide).
+    a.char.group.rotation.y = angleLerp(a.char.group.rotation.y, a.faceYaw,
+      dt * (fleeing ? 9 : 2.4 + 3.4 * Math.min(1, Math.abs(yawErr))));
+    // Slope pitch from floor rise over distance travelled (free: no extra
+    // surface queries); upright bodies on the pass/beach slopes sank the
+    // downhill foot and floated the uphill one.
+    const slopeTarget = moving && disp > 0.02
+      ? clamp(Math.atan((a.floorY - a.prevFloorY) / disp) * 0.55, -0.16, 0.16) : 0;
+    a.pitchSm += (slopeTarget - a.pitchSm) * Math.min(1, dt * 3);
+    a.prevFloorY = a.floorY;
+    a.char.group.rotation.x = anim === 'sit' ? 0 : a.pitchSm;
 
     // Indoors at night: sleepers at home are hidden unless the player is at
     // the door (then they stand there, talkable, instead of lying in street).
@@ -2633,7 +3120,11 @@ export class NPCSystem {
       a.animAcc += dt;
       const stride = level >= 3 ? 3 : distPlayer < 45 ? 1 : distPlayer < 90 ? 2 : 3;
       if ((this.frame + a.framePhase) % stride === 0) {
-        a.char.update(Math.min(0.12, a.animAcc), anim, Math.max(0.8, moveSpeed || a.speed));
+        // dt cap 0.25 (was 0.12): at low fps the capped phase lagged the
+        // distance actually travelled and the feet skated to catch up.
+        a.char.update(Math.min(0.25, a.animAcc), anim,
+          anim === 'walk' ? actualSpeed : a.speed,
+          Math.min(1, rain / 1.5), clamp(yawErr, -1, 1));
         a.animAcc = 0;
       }
     }
@@ -2705,7 +3196,10 @@ export class NPCSystem {
           // inside another route's traffic at the shared point.
           || o.veh.group.position.distanceTo(t.veh.group.position) < 14));
         if (crowded) continue;
+        // Never activate inside a building / parked car / traffic OBB.
+        if (this.trafficOverlapCount(t, 0.15, 0) > 0) continue;
         t.active = true; t.retiring = false;
+        this.activeTraffic.push(t); // next candidate's overlap check sees it
         t.veh.speed = t.speed * 0.7;
         t.veh.group.visible = true;
         active++;
@@ -2723,7 +3217,7 @@ export class NPCSystem {
     }
   }
 
-  private updateTraffic(dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number) {
+  private updateTraffic(dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality: number, rebuildAgents = true) {
     const traffic = this.traffic as TrafficInternal[];
     const rain = this.curRain;
     const night = time > 18.4 || time < 5.2;
@@ -2738,16 +3232,20 @@ export class NPCSystem {
     }
     const congestion = clamp(1 - Math.max(0, this.trafficTarget - 16) * 0.012, 0.78, 1);
     // Agent obstacle grid (26m cells, reused arrays): each vehicle used to
-    // scan all 96 agents; now it checks its 3x3 neighbourhood only.
-    const crowdTierMaxG = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
-    for (const cell of this.agentGrid.values()) cell.length = 0;
-    for (const a of this.agents as AgentInternal[]) {
-      if (a.crowdTier > crowdTierMaxG || a.homeHidden) continue;
-      const ap = a.char.group.position;
-      const key = (Math.floor(ap.x / 26) + 64) * 128 + (Math.floor(ap.z / 26) + 64);
-      let cell = this.agentGrid.get(key);
-      if (!cell) { cell = []; this.agentGrid.set(key, cell); }
-      cell.push(a);
+    // scan all 96 agents; now it checks nearby cells only. Agents do
+    // not move during traffic substeps, so the grid is built once per
+    // NPC update, not once per traffic substep.
+    if (rebuildAgents) {
+      const crowdTierMaxG = quality >= 0.95 ? 2 : quality >= 0.75 ? 1 : 0;
+      for (const cell of this.agentGrid.values()) cell.length = 0;
+      for (const a of this.agents as AgentInternal[]) {
+        if (a.crowdTier > crowdTierMaxG || a.homeHidden) continue;
+        const ap = a.char.group.position;
+        const key = (Math.floor(ap.x / 26) + 64) * 128 + (Math.floor(ap.z / 26) + 64);
+        let cell = this.agentGrid.get(key);
+        if (!cell) { cell = []; this.agentGrid.set(key, cell); }
+        cell.push(a);
+      }
     }
     // Leader lookup per route by arc-length (wrap-around gap).
     // Reused route lists (no per-frame Map/array GC): refill + sort in place.
@@ -2777,6 +3275,7 @@ export class NPCSystem {
       let leaderGap = Infinity;
       let pedBlock = false;
       let priorityCreep = false;
+      let lightStop = false;
       t.lateralTarget = isBike ? 0.55 : 0;
 
       // Curve ahead: slow for heading change within braking distance.
@@ -2828,7 +3327,7 @@ export class NPCSystem {
         const state = trafficLightState(light.group, this.simTime);
         if (state === 'red' || (state === 'amber' && forward > (t.veh.speed * t.veh.speed) / (2 * size.brake) * 0.8 + 2)) {
           desired = Math.min(desired, Math.sqrt(2 * size.brake * 0.72 * Math.max(0, forward)));
-          if (forward < 9) brakeReason = true;
+          if (forward < 9) { brakeReason = true; lightStop = true; }
         }
       }
 
@@ -2849,9 +3348,11 @@ export class NPCSystem {
       };
       scanObstacle(playerPos.x, playerPos.z, this.playerInVehicle ? 2.4 : 1.1);
       {
-        const cx = Math.floor(pos.x / 26), cz = Math.floor(pos.z / 26);
-        for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-          const cell = this.agentGrid.get((cx + i + 64) * 128 + (cz + j + 64));
+        // Only cells the 26m obstacle box reaches (often 2x2, not 3x3).
+        const x0 = Math.floor((pos.x - 26) / 26), x1 = Math.floor((pos.x + 26) / 26);
+        const z0 = Math.floor((pos.z - 26) / 26), z1 = Math.floor((pos.z + 26) / 26);
+        for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+          const cell = this.agentGrid.get((gx + 64) * 128 + (gz + 64));
           if (!cell) continue;
           for (const a of cell) {
             const ap = a.char.group.position;
@@ -2891,6 +3392,25 @@ export class NPCSystem {
         }
       }
 
+      // External vehicles (parked/player/police/rival) ahead in lane:
+      // brake and queue behind them like traffic. Without this the
+      // hard overlap stop below was the only thing between a route
+      // vehicle and a parked car, at contact distance.
+      for (const o of this.vehicleObstacles) {
+        if (Math.abs(o.x - pos.x) > 30 || Math.abs(o.z - pos.z) > 30) continue;
+        if (Math.abs(o.y - pos.y) > 1.6) continue;
+        _to.set(o.x - pos.x, 0, o.z - pos.z);
+        const ahead = _to.dot(_dir) - (size.length + o.length) / 2;
+        const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
+        if (ahead > -0.5 && ahead < 28 && lateral < (size.width + o.width) / 2 + 0.4) {
+          nearestAheadGap = Math.min(nearestAheadGap, ahead);
+          desired = Math.min(desired,
+            Math.sqrt(2 * size.brake * 0.85 * Math.max(0, ahead - 1.4)));
+          if (ahead < 10) brakeReason = true;
+          if (ahead < 3) pedBlock = true; // creep must not push into it
+        }
+      }
+
       // Junction yielding to crossing traffic (deterministic priority,
       // with creep timeout so two polite drivers never deadlock).
       for (const o of this.activeTraffic) {
@@ -2907,6 +3427,53 @@ export class NPCSystem {
           if (ahead < 6.5) brakeReason = true;
         } else if (ahead > 0.5 && ahead < 6 && o.veh.speed <= 0.9 && o.priority < t.priority) {
           desired = Math.min(desired, 1.6); // creep past stopped crossing traffic, no deadlock
+        }
+      }
+
+      // Turnaround-arc entry yield: a U-turn crosses the opposing
+      // lane — on through streets (main arc on the oldtown street,
+      // oldtown arc on the main road) that lane carries another
+      // corridor's through traffic, which the oncoming-lane
+      // exemptions above never brake for. Entering the arc against
+      // an approaching through vehicle wedged both nose-to-nose in
+      // the exit lane. Yield in the entry lane until the conflict
+      // zone is clear; once committed (nose at the arc) keep going.
+      // (Termini that sat on another route's lane apex — main east
+      // on the coast route, port east sharing the coast arc — were
+      // moved off the junction instead: no yield rule can clear an
+      // arc whose exit lane is another route's through lane.)
+      for (const arc of t.routeDef.arcs) {
+        let toEntry = arc[0] - t.s;
+        if (toEntry < 0) toEntry += t.routeDef.length;
+        if (toEntry > 18) continue; // includes already-in-arc (toEntry ~length)
+        const stopDist = toEntry - size.length / 2 - 0.7;
+        if (stopDist < 0.4) continue; // committed to the arc
+        for (const o of this.activeTraffic) {
+          if (o === t) continue;
+          // Only opposing-lane traffic: that is the lane the arc
+          // crosses. Same-direction vehicles are the queue in this
+          // lane, and perpendicular crossing traffic (coast route at
+          // the main terminus) must yield to the committed arc via
+          // the junction rule — yielding the entry queue to it here
+          // parked the queue across its path and deadlocked both.
+          if (o.hx * _dir.x + o.hz * _dir.z > -0.55) continue;
+          const op = o.veh.group.position;
+          const dx = arc[2] - op.x, dz = arc[3] - op.z;
+          const distC = Math.hypot(dx, dz);
+          if (distC > 18) continue;
+          const closing = distC > 0.01
+            ? (o.hx * dx + o.hz * dz) / distC * o.veh.speed : 0;
+          const occupied = distC < 8;
+          const approaching = closing > 0.8 && distC / closing < 2.7;
+          if (!occupied && !approaching) continue;
+          if (o.veh.speed <= 0.35 && t.wait > 6 && t.priority < o.priority) {
+            priorityCreep = true; // both stopped yielding: arbitrate
+            continue;
+          }
+          desired = Math.min(desired,
+            Math.sqrt(2 * size.brake * 0.8 * Math.max(0, stopDist - 0.4)));
+          if (stopDist < 7) brakeReason = true;
+          break;
         }
       }
 
@@ -2930,25 +3497,249 @@ export class NPCSystem {
         if (!pedBlock && leaderGap > 2.5) desired = Math.max(desired, 1.15);
       }
 
+      // Queue-wide deadlock reverse: a long-stopped queue (not at a
+      // red light) backs up together so the junction leader can clear.
+      if (t.wait > 10 && nearestAheadGap < 7 && !lightStop
+        && (t.reverseTimer ?? 0) <= 0
+        && this.trafficRearClear(t, playerPos)) t.reverseTimer = 2.6;
+      // Deadlock reverse (armed below after a long hard stop): back
+      // out of the junction at walking pace to break the wait cycle.
+      // Rear corridor re-checked every step: a follower/player/ped
+      // closing in behind cancels the reverse instead of being hit.
+      if ((t.reverseTimer ?? 0) > 0) {
+        if (!this.trafficRearClear(t, playerPos)) {
+          t.reverseTimer = 0; desired = Math.min(desired, 0);
+        } else {
+          t.reverseTimer = (t.reverseTimer ?? 0) - dt;
+          desired = -1.2; brakeReason = true; t.creepTimer = 0;
+          // Back out along the lane centre: a creep/lateral offset
+          // held during reverse sweeps the body sideways into the
+          // crossing vehicle the reverse is trying to clear.
+          t.lateralTarget = isBike ? 0.55 : 0;
+        }
+      }
       // Longitudinal control with accel/brake limits (gentler in rain).
       t.desired = desired;
       const dv = desired - t.veh.speed;
       const rate = dv > 0 ? size.accel * (rain > 0 ? 0.72 : 1) : size.brake * (rain > 0 ? 0.85 : 1);
       t.veh.speed += clamp(dv, -rate * dt, rate * dt);
-      if (t.veh.speed < 0.02 && desired < 0.05) t.veh.speed = 0;
+      if (t.veh.speed < 0.02 && desired >= 0 && desired < 0.05) t.veh.speed = 0;
       t.braking = brakeReason || dv < -1.4;
+      const waitBefore = t.wait;
       t.wait = t.veh.speed < 0.3 ? t.wait + dt : 0;
-      t.s = (t.s + t.veh.speed * dt) % t.routeDef.length;
-      t.lateral += clamp(t.lateralTarget - t.lateral, -dt * 1.5, dt * 1.5);
-
+      const prevS = t.s, prevLateral = t.lateral;
       const prevYaw = t.veh.group.rotation.y;
-      this.placeVehicle(t, dt);
-      let dy = t.veh.group.rotation.y - prevYaw;
-      while (dy > Math.PI) dy -= Math.PI * 2;
-      while (dy < -Math.PI) dy += Math.PI * 2;
-      t.veh.group.rotation.y = prevYaw + clamp(dy, -dt * 1.15, dt * 1.15);
+      const stepS = t.veh.speed * dt;
+      const latDelta = clamp(t.lateralTarget - t.lateral, -dt * 1.5, dt * 1.5);
+      // Stationary fast path: a stopped vehicle with no lateral
+      // shift does not change pose, so prev/candidate overlap counts
+      // are identical by construction. Queues/lights park most of
+      // the fleet here; the old code paid 2+ full overlap scans per
+      // stopped vehicle per substep for that identity.
+      // ...but only once yaw has aligned to the route tangent: a
+      // vehicle stopped mid-arc still rotates toward alignment each
+      // step (overlap-checked below), and freezing that rotation
+      // wedged turnaround knots shut.
+      let stationary = stepS === 0 && latDelta === 0;
+      if (stationary) {
+        routePoint(t.routeDef, t.s, _tmp, _tmp2);
+        let dy = Math.atan2(_tmp2.x, _tmp2.z) - prevYaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        if (Math.abs(dy) > 0.01) stationary = false;
+      }
+      // A stationary vehicle can still BECOME overlapped (player parks
+      // into it, spawn overlap at rest): the fast path assumed count 0
+      // forever and it sat inside the other body indefinitely. Stagger
+      // one overlap scan per stopped vehicle per ~30 frames (perf:
+      // ~1 scan/substep for the whole parked fleet); overlapped at
+      // rest arms the reverse escape when the rear corridor is clear.
+      if (stationary && (this.frame + t.priority) % 30 === 0
+        && this.trafficOverlapCount(t) > 0) {
+        if (pos.distanceTo(playerPos) > 70) {
+          t.active = false; t.retiring = false; t.veh.speed = 0;
+          t.veh.group.visible = false; continue;
+        }
+        if (t.wait > 2 && (t.reverseTimer ?? 0) <= 0
+          && this.trafficRearClear(t, playerPos)) t.reverseTimer = 1.2;
+      }
+      const prevOverlaps = stationary ? 0 : this.trafficOverlapCount(t);
+      // Depth invariant for already-overlapped vehicles (see
+      // trafficPenetration): count alone let them drive through.
+      const prevDepth = prevOverlaps > 0 ? this.trafficPenetration(t) : 0;
+      // Spawned/seeded overlapped far from the player: retire hidden
+      // instead of driving out through the other vehicle in view later.
+      if (prevOverlaps > 0 && pos.distanceTo(playerPos) > 70) {
+        t.active = false; t.retiring = false; t.veh.speed = 0;
+        t.veh.group.visible = false; continue;
+      }
+      // Far-away wait-cycle knot (turnaround arc vs through lane):
+      // with reverse no longer exempt from the hard stop, a knot
+      // 85m+ from the player can cycle for minutes invisibly and
+      // starve the whole corridor. Recycle the longest-waiting
+      // vehicle through density management (respawn is spacing-
+      // and overlap-checked) instead of backing through bodies.
+      // Near the player the physical escapes above must resolve it.
+      if (t.wait > 40 && pos.distanceTo(playerPos) > 85) {
+        t.active = false; t.retiring = false; t.veh.speed = 0;
+        t.wait = 0; t.reverseTimer = 0;
+        t.veh.group.visible = false; continue;
+      }
+      if (!stationary) {
+      t.s = (t.s + stepS) % t.routeDef.length;
+      t.lateral += latDelta;
+      const placeAt = (frac: number) => {
+        t.s = ((prevS + stepS * frac) % t.routeDef.length
+          + t.routeDef.length) % t.routeDef.length;
+        t.lateral = prevLateral + latDelta * frac;
+        this.placeVehicle(t, dt);
+        let dy = t.veh.group.rotation.y - prevYaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        t.veh.group.rotation.y = prevYaw + clamp(dy, -dt * 1.15, dt * 1.15) * frac;
+      };
+      // Swept lateral candidate (see trafficLateralTry). candCount/
+      // candDepth describe the un-shifted candidate pose, computed by
+      // the branch that triggers the try.
+      let candDepth = prevDepth;
+      const lateralTry = (off: number) => this.trafficLateralTry(t, off,
+        prevYaw, dt, prevOverlaps, prevDepth, curOverlaps, candDepth);
+      placeAt(1);
+      // One candidate count (early-exit past prevOverlaps) feeds the
+      // static-avoid, deadlock and hard-stop checks below; the old
+      // flow recomputed the same pose up to three times, plus a
+      // separate static scan inside each lateral try.
+      let curOverlaps = this.trafficOverlapCount(t, 0.03, prevOverlaps);
+      // Candidate depth only matters when already overlapped (escape
+      // must not deepen) or a lateral branch needs its swept bound.
+      let curDepth = prevOverlaps > 0 && curOverlaps > 0
+        ? this.trafficPenetration(t) : 0;
+      candDepth = curDepth;
+      // Roadside trees/props encroach on several lanes: steer around
+      // within the carriageway (lateral shift) instead of stopping
+      // dead or clipping through. Only shifts that keep the whole
+      // footprint clear of statics AND vehicles are accepted.
+      if (this.trafficStaticHit) {
+        const baseLateral = t.lateral;
+        if (prevOverlaps === 0) candDepth = this.trafficPenetration(t);
+        let avoided = false;
+        for (const off of [-0.5, 0.5, -0.9, 0.9]) {
+          // Same carriageway cap as deadlock/reverse shifts: uncapped,
+          // repeated avoids accumulated -0.9m/step and drove the
+          // vehicle 7m off-lane around a building end, through
+          // whatever stood beside the road.
+          if (Math.abs(baseLateral + off) > 1.6) continue;
+          t.lateral = baseLateral;
+          const n = lateralTry(off);
+          if (!this.trafficStaticHit && n <= prevOverlaps) {
+            avoided = true; curOverlaps = n; curDepth = prevDepth; break;
+          }
+        }
+        if (!avoided) { t.lateral = baseLateral; placeAt(1); }
+        else t.veh.speed = Math.min(t.veh.speed, Math.max(2.2, t.speed * 0.55));
+      }
+      // Deadlock escape: nose-to-nose at a turnaround/junction, shift
+      // laterally around the stopped vehicle if a clear footprint
+      // exists (never through it). Only after a real wait, so normal
+      // queues stay in lane.
+      if (t.wait > 4 && curOverlaps > prevOverlaps) {
+        const baseLateral = t.lateral;
+        if (prevOverlaps === 0) candDepth = this.trafficPenetration(t);
+        for (const off of [-0.6, 0.6, -1.0, 1.0, -1.45, 1.45]) {
+          if (Math.abs(baseLateral + off) > 1.6) continue;
+          t.lateral = baseLateral;
+          const n = lateralTry(off);
+          if (n <= prevOverlaps) {
+            curOverlaps = n; curDepth = prevDepth;
+            t.veh.speed = Math.min(Math.max(t.veh.speed, 0.8), 1.6);
+            break;
+          }
+          t.lateral = baseLateral; placeAt(1);
+        }
+      }
+      // Hard contact stop: the candidate footprint may not enter a
+      // building, another traffic vehicle or an external vehicle.
+      // Binary-search the largest clear fraction of this step; a
+      // vehicle already overlapped (player drove into it) may only
+      // move where the penetration DEPTH does not grow — count alone
+      // stayed 1 all the way through a building. Reverse steps are
+      // NOT exempt: the old exemption let deadlock reverse back
+      // straight through whatever was behind it.
+      const depthBlocked = prevOverlaps > 0 && curOverlaps > 0
+        && curDepth > prevDepth + 0.0015;
+      if (curOverlaps > prevOverlaps || depthBlocked) {
+        let lo = 0, hi = 1, loCount = prevOverlaps;
+        // Iterations sized to the step: ~2cm resolution, so a creep
+        // step needs 1-2 tries instead of a fixed 6 full scans.
+        const iters = Math.min(5, Math.max(3,
+          Math.ceil(Math.log2(Math.abs(stepS) / 0.02))));
+        for (let i = 0; i < iters; i++) {
+          const mid = (lo + hi) / 2;
+          placeAt(mid);
+          const n = this.trafficOverlapCount(t, 0.03, prevOverlaps);
+          if (n <= prevOverlaps && (prevOverlaps === 0 || n === 0
+            || this.trafficPenetration(t) <= prevDepth + 0.0015)) {
+            lo = mid; loCount = n;
+          } else hi = mid;
+        }
+        placeAt(lo);
+        curOverlaps = loCount;
+        if (lo < 0.9 && stepS < 0) {
+          candDepth = prevDepth;
+          // Reverse pinned by a vehicle beside the arc (corner sweep,
+          // not the rear corridor): shift laterally to a clear
+          // footprint and keep backing out instead of grinding at
+          // contact until the timer expires and the cycle repeats.
+          const baseLateral = t.lateral;
+          for (const off of [-0.6, 0.6, -1.0, 1.0, -1.45, 1.45]) {
+            if (Math.abs(baseLateral + off) > 1.6) continue;
+            t.lateral = baseLateral;
+            const n = lateralTry(off);
+            if (n <= prevOverlaps) {
+              curOverlaps = n;
+              t.lateralTarget = t.lateral;
+              break;
+            }
+            t.lateral = baseLateral; placeAt(lo);
+          }
+        }
+        // Pinned at contact: the binary search placed the vehicle at
+        // the largest clear fraction lo, so curOverlaps is back at or
+        // below prevOverlaps by construction — gating this branch on
+        // curOverlaps > prevOverlaps made it dead code. The pinned
+        // leader kept its commanded speed (a delivery van sat frozen
+        // at a turnaround knot reporting 6.3 m/s), its wait clock
+        // never accumulated, so priority creep / deadlock reverse /
+        // far-knot recycle never armed for it, and followers chasing
+        // the phantom leader speed compressed the queue to bumper
+        // contact, closing the rear corridor reverse needs. Cap the
+        // speed to the fraction actually travelled and accumulate
+        // wait from the pinned step, not the commanded speed (which
+        // re-accelerates past 0.3 m/s within a few substeps and
+        // would reset the clock every cycle).
+        if (lo < 0.9) {
+          t.veh.speed *= lo; t.braking = true; t.creepTimer = 0;
+          t.wait = waitBefore + dt;
+          if (stepS < 0) {
+            // Reverse hard-stopped at contact behind: hold position
+            // (binary search already placed it clear) and let the
+            // reverse timer run out / the follower back away and
+            // reopen the gap. Cancelling + resetting the wait clock
+            // re-created the junction gridlock reverse exists to break.
+          } else if (t.wait > 10 && !lightStop
+            && (t.reverseTimer ?? 0) <= 0
+            && this.trafficRearClear(t, playerPos)) {
+            // Long hard stop in a junction wait cycle: reverse out,
+            // only with a clear rear corridor. (Priority creep
+            // through the other vehicle is exactly the "xuyên xe"
+            // defect; backing up is the physical escape.)
+            t.reverseTimer = 2.6;
+          }
+        }
+      }
+      }
       t.hx = Math.sin(t.veh.group.rotation.y); t.hz = Math.cos(t.veh.group.rotation.y);
-      t.veh.steer = clamp(dy * 2.2 + (t.lateralTarget - t.lateral) * 0.35, -1, 1);
+      t.veh.steer = clamp((t.lateralTarget - t.lateral) * 0.35, -1, 1);
 
       if (t.retiring && pos.distanceTo(playerPos) > 85) {
         t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
@@ -2981,6 +3772,7 @@ export class NPCSystem {
     this.frame++;
     this.pathBudget = 4; // pathfinding spread over frames, no decision spike
     if (context?.progress) this.progress = context.progress;
+    if (context?.vehicleObstacles) this.vehicleObstacles = context.vehicleObstacles;
     // Player velocity: explicit context wins, otherwise inferred from motion
     // (teleports ignored). Fast motion implies a vehicle for NPC reactions.
     if (context?.playerVelocity) {
@@ -3043,15 +3835,18 @@ export class NPCSystem {
     }
     if (this.frame % 10 === 0) this.socialPass(playerPos); // cheap now: squared dist + early-outs
     this.updateHeroPool(step, playerPos, quality);
-    this.updateTraffic(step, time, weather, playerPos, quality);
+    // Traffic contact/queue logic is tuned for <=1/30 steps: a 0.1s
+    // step moves a car >1m and collapses junction gaps into gridlock.
+    {const n=Math.min(4,Math.max(1,Math.ceil(step/(1/30))));
+     for(let i=0;i<n;i++)this.updateTraffic(step/n,time,weather,playerPos,quality,i===0);}
   }
 
   private heroAppearance(a: AgentInternal): Appearance {
     const lk = a.char.look, h = hashSeed(this.seed, a.def.id, 'hero');
     return {
-      skin: a.char.skinTone, hair: lk.hairColor,
+      skin: a.char.skinTone, hair: a.char.hairTone,
       hairStyle: lk.female ? (lk.hair === 'bun' ? 4 : 2) : (lk.hair === 'buzz' ? 3 : lk.hair === 'sidepart' || lk.hair === 'fringe' ? 1 : 0),
-      face: h % 3, shirt: a.char.shirtTone, pants: lk.pants,
+      face: h % 3, shirt: a.char.shirtTone, pants: a.char.pantsTone,
       shoes: lk.shoes ?? '#e8e4da',
       hat: lk.hat === 'cap' || lk.hat === 'bucket' ? 1 : lk.hat === 'conical' ? 2 : 0,
       glasses: lk.glasses ? 1 : 0,
@@ -3060,6 +3855,7 @@ export class NPCSystem {
     };
   }
   private heroAnim(a: AgentInternal): string {
+    if (a.curAnim === 'greet') return 'wave';
     if (a.curAnim === 'walk') return 'walk';
     if (a.curAnim === 'sit') return 'sit';
     if (a.curAnim === 'sleep') return 'idle';
@@ -3174,8 +3970,13 @@ export class NPCSystem {
       }
     }
     }
-    // Sync + animate assigned slots every frame (mocap blend/foot rate
-    // handled inside Character; speed drives walk clip rate = foot lock).
+    // Position-sync assigned slots on the sim step; pose advances on
+    // the render frame via animateHeroes (round7: hero mocap at the
+    // 30/60Hz governor rate juddered against 90-240Hz rendering, and
+    // re-ran per fixed step below 60fps for one visible pose).
+    this.syncHeroes();
+  }
+  private syncHeroes() {
     for (const slot of this.heroPool) {
       const a = slot.agent; if (!a) continue;
       const src = a.char.group;
@@ -3187,7 +3988,19 @@ export class NPCSystem {
       slot.char.group.rotation.y = src.rotation.y;
       const lk = a.char.look;
       slot.char.group.scale.set(clamp(lk.build, 0.92, 1.08), lk.height, clamp(lk.build, 0.92, 1.08));
-      const ha=this.heroAnim(a); slot.char.update(dt, ha, ha==='walk'?a.curSpeed:0); // idle hero must not walk in place
+    }
+  }
+  /** Advance hero-slot mocap by one rendered frame's dt. Game calls
+   *  this only while unpaused, so pause freezes hero poses with the
+   *  sim. Mocap blend/foot rate handled inside Character; speed drives
+   *  walk clip rate = foot lock. */
+  animateHeroes(dt: number) {
+    if (!(dt > 0)) return;
+    this.syncHeroes();
+    for (const slot of this.heroPool) {
+      const a = slot.agent; if (!a) continue;
+      const ha = this.heroAnim(a);
+      slot.char.update(dt, ha, ha === 'walk' ? a.curSpeed : 0); // idle hero must not walk in place
     }
   }
   nearest(pos: THREE.Vector3, max = 4) {
