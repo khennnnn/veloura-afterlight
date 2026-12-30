@@ -61,7 +61,7 @@ html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:In
   <button id="solo" class="primary-action">Vào Vịnh Dương <small>Chơi một mình</small></button>
   <label class="field-label" for="roomName">Phòng riêng</label><input id="roomName" value="Căn cứ Ánh Dương" maxlength="36" autocomplete="off" spellcheck="false" aria-label="Tên phòng">
   <button id="create" class="secondary">Tạo phòng riêng <small>Mã phòng · 2 người</small></button>
-  <div class="row"><input id="joinCode" placeholder="MÃ PHÒNG" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
+  <div class="row"><input id="joinCode" placeholder="MÃ PHÒNG" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
   <div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost" aria-haspopup="dialog">Nhân vật</button><button id="settingsBtn" class="ghost" aria-haspopup="dialog">Cài đặt</button><button id="creditsBtn" class="ghost" aria-haspopup="dialog">Ghi công</button></div>
   </div></section>
 </div>
@@ -73,6 +73,9 @@ html,body{margin:0;background:#141a20;height:100%;overflow:hidden;font-family:In
 window.__pendingMenuClick=null;
 document.addEventListener('click',function(e){
  if(window.__velouraReady)return;
+ // Ctrl/Alt/Meta+click is a browser/OS gesture, not an entry intent:
+ // it used to queue (and replay) a solo/create/join entry.
+ if(e.ctrlKey||e.altKey||e.metaKey)return;
  var b=e.target.closest&&e.target.closest('#menu button');
  if(!b)return;
  // Block the click from reaching partially-wired handlers while the
@@ -82,6 +85,22 @@ document.addEventListener('click',function(e){
  window.__pendingMenuClick=b.id;
  if(!b.dataset.label)b.dataset.label=b.innerHTML;
  b.textContent='Đang tải…';
+},true);
+// Enter in a menu field submits that field's action once main.ts wires
+// it; before that the keypress vanished (only clicks were queued), so
+// typing a room code + Enter on a slow machine did nothing. Queue it
+// as the same pending click. IME composition Enter (confirming a
+// Vietnamese syllable in the name field) is not a submit.
+document.addEventListener('keydown',function(e){
+ if(window.__velouraReady||e.key!=='Enter'||e.isComposing||e.repeat
+  ||e.ctrlKey||e.altKey||e.metaKey)return;
+ var map={playerName:'solo',roomName:'create',joinCode:'join'};
+ var id=e.target&&map[e.target.id];
+ if(!id)return;
+ e.preventDefault();
+ var b=document.getElementById(id);
+ window.__pendingMenuClick=id;
+ if(b){if(!b.dataset.label)b.dataset.label=b.innerHTML;b.textContent='Đang tải…';}
 },true);
 // Bundle-load watchdog: if the JS bundle itself fails (offline mid-load,
 // stale index pointing at a deleted chunk after a deploy), the static
@@ -100,7 +119,19 @@ window.__velouraLoadWatchdog=function(){
   +'<p style="margin:0 0 18px;line-height:1.55;color:#c9c4b8;font-size:14px">Kết nối mạng có thể đang gián đoạn, hoặc bản game vừa cập nhật. Kiểm tra mạng rồi tải lại trang nhé.</p>'
   +'<button id="loadFatalReload" style="min-height:44px;padding:11px 22px;border-radius:8px;border:1px solid transparent;background:#e7e1d3;color:#1a1c1a;font:inherit;font-size:12.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;cursor:pointer">Tải lại trang</button></div>';
  document.getElementById('app').appendChild(d);
- document.getElementById('loadFatalReload').addEventListener('click',function(){location.reload();});
+ var reloadBtn=document.getElementById('loadFatalReload');
+ reloadBtn.addEventListener('click',function(){location.reload();});
+ // aria-modal needs the same focus discipline as the other fatals:
+ // without it Tab walked into the menu behind the overlay and Enter
+ // queued an entry click that could never replay. The trap removes
+ // itself when boot/main drop the overlay on a slow-machine recovery,
+ // so Tab is never held hostage by a detached dialog.
+ reloadBtn.focus({preventScroll:true});
+ var trap=function(e){
+  if(!d.isConnected){document.removeEventListener('keydown',trap,true);return;}
+  if(e.key==='Tab'){e.preventDefault();e.stopPropagation();
+   reloadBtn.focus({preventScroll:true});}};
+ document.addEventListener('keydown',trap,true);
 };
 window.addEventListener('error',function(e){
  var t=e&&e.target;
