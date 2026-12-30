@@ -4,12 +4,12 @@ import { Game } from './game/Game';
 import { navArrowRotation, compassBearingDeg, clampNavPoint } from './game/nav';
 import { VEHICLES, type VehicleKind } from './entities/vehicle';
 import { JOBS, MINIGAMES, HOMES, FURNITURE, SIDE_MISSIONS } from './game/content';
-import { CLOTHING, BANKS, HOSPITALS, CLOTHING_SHOP, treatmentCost, launderQuote } from './game/life';
+import { CLOTHING, BANKS, HOSPITALS, CLOTHING_SHOP, treatmentCost, launderQuote, cooldownLeftSec } from './game/life';
 import { DISTRICTS, CityBuilder } from './world/city';
 import { Environment } from './world/environment';
 import * as THREE from 'three';
 import { NPCS, NPCSystem } from './world/npc';
-import type { Appearance } from '../shared/protocol';
+import { sanitizeText, normalizeRoomCode, type Appearance } from '../shared/protocol';
 import { exposureForTime, effectivePixelRatio, KEYBIND_ACTIONS, KEYBIND_DEFAULTS, isBindableKey, keyLabel, remapKeyText, sanitizeKeybinds, type KeybindAction } from './core/systems';
 import { lockPointer } from './core/foundation';
 
@@ -25,7 +25,8 @@ import { lockPointer } from './core/foundation';
 // before it, so a yield can never expose half-wired UI to input.
 const yieldMain=():Promise<void>=>new Promise(resolve=>{
  if(typeof MessageChannel!=='undefined'){const ch=new MessageChannel();
-  ch.port1.onmessage=()=>resolve();ch.port2.postMessage(0);}
+  ch.port1.onmessage=()=>{ch.port1.close();ch.port2.close();resolve();};
+  ch.port2.postMessage(0);}
  else setTimeout(resolve,0);});
 performance.mark('veloura:ui-start');
 await yieldMain();
@@ -79,7 +80,16 @@ catch(err){
    <button id="fatalReload" style="min-height:44px;padding:11px 22px;border-radius:8px;border:1px solid transparent;background:#e7e1d3;color:#1a1c1a;font:inherit;font-size:12.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;cursor:pointer">Tải lại trang</button>
   </div></div>`);
  app.appendChild(fatal);
- fatal.querySelector('#fatalReload')!.addEventListener('click',()=>location.reload());
+ const fatalBtn=fatal.querySelector('#fatalReload') as HTMLElement;
+ fatalBtn.addEventListener('click',()=>location.reload());
+ // aria-modal with no focus management let Tab walk into the menu
+ // behind the fatal and Enter queue an entry click that can never
+ // replay (the module is about to throw). Focus the only action and
+ // keep Tab on it, like the boot mobile notice.
+ fatalBtn.focus({preventScroll:true});
+ addEventListener('keydown',e=>{
+  if(e.key==='Tab'){e.preventDefault();e.stopPropagation();
+   fatalBtn.focus({preventScroll:true});}},true);
  throw err;
 }
 (window as any).veloura=game;
@@ -102,7 +112,11 @@ const lsGet=(k:string):string|null=>{try{return localStorage.getItem(k);}catch{r
 const lsSet=(k:string,v:string):boolean=>{try{localStorage.setItem(k,v);return true;}catch{return false;}};
 const lsRemove=(k:string):void=>{try{localStorage.removeItem(k);}catch{/* blocked storage: nothing to remove */}};
 const ROOM_CODE_RE=/^[A-HJ-NP-Z2-9]{6}$/;
-const normRoomCode=(v:unknown):string=>{const c=typeof v==='string'?v.trim().toUpperCase():'';return ROOM_CODE_RE.test(c)?c:'';};
+// Shared normalizer (r35A): fullwidth IME (ＡＢＣ２３４) and grouped
+// forms (abc-234) are the same code everywhere — invite link, typed
+// join, recent/backup. The old local strip deleted fullwidth chars
+// outright and guessed ABC!234 into ABC234.
+const normRoomCode=(v:unknown):string=>{const c=normalizeRoomCode(v);return ROOM_CODE_RE.test(c)?c:'';};
 // Bộ icon line nguyên bản vẽ tay cho VELOURA (stroke 24×24, không emoji, không icon font).
 const ICONS:Record<string,string>={
  phone:'<rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M10.2 18.6h3.6"/>',
@@ -141,7 +155,7 @@ const menu=document.getElementById('menu')||el(`<section id="menu"><div class="m
 <button id="solo" class="primary-action">Vào Vịnh Dương <small>Chơi một mình</small></button>
 <label class="field-label" for="roomName">Phòng riêng</label><input id="roomName" value="Căn cứ Ánh Dương" maxlength="36" autocomplete="off" spellcheck="false" aria-label="Tên phòng">
 <button id="create" class="secondary">Tạo phòng riêng <small>Mã phòng · 2 người</small></button>
-<div class="row"><input id="joinCode" placeholder="MÃ PHÒNG" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
+<div class="row"><input id="joinCode" placeholder="MÃ PHÒNG" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Mã phòng 6 ký tự" style="flex:1;text-transform:uppercase;letter-spacing:.22em"><button id="join" class="join-action">Tham gia</button></div>
 <div class="menu-grid"><button id="recent" class="ghost">Phòng gần nhất</button><button id="customizeBtn" class="ghost" aria-haspopup="dialog">Nhân vật</button><button id="settingsBtn" class="ghost" aria-haspopup="dialog">Cài đặt</button><button id="creditsBtn" class="ghost" aria-haspopup="dialog">Ghi công</button></div>
 </div></section>`);
 if(!menu.isConnected)app.appendChild(menu);
@@ -213,7 +227,7 @@ const hud=el(`<div id="hud" class="hidden"><div id="mission" class="hud-card"></
 <button id="hudSettingsBtn" title="Cài đặt" aria-label="Mở cài đặt" aria-haspopup="dialog">${icon('gear')}<span>Cài đặt</span></button>
 <button id="pauseBtn" title="Tạm dừng (Esc)" aria-label="Tạm dừng" aria-haspopup="dialog">${icon('pause')}<span>Dừng</span></button></div>
 <div id="debug" class="hud-card"></div></div>`);app.appendChild(hud);app.appendChild(el(`<div id="toast" class="hud-card" role="status"></div>`));
-const lobby=el(`<section id="lobby" class="panel hidden" role="dialog" aria-label="Phòng chơi" tabindex="-1" style="left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,94vw);padding:24px;z-index:24"></section>`);app.appendChild(lobby);
+const lobby=el(`<section id="lobby" class="panel hidden" role="dialog" aria-modal="true" aria-label="Phòng chơi" tabindex="-1" style="left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,94vw);padding:24px;z-index:24"></section>`);app.appendChild(lobby);
 
 function modal(id:string,title:string,body:string,locked=false){const m=el(`<div class="modal" id="${id}" role="dialog" aria-modal="true" aria-label="${title}"><section class="panel" tabindex="-1"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${title}</h2>${locked?'':'<button class="ghost" data-close>Đóng ✕</button>'}</div><div style="margin-top:16px">${body}</div></section></div>`);
  app.appendChild(m);if(locked)m.dataset.locked='1';else{m.querySelector('[data-close]')!.addEventListener('click',()=>closeModal(m));m.addEventListener('click',e=>{if(e.target===m)closeModal(m);});}return m;}
@@ -312,6 +326,7 @@ const settings=modal('settings','Cài đặt',`<div class="grid">
 <label><span>Đổ bóng góc (AO)</span><input id="cqAo" data-cq="ao" type="checkbox"></label>
 <label><span>Phản chiếu môi trường</span><input id="cqReflection" data-cq="reflection" type="checkbox"></label>
 </div>
+<p id="cqWarn" class="cq-warn hidden"></p>
 <p class="small">Tỉ lệ dựng hình dưới 1 sẽ làm hình mờ hơn để đổi lấy FPS — chỉ hạ khi máy thật sự đuối. Tắt hậu kỳ là cách giảm tải mạnh nhất mà vẫn giữ hình nét.</p></div>
 <p id="qualityInfo" class="quality-info" aria-live="polite"></p>
 <p id="benchmarkInfo" class="quality-info" aria-live="polite"></p>
@@ -344,7 +359,7 @@ const settings=modal('settings','Cài đặt',`<div class="grid">
 <div class="row"><button id="applyEnv">Áp dụng thời gian/thời tiết</button><button id="benchmark" class="secondary">Đo hiệu năng 5 giây</button><button id="clearBenchmarkHistory" class="ghost hidden">Xóa lịch sử đo</button><button id="debugBtn" class="ghost">Lớp gỡ lỗi (F3)</button></div>`);
 performance.mark('veloura:ui-settings');
 await yieldMain();
-const customize=modal('customize','Tùy chỉnh nhân vật',`<div class="grid" id="customGrid"></div><p class="small">Thay đổi được đồng bộ cho đồng đội trong phòng. Bộ trang phục được lưu tự động.</p>`);
+const customize=modal('customize','Tùy chỉnh nhân vật',`<div class="customize-layout"><figure class="customize-preview"><canvas id="customPreview" width="440" height="600" role="img" aria-label="Xem trước nhân vật theo trang phục đang chọn"></canvas><figcaption id="customPreviewCaption">Xem trước trang phục</figcaption></figure><div class="customize-controls"><div class="grid" id="customGrid"></div><p class="small">Thay đổi được đồng bộ cho đồng đội trong phòng. Bộ trang phục được lưu tự động.</p></div></div>`);
 performance.mark('veloura:ui-garage');
 await yieldMain();
 const garage=modal('garage','Gara VELOURA',`<p class="small" id="garageNote">Gara hợp pháp chỉ lưu/độ xe bạn sở hữu. Xe bẩn lấy từ người dân không vào gara được — chỉ bán tháo ở xưởng kín để lấy tiền bẩn.</p><div class="grid" id="garageGrid"></div><h3>Tùy chỉnh xe sở hữu</h3><div class="row"><select id="garageKind" aria-label="Xe sở hữu để tùy chỉnh"></select><input id="carColor" type="color" value="#b64f3d" aria-label="Màu xe"><input id="plate" maxlength="10" value="VD-2026" autocomplete="off" spellcheck="false" aria-label="Biển số xe"><button id="applyCar">Áp dụng màu/biển số</button></div>
@@ -364,7 +379,7 @@ const phone=el(`<section id="phone" class="panel" aria-label="Điện thoại LU
 <div class="phone-grid">${APPS.map(([n,i,t])=>appButton(n,i,t)).join('')}</div>
 <div class="phone-dock">${[['Bản đồ','map'],['Ví','wallet'],['Cài đặt','gear']].map(([n,i])=>`<button class="dock-app" data-app="${n}" title="${n}" aria-label="Mở ${n}">${icon(i)}<span>${n}</span></button>`).join('')}
 <button id="phoneClose" title="Đóng điện thoại (Tab)" aria-label="Đóng điện thoại">${icon('close')}<span>Đóng</span></button></div>
-<div id="phoneSheet"><div class="sheet-head"><button id="phoneBack" aria-label="Quay lại màn hình chính">${icon('back')}</button><b id="phoneAppTitle">LUMA OS</b><span class="sheet-spacer"></span></div>
+<div id="phoneSheet"><div class="sheet-head"><button id="phoneBack" aria-label="Quay lại">${icon('back')}</button><b id="phoneAppTitle">LUMA OS</b><span class="sheet-spacer"></span></div>
 <div id="phoneBody" class="small">LUMA OS sẵn sàng.</div></div>
 <div class="phone-homebar" aria-hidden="true"></div></section>`);app.appendChild(phone);
 performance.mark('veloura:ui-phone');
@@ -423,7 +438,19 @@ let introManualResume=false; // replay-from-settings paused live gameplay
 let introLayerPushed=false; // manual replay owns a history entry (Back closes it, not the site/game)
 let introReturnFocus:HTMLElement|null=null; // settings opener, refocused when replay ends
 function introKeySkip(e:KeyboardEvent){
+ // A modifier pressed alone (Shift/Alt/Ctrl/Meta/CapsLock, e.g. reaching
+ // for a shortcut) is not a skip intent — and neither is the chord that
+ // follows it: Alt+Tab/Ctrl+Tab/Ctrl+R used to skip the intro (and
+ // Ctrl+N toggled its mute) on the way to another window/tab.
+ if(['Shift','Control','Alt','Meta','CapsLock'].includes(e.key))return;
+ if(e.ctrlKey||e.altKey||e.metaKey)return;
  e.stopPropagation();
+ // stopPropagation alone left the key's DEFAULT action alive:
+ // Space/Enter activated the focused (now hidden) replay/settings
+ // button and restarted the manual intro instead of skipping it,
+ // and letters/Backspace typed into the name field behind the
+ // entry intro. Function keys keep their default (F5/F12).
+ if(!/^F\d{1,2}$/.test(e.key))e.preventDefault();
  // N mutes the motif in place instead of skipping the intro.
  if(e.code==='KeyN'){if(!e.repeat)setMutedFromUi(!game.audio.settings.muted);return;}
  hideIntro();}
@@ -494,7 +521,12 @@ function showIntro(){
  // hung for 25-50s. A timeout fallback hides it even if rAF starves.
  const reduced=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
  const introMs=reduced?1400:5800;
- const startMs=performance.now();introHiddenSince=0;introHiddenMs=0;
+ const startMs=performance.now();introHiddenMs=0;
+ // Already hidden at entry (early-click replay / background load):
+ // visibilitychange will not fire again, so arm the paused state now
+ // or the CSS sequence plays out unseen while the clock stands still.
+ introHiddenSince=document.hidden?startMs:0;
+ introEl.classList.toggle('paused',document.hidden);
  const elapsed=()=>performance.now()-startMs-introHiddenMs
    -(introHiddenSince?performance.now()-introHiddenSince:0);
  const tick=()=>{
@@ -517,7 +549,7 @@ const creditsModal=el(`<div class="modal" id="credits" role="dialog" aria-modal=
  <section class="panel credits-panel" tabindex="-1">
   <div class="credits-bar credits-bar-top"></div><div class="credits-bar credits-bar-bottom"></div>
   <div class="credits-glow" aria-hidden="true"></div>
-  <div class="credits-scroll">
+  <div class="credits-scroll" tabindex="0" aria-label="Nội dung ghi công — dùng phím mũi tên để cuộn">
    <div class="outro-hero">
     <div class="credits-brand">KVC STUDIO</div>
     <div class="credits-title">VELOURA<span>AFTERLIGHT</span></div>
@@ -554,8 +586,11 @@ function showCredits(replace=false){
  if(sc)sc.scrollTop=0;
  if(game.playing){game.paused=true;document.exitPointerLock?.();}
  syncOverlayAudio();
- // Focus the panel, not Close: focusing Close scrolls credits to the end.
- (creditsModal.querySelector('.credits-panel') as HTMLElement)?.focus({preventScroll:true});}
+ // Focus the scroll container, not Close (scrolls to the end) and
+ // not the overflow:hidden panel: Arrow/Page keys only scroll a
+ // focused scroll container, and the license rows below the fold
+ // were keyboard-unreachable without jumping straight to Close.
+ sc?.focus({preventScroll:true});}
 function closeCredits(){
  // Outro skip/close (button, backdrop, Esc, Back) stops the motif;
  // manual credits have none playing, so this is a no-op there.
@@ -659,16 +694,16 @@ $('#resultClose').addEventListener('click',closeResult);
 $('#resultRetry').addEventListener('click',()=>{closeResult();game.retryRun();});
 $('#resultSwap').addEventListener('click',()=>{closeResult();
  if(lastResult?.role==='hider')game.startHideSeekOnline();else game.requestSwapRoles();});
-game.events.on('result',(r:any)=>{lastResult=r;game.paused=true;document.exitPointerLock?.();
+function showResult(r:any){lastResult=r;game.paused=true;document.exitPointerLock?.();
  ($('#resultModal h2') as HTMLElement).textContent=r.success?'Hoàn thành!':'Chưa qua';
- const mm=String(Math.floor(r.time/60)),ss=String(r.time%60).padStart(2,'0');
+ const clock=fmtClock(r.time); // float/negative times rendered '1:5.5' / '-1:-5'
  $('#resultBody').innerHTML=`
   <div class="result-hero ${r.success?'win':'lose'}"><span class="app-eyebrow">${esc(r.title)}</span>
    <div class="result-rank">${r.success?esc(r.rank):'—'}</div>
    <p>${r.success?'Hạng '+esc(r.rank)+(r.isNewBest?' • Kỷ lục mới!':'')+' • Kỷ lục '+Number(r.best).toLocaleString('vi-VN')+' điểm':esc(r.reason||'Thử lại nhé.')}</p></div>
   <div class="stat-list">
    <div><span>Điểm</span><b>${Number(r.score).toLocaleString('vi-VN')}${r.parScore?' / mốc '+Number(r.parScore).toLocaleString('vi-VN'):''}</b></div>
-   <div><span>Thời gian</span><b>${mm}:${ss}</b></div>
+   <div><span>Thời gian</span><b>${clock}</b></div>
    <div><span>Combo cao nhất</span><b>×${r.maxCombo}</b></div>
    <div><span>Độ nguyên vẹn</span><b>${r.integrity}%</b></div>
    <div><span>Thưởng</span><b>${r.reward?Number(r.reward).toLocaleString('vi-VN')+' xu':'—'}${r.xp?' • +'+r.xp+' XP':''}</b></div>
@@ -677,17 +712,62 @@ game.events.on('result',(r:any)=>{lastResult=r;game.paused=true;document.exitPoi
   ${r.nextMission?`<p class="small">Tiếp theo: <b>${esc(r.nextMission)}</b> — theo điểm sáng trên bản đồ nhỏ.</p>`:''}`;
  ($('#resultClose') as HTMLElement).textContent=r.success&&r.source==='campaign'?'Tiếp tục':'Đóng';
  ($('#resultSwap') as HTMLElement).classList.toggle('hidden',!r.swapRoles);
- rememberOpener(resultModal);pushLayer('resultModal');stampOpen(resultModal);resultModal.classList.add('open');syncOverlayAudio();focusFirst(resultModal);});
-game.events.on('choice',(c:any)=>{game.paused=true;document.exitPointerLock?.();
+ rememberOpener(resultModal);pushLayer('resultModal');stampOpen(resultModal);resultModal.classList.add('open');syncOverlayAudio();
+ // Focus lands on the first button, but not while Space/Enter is still
+ // held from the run's last jump/brake: focusing Close then let the
+ // keyup dismiss the result before it was read. Panel first, hand
+ // focus to the button once the activating key is released.
+ if(game.input.down('Space','Enter')){focusPanel(resultModal);
+  const arm=(e:KeyboardEvent)=>{if(e.code!=='Space'&&e.code!=='Enter')return;
+   if(game.input.down('Space','Enter'))return;
+   removeEventListener('keyup',arm);removeEventListener('blur',disarm);
+   if(resultModal.classList.contains('open'))focusFirst(resultModal);};
+  const disarm=()=>{removeEventListener('keyup',arm);removeEventListener('blur',disarm);
+   if(resultModal.classList.contains('open'))focusFirst(resultModal);};
+  addEventListener('keyup',arm);addEventListener('blur',disarm);}
+ else focusFirst(resultModal);}
+function showChoice(c:any){game.paused=true;document.exitPointerLock?.();
  ($('#choiceModal h2') as HTMLElement).textContent=c.title;
  $('#choiceBody').innerHTML=c.options.map((o:any,i:number)=>
   `<button class="choice-opt" data-choice="${i}"><b>${esc(o.label)}</b><small>${esc(o.desc)}</small></button>`).join('');
  $('#choiceBody').querySelectorAll('[data-choice]').forEach(b=>b.addEventListener('click',()=>{
   closeModal(choiceModal);
   game.chooseOption(Number((b as HTMLElement).dataset.choice));}));
- rememberOpener(choiceModal);pushLayer('choiceModal');stampOpen(choiceModal);choiceModal.classList.add('open');syncOverlayAudio();focusPanel(choiceModal);});
+ rememberOpener(choiceModal);pushLayer('choiceModal');stampOpen(choiceModal);choiceModal.classList.add('open');syncOverlayAudio();focusPanel(choiceModal);}
+// Result/choice arriving under an opaque cover (partner finishes a
+// run while this tab is in the entry intro/entryWait, watching the
+// outro credits, or behind the mobile gate) used to open immediately
+// underneath it: focus was stolen under the cover and the Space that
+// skipped the intro could keyup-click the unseen result's Close.
+// Outro/home-invite already defer for exactly this; queue these too
+// and flush from the 240ms UI interval once the cover clears.
+const pendingCoverModals:{kind:'result'|'choice',data:any}[]=[];
+function coverLayerOpen(){
+ // Via dataset, not the entryPhase binding: these handlers register
+ // before that let is initialised, and an event landing in a yield
+ // slice between the two would hit its TDZ and throw into the emitter.
+ const ep=app.dataset.entryPhase;
+ return ep==='intro'||ep==='wait'||ep==='error'
+  ||!introEl.classList.contains('hidden')||creditsModal.classList.contains('open')
+  ||mobileGate.classList.contains('open')
+  ||!!document.getElementById('mobileGateBoot');}
+function deferCoverModal(kind:'result'|'choice',data:any){
+ if(game.playing)game.paused=true; // sim frozen behind the cover either way
+ const i=pendingCoverModals.findIndex(m=>m.kind===kind);
+ if(i>=0)pendingCoverModals[i]={kind,data};
+ else pendingCoverModals.push({kind,data});}
+function flushCoverModals(){
+ if(!pendingCoverModals.length||coverLayerOpen())return;
+ if(!game.playing){pendingCoverModals.length=0;return;}
+ for(const m of pendingCoverModals.splice(0))
+  if(m.kind==='result')showResult(m.data);else showChoice(m.data);}
+game.events.on('result',(r:any)=>{
+ if(coverLayerOpen())deferCoverModal('result',r);else showResult(r);});
+game.events.on('choice',(c:any)=>{
+ if(coverLayerOpen())deferCoverModal('choice',c);else showChoice(c);});
 const meter=(label:string,pct:number,cls='')=>`<div class="mech-meter ${cls}"><span>${label}</span><div class="bar"><i style="transform:scaleX(${Math.max(0,Math.min(100,pct))/100})"></i></div><b>${Math.round(pct)}%</b></div>`;
-function fmtClock(sec:number){return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');}
+function fmtClock(sec:number){const s=Math.max(0,Math.floor(Number.isFinite(sec)?sec:0));
+ return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');}
 let mechUiTick=0,lastMeters='',mechWasVisible=false,mechVisSig=-1,mechTrackW=0;
 const setText=(sel:string,v:string)=>{const n=$(sel);if(n.textContent!==v)n.textContent=v;};
 // Cached mech refs + guarded writes: this loop runs every rAF during a
@@ -800,11 +880,11 @@ function updateMechUI(){requestAnimationFrame(updateMechUI);
    :remapKeyText(`Chờ phao chìm hẳn rồi bấm E • cá thoát ${f.escapes}/3`,game.save.settings.keybinds));lastFootHtml='';}
 }
 requestAnimationFrame(updateMechUI);
-input('#playerName').value=typeof game.save.name==='string'?game.save.name.slice(0,24):'Người chơi';select('#avatar').value=['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD';
+input('#playerName').value=sanitizeText(game.save.name,24,'Người chơi');select('#avatar').value=['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD';
 performance.mark('veloura:ui-mech');
 await yieldMain();
-const params=new URLSearchParams(location.search);const inviteCode=(params.get('room')||'').replace(/[^A-Za-z0-9]/g,'').toUpperCase();
-if(inviteCode)input('#joinCode').value=inviteCode.slice(0,6);
+const params=new URLSearchParams(location.search);const inviteCode=normRoomCode(params.get('room'));
+if(inviteCode)input('#joinCode').value=inviteCode;
 // Recent room, healed from every copy we keep: the dedicated key, the
 // save's lastRoom (legacy saves / a cleared key), then the net layer.
 // One corrupted/cleared key must not strand the player out of the room
@@ -818,13 +898,23 @@ function recentRoomCode():string{
 const recentCode=recentRoomCode();
 if(recentCode)$('#recent').textContent='Gần nhất · '+recentCode;
 function identity(){const avatar=['VD','VL','VA','HV','AB'].includes(select('#avatar').value)?select('#avatar').value:'VD';
- game.setNameAvatar((input('#playerName').value.normalize('NFC').trim()||'Người chơi').slice(0,24),avatar);return {name:game.save.name,avatar:game.save.avatar};}
+ // Shared sanitize (not a raw slice): pasted bidi-override/control
+ // chars spoofed the local HUD name and a surrogate pair split at
+ // char 24 poisoned the save; the server already cleaned its copy.
+ game.setNameAvatar(sanitizeText(input('#playerName').value,24,'Người chơi'),avatar);return {name:game.save.name,avatar:game.save.avatar};}
 // Name/avatar persistence must never block entry (solo already guarded;
 // create/join/recent were not — a throw there killed the click silently).
 function safeIdentity(){try{return identity();}catch{
  return {name:typeof game.save.name==='string'&&game.save.name?game.save.name:'Người chơi',
   avatar:['VD','VL','VA','HV','AB'].includes(game.save.avatar)?game.save.avatar:'VD'};}}
-function enterGame(lock=false){pushLayer('game');menu.classList.add('hidden');menuBackdrop.classList.add('hidden');hud.classList.remove('hidden');game.audio.resume();
+function enterGame(lock=false){pushLayer('game');
+ // Enter-entry leaves focus in the menu field being hidden: WASD then
+ // typed into it (InputManager drops INPUT targets — movement dead)
+ // and a later Enter re-clicked the entry button mid-game. Blur any
+ // #menu control; showLobby() focuses the lobby right after online.
+ {const a=document.activeElement as HTMLElement|null;
+  if(a&&a!==document.body&&menu.contains(a))a.blur();}
+ menu.classList.add('hidden');menuBackdrop.classList.add('hidden');hud.classList.remove('hidden');game.audio.resume();
  voiceUiSig='';syncVoiceUI();syncOverlayAudio();armControlsHint(); // mic-solo + overlay state from frame one
  const baseFov=game.baseFov();
  if(game.camera.fov!==baseFov){game.camera.fov=baseFov;game.camera.updateProjectionMatrix();}
@@ -890,6 +980,10 @@ function setEntryButtons(busyBtn:HTMLElement|null,label=''){
  *  Bounded by a timeout with a visible error and buttons restored. */
 async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,finish:()=>void,online=false){
  if(entryBusy)return; // intro/wait overlay already on screen is the feedback
+ // GPU context lost while sitting in the menu (driver reset): the
+ // render loop gates on contextLost, so entry used to play the intro
+ // into a frozen black world and only the 25s stall said anything.
+ if(game.contextLost){toast('Đồ họa đang gián đoạn (GPU) và chưa khôi phục. Đợi vài giây rồi thử lại, hoặc tải lại trang nếu lâu.');return;}
  const reuseEntryLayer=entryPhase==='error';
  const seq=++entrySeq;entryBusy=true;setEntryPhase('intro');
  // Own history entry for the whole intro -> entryWait -> error span:
@@ -908,7 +1002,8 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
  const wasPaused=game.paused;game.paused=true; // sim frozen loading->intro->HUD
  game.boostBoot(); // finish the background build at full throughput
  const roomReady=()=>!online||(game.net.status==='connected'&&!!game.net.code);
- const entryError=()=>game.bootError?'boot-failed: '+game.bootError
+ const entryError=()=>game.contextLost?'context-lost'
+  :game.bootError?'boot-failed: '+game.bootError
   :online&&game.net.status==='error'
    ?'room-failed: '+(game.net.lastError||game.netError||'Không kết nối được phòng.'):null;
  // Watchdog: a terminal boot/room error interrupts the intro instead
@@ -933,7 +1028,9 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
    ?stalled
     ?'Dựng thế giới đang chậm bất thường ('+pct+'% — '+game.bootStageLabel+'). Bạn có thể đợi tiếp hoặc thử lại.'
     :full?game.bootStageLabel+'… '+pct+'%':'Đang vào Vịnh Dương…'
-   :full?'Đang kết nối phòng…':'Đang vào Vịnh Dương…';
+   :full?(online&&game.net.lastError
+     ?'Đang kết nối phòng… '+game.net.lastError:'Đang kết nối phòng…')
+    :'Đang vào Vịnh Dương…';
  },150) as any;
  const showFullWait=(text:string)=>{
   setEntryPhase('error');
@@ -947,6 +1044,7 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
   if(seq!==entrySeq)return; // cancelled / back to menu
   // Intro over: enter at once if the background work is done — the
   // normal path never shows any wait screen at all.
+  if(game.contextLost)throw new Error('context-lost');
   if(!game.worldReady||!roomReady()){
    const err=entryError();if(err)throw new Error(err);
    setEntryPhase('wait');waitSince=performance.now();
@@ -964,8 +1062,17 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
      const e=entryError();if(e){reject(new Error(e));return;}
      setTimeout(tick,120);};
     tick();}):Promise.resolve();
-   try{await Promise.race([Promise.all([game.whenWorldReady(),roomP]),timeout]);}
-   finally{clearTimeout(timer);}
+   // Context loss during the wait (solo included: roomP is already
+   // resolved there) must interrupt now, not at the 240s timeout —
+   // the loop that builds the world gates on contextLost.
+   let lostTimer=0;
+   const lostP=new Promise<never>((_,rej)=>{
+    const tick=()=>{if(seq!==entrySeq)return;
+     if(game.contextLost){rej(new Error('context-lost'));return;}
+     lostTimer=setTimeout(tick,250) as any;};
+    tick();});
+   try{await Promise.race([Promise.all([game.whenWorldReady(),roomP]),timeout,lostP]);}
+   finally{clearTimeout(timer);clearTimeout(lostTimer);}
    if(seq!==entrySeq)return; // cancelled while waiting
   }
   entryWait.classList.add('hidden');entryWait.classList.remove('minimal');
@@ -983,6 +1090,10 @@ async function runEntry(btn:HTMLElement,label:string,start:()=>boolean|void,fini
   if(msg==='join-rejected'){ // toast already shown; stay on the menu
    setEntryPhase('idle');syncHistoryClose('entry');
    game.paused=wasPaused||anyOverlayOpen()||mobileGate.classList.contains('open');}
+  else if(msg==='context-lost'){
+   showFullWait('Đồ họa bị gián đoạn (GPU) trong lúc vào game. Đợi khôi phục rồi bấm Thử lại, hoặc về menu.');
+   toast('Đồ họa bị gián đoạn (GPU). Bấm Thử lại khi đã khôi phục, hoặc tải lại trang nếu lâu.');
+   entryRetryAction=()=>{void runEntry(btn,label,start,finish,online);};}
   else if(msg==='entry-timeout'){
    showFullWait('Dựng thế giới quá lâu trên máy này. Thử lại hoặc về menu nhé.');
    toast('Dựng thế giới quá lâu. Bấm Thử lại để tải lại trang.');}
@@ -1014,7 +1125,7 @@ $('#create').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())retu
   // lost behind the intro or the world build.
   game.startOnline();game.net.create(id.name,id.avatar,game.appearance,input('#roomName').value);},
   ()=>{enterGame();showLobby();},true);});
-$('#join').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;const code=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
+$('#join').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return;const code=normRoomCode(input('#joinCode').value);
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(code)){toast('Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).');return;}
  input('#joinCode').value=code;const id=safeIdentity();
  void runEntry($('#join'),'Đang tham gia phòng '+code,()=>{
@@ -1024,19 +1135,46 @@ $('#join').addEventListener('click',()=>{if(mobileGateBlocks()||netBusy())return
 $('#recent').addEventListener('click',()=>{if(mobileGateBlocks())return;const code=recentRoomCode();
  if(!code){toast('Chưa có phòng gần nhất.');return;}input('#joinCode').value=code;$('#join').dispatchEvent(new Event('click'));});
 // Enter submits the field's action (disabled entry buttons no-op the
-// synthetic click while an entry is already running).
+// synthetic click while an entry is already running, but a HELD Enter
+// kept repeating past entry finish and re-clicked the re-enabled
+// button mid-game — repeats are not a submit). IME composition
+// Enter (confirming a Vietnamese syllable in the name field) must not
+// submit — it used to launch solo entry mid-typing.
 for(const [field,btn] of [['#joinCode','#join'],['#roomName','#create'],['#playerName','#solo']] as const)
- input(field).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();($(btn) as HTMLButtonElement).click();}});
+ input(field).addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.repeat){e.preventDefault();($(btn) as HTMLButtonElement).click();}});
 // Name/avatar persist as soon as they change, not only on entry —
 // editing then opening Settings/reloading used to lose them.
 input('#playerName').addEventListener('change',()=>safeIdentity());
 select('#avatar').addEventListener('change',()=>safeIdentity());
-function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');game.paused=true;syncOverlayAudio();lobbySig='';renderLobby();
+function showLobby(){pushLayer('lobby');lobby.classList.remove('hidden');game.paused=true;syncOverlayAudio();lobbySig='';lobbyReadyPending=null;lobbyLockPending=null;renderLobby();
  lobby.focus({preventScroll:true});} // sim/input frozen in lobby: WASD/E/F used to drive the player behind the panel
 let lobbySig='';
-function quitToMenu(forget=false){cancelKeybindListening?.();returnToPause=null;document.exitPointerLock?.();
+// Optimistic ready/lock until the server echo lands: handlers used
+// to close over render-time state, so a fast double-click re-sent
+// the same value instead of toggling back.
+let lobbyReadyPending:boolean|null=null,lobbyLockPending:boolean|null=null;
+let lobbyPendingAt=0;
+function quitToMenu(forget=false){cancelKeybindListening?.();returnToPause=null;pendingCoverModals.length=0;document.exitPointerLock?.();
+ // Keyboard quit (Enter on Về menu / lobby quit) left focus on the
+ // hidden pause/lobby button: Space/Enter on the menu re-activated it
+ // invisibly instead of reaching the menu controls.
+ {const a=document.activeElement as HTMLElement|null;
+  if(a&&a!==document.body&&(a.closest('.modal')||a.closest('#lobby')||a.closest('#phone')))a.blur();}
  game.audio.stopCinematic(.12); // outro/intro never rings over the menu
- document.querySelectorAll<HTMLElement>('#forgetRoomPause,#forgetRoomLobby').forEach(b=>{b.dataset.armed='';if(b.dataset.label0)b.textContent=b.dataset.label0;});
+ // housingHud is standalone (not inside #hud) and the 240ms tick
+ // returns before updateHousingUI when !playing: quitting from
+ // inside a home / mid-placement left the "Nhà của bạn…" chip (and
+ // the body class that staggers toast/subtitle around it) painted
+ // over the menu until the next entry.
+ housingHud.classList.add('hidden');
+ document.body.classList.remove('has-housing-hud');
+ // The invite modal is closed below with every .modal.open, but its
+ // shown-for key survived: a re-invite to the same home landing
+ // before the first post-entry tick never re-opened the modal.
+ inviteShownFor='';
+ clearSubtitles(); // NPC/mission line + queue never paint over the menu (z26 > menu z20)
+ clearToasts(); // gameplay toast backlog must not replay over the menu / bury the quit toast
+ document.querySelectorAll<HTMLElement>('#forgetRoomPause,#forgetRoomLobby').forEach(b=>{b.dataset.armed='';b.dataset.armedUntil='';if(b.dataset.label0)b.textContent=b.dataset.label0;});
  document.querySelectorAll('.modal.open').forEach(m=>m.classList.remove('open'));
  if(phone.classList.contains('open'))togglePhone(false,false);
  const codeBefore=normRoomCode(game.net.code);
@@ -1056,8 +1194,8 @@ function quitToMenu(forget=false){cancelKeybindListening?.();returnToPause=null;
 performance.mark('veloura:ui-lobby');
 await yieldMain();
 // ---- Backup phòng: xuất/nhập file JSON + rời hẳn (2 chạm xác nhận) ----
-function backupCode(){const typed=input('#joinCode').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
- return normRoomCode(game.net.code)||normRoomCode(typed)||recentRoomCode();}
+function backupCode(){const typed=normRoomCode(input('#joinCode').value);
+ return normRoomCode(game.net.code)||typed||recentRoomCode();}
 function refreshBackupHint(){const code=backupCode();const hint=$('#backupHint');if(!hint)return;
  hint.textContent=code&&game.net.hasRoomBackup(code)
   ?`Đã có sao lưu phòng ${code} trên máy này. Xuất file để gửi đồng đội khôi phục.`
@@ -1070,7 +1208,10 @@ function exportBackup(){const code=backupCode();
  if(!json){toast(code?`Chưa có bản sao lưu cho phòng ${code} trên máy này. Vào phòng một lần để game lưu bản sao lưu.`:'Chưa có phòng nào để xuất bản sao lưu. Tạo/vào phòng trước nhé.');return;}
  try{const blob=new Blob([json],{type:'application/json;charset=utf-8'});
  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
- a.download=`veloura-room-${code}.json`;a.click();
+ a.download=`veloura-room-${code}.json`;
+ // Detached-anchor downloads are dropped by some browsers (Firefox):
+ // the toast claimed an export that never landed. Attach, click, drop.
+ document.body.appendChild(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
  catch{toast('Không xuất được file sao lưu trên trình duyệt này. Thử lại hoặc dùng trình duyệt khác nhé.');return;}
  // Clipboard is best-effort (permission/focus): only claim the copy
@@ -1103,11 +1244,31 @@ async function importBackupFile(file:File){let text='';
  if(!game.net.hasRoomBackup(res.code)){
   toast(`Đọc được sao lưu phòng ${res.code} nhưng trình duyệt không lưu được (đầy bộ nhớ/chế độ riêng tư). Giải phóng dung lượng rồi nhập lại nhé.`);return;}
  toast(`Đã nhập bản sao lưu phòng ${res.code} (bản v${res.version}). Bấm Tham gia để vào/khôi phục phòng bằng mã này.`);}
-function armForget(btn:HTMLElement){if(btn.dataset.armed==='1'){quitToMenu(true);return;}
+function armForget(btn:HTMLElement){
+ // Armed carries its own expiry: the lobby button is rebuilt by
+ // renderLobby on every room-state change, so the timeout below may
+ // close over a detached node — a restored armed flag must still
+ // lapse on time instead of forgetting on a click minutes later.
+ if(btn.dataset.armed==='1'&&performance.now()<Number(btn.dataset.armedUntil||0)){quitToMenu(true);return;}
  if(!btn.dataset.label0)btn.dataset.label0=btn.textContent||'';
- btn.dataset.armed='1';btn.textContent='Bấm lại để rời hẳn / xóa ghế của tôi';
- setTimeout(()=>{btn.dataset.armed='';if(btn.dataset.label0)btn.textContent=btn.dataset.label0;},5000);}
+ btn.dataset.armed='1';btn.dataset.armedUntil=String(performance.now()+5000);
+ btn.textContent='Bấm lại để rời hẳn / xóa ghế của tôi';
+ // Token per arm: quit-to-menu + re-entry + re-arm inside the old
+ // 5s window let the STALE timeout disarm the fresh confirmation
+ // (and restore its label) mid-decision. Disarm the CURRENT button
+ // with this id (lobby rebuild may have replaced the node).
+ const seq=String(Number(btn.dataset.armSeq||0)+1);btn.dataset.armSeq=seq;
+ const id=btn.id;
+ setTimeout(()=>{const cur=(id&&document.getElementById(id))||btn;
+  if(cur.dataset.armSeq!==seq)return;
+  cur.dataset.armed='';cur.dataset.armedUntil='';
+  if(cur.dataset.label0)cur.textContent=cur.dataset.label0;},5000);}
 function renderLobby(){const s=game.state();
+ {const meNow=s.players.find((p:any)=>p.id===game.net.playerId);
+  if(lobbyReadyPending!==null&&(meNow?.ready===lobbyReadyPending
+   ||performance.now()-lobbyPendingAt>4000))lobbyReadyPending=null;
+  if(lobbyLockPending!==null&&(s.locked===lobbyLockPending
+   ||performance.now()-lobbyPendingAt>4000))lobbyLockPending=null;}
  const liveCode=normRoomCode(s.code);
  if(liveCode&&game.save.lastRoom!==liveCode){game.save.lastRoom=liveCode;game.persist();}
  const me=s.players.find((p:any)=>p.id===game.net.playerId);
@@ -1115,41 +1276,89 @@ function renderLobby(){const s=game.state();
  // and rebuilding lobby innerHTML that often replaced the ready/enter/
  // forget buttons mid-click (click eaten, two-tap forget never armed).
  // Ping text is updated in place below instead.
- const sig=JSON.stringify([s.code,s.roomName,s.locked,s.netStatus,s.netError,s.reconnectAttempt,s.persistent,s.restored,s.hasRoomBackup,
+ // Classified failure reason (r38 probe: captive portal / proxy /
+ // restart / DNS-TLS) lives in net.lastError while still reconnecting;
+ // game.state().netError only fills on the terminal onError, so the
+ // lobby used to show a generic line until the retry budget died.
+ const netHint=s.netStatus==='reconnecting'||s.netStatus==='error'
+  ?(game.net.lastError||s.netError||''):'';
+ const sig=JSON.stringify([s.code,s.roomName,s.locked,s.netStatus,s.netError,netHint,s.reconnectAttempt,s.persistent,s.restored,s.hasRoomBackup,
   s.players.map((p:any)=>[p.id,p.name,p.avatar,p.host,p.ready,p.connected,p.mic])]);
  if(sig===lobbySig){
-  const lp=lobby.querySelector('#lobbyPing');if(lp)lp.textContent=String(s.ping);
+  // A disconnected seat / reconnecting socket keeps its last pong
+  // value forever — showing it as live ping lied about the link.
+  const lp=lobby.querySelector('#lobbyPing');
+  if(lp)lp.textContent=s.netStatus==='connected'?String(s.ping):'—';
   for(const p of s.players){
    const el=lobby.querySelector(`[data-ping-for="${CSS.escape(p.id)}"]`);
-   if(el)el.textContent=String(p.id===game.net.playerId?s.ping:p.ping);}
+   if(el)el.textContent=!p.connected?'—'
+    :String(p.id===game.net.playerId?s.ping:p.ping);}
+  // Pending ready/lock expiry (4s, no server echo) does not change
+  // the sig, so the optimistic label the click handler painted
+  // ("Hủy sẵn sàng" / "Mở khóa phòng") stuck while the real state
+  // was the opposite. Re-sync both labels in place like ping.
+  const rb=lobby.querySelector('#readyBtn');
+  if(rb)rb.textContent=(lobbyReadyPending??me?.ready)?'Hủy sẵn sàng':'Sẵn sàng';
+  const lb=lobby.querySelector('#lockBtn');
+  if(lb)lb.textContent=(lobbyLockPending??s.locked)?'Mở khóa phòng':'Khóa phòng';
   return;}
  lobbySig=sig;
  // innerHTML rebuild drops keyboard focus to <body> whenever the room
  // state changes under a tabbing player; restore it by button id.
  const focusedId=lobby.contains(document.activeElement)
   ?(document.activeElement as HTMLElement).id:'';
+ // Armed forget confirmation survives the rebuild (round 64): a
+ // partner ready/mic/connect change inside the 5s window replaced
+ // the armed button with a fresh one, so the confirming second
+ // click only re-armed. Capture armed+expiry+seq, restore below.
+ const prevForget=lobby.querySelector('#forgetRoomLobby') as HTMLElement|null;
+ const forgetArmed=prevForget?.dataset.armed==='1'
+  &&performance.now()<Number(prevForget.dataset.armedUntil||0)
+  ?{armedUntil:prevForget.dataset.armedUntil||'',
+    armSeq:prevForget.dataset.armSeq||'',label0:prevForget.dataset.label0||''}
+  :null;
  const invite=s.code?`${location.origin}${location.pathname}?room=${s.code}`:'';
- const statusLine=s.netStatus==='connected'?'Đã kết nối máy chủ':s.netStatus==='reconnecting'?`Mất kết nối — đang thử lại lần ${s.reconnectAttempt}, ghế được giữ 2 phút`
+ const statusLine=s.netStatus==='connected'?'Đã kết nối máy chủ':s.netStatus==='reconnecting'?`Mất kết nối — đang thử lại lần ${s.reconnectAttempt}, ${s.persistent?'ghế của bạn vẫn được lưu trong phòng':'ghế được giữ 2 phút'}`
   :s.netStatus==='error'?'Không vào được phòng':'Đang kết nối máy chủ…';
  lobby.innerHTML=`<h2 style="margin-top:0">${esc(s.roomName||'Căn cứ Ánh Dương')}</h2><div class="small">Mã phòng</div><div class="code">${esc(s.code||'••••••')}</div>
  ${s.code?`<div class="room-badges">${s.persistent?'<span class="room-badge ok">Phòng lưu dài hạn · mai vào lại cùng mã</span>':'<span class="room-badge">Phòng tạm</span>'}${s.restored?'<span class="room-badge ok">Đã khôi phục từ bản lưu</span>':''}${s.hasRoomBackup?'<span class="room-badge">Đã có bản sao lưu trên máy này</span>':''}</div>`:''}
- <p class="small">${esc(statusLine)}${s.code?` • Ping <span id="lobbyPing">${s.ping}</span> ms`:''}</p>
- ${s.netStatus==='error'?`<p class="small" style="color:#e8a08a">${esc(s.netError||'Không vào được phòng.')}</p>
+ <p class="small">${esc(statusLine)}${s.code?` • Ping <span id="lobbyPing">${s.netStatus==='connected'?s.ping:'—'}</span> ms`:''}</p>
+ ${s.netStatus==='reconnecting'&&netHint?`<p class="small" style="color:#e8c39a">${esc(netHint)}</p>`:''}
+ ${s.netStatus==='error'?`<p class="small" style="color:#e8a08a">${esc(netHint||s.netError||'Không vào được phòng.')}</p>
  <div class="row" style="margin-top:10px;flex-wrap:wrap"><button id="retryJoin">Thử lại</button><button id="lobbyQuit" class="ghost">Về menu chính</button></div>`:`
  <p class="small">Link mời: <span style="word-break:break-all">${esc(invite||'Đang tạo phòng…')}</span></p>
- <div class="col">${s.players.map((p:any)=>`<div class="card row" style="justify-content:space-between"><span>${esc(p.avatar)} <b>${esc(p.name)}</b> ${p.host?'(chủ phòng)':''}${p.id===game.net.playerId?' (bạn)':''}<br><span class="small">${p.connected?'Đang kết nối':'Mất kết nối — giữ ghế 2 phút'} • Ping <span data-ping-for="${esc(p.id)}">${p.id===game.net.playerId?s.ping:p.ping}</span> ms • Mic ${p.mic?'bật':'tắt'}</span></span><b>${p.ready?'✓ Sẵn sàng':'Chưa sẵn sàng'}</b></div>`).join('')||'<p>Đang kết nối máy chủ…</p>'}</div>
- <div class="row" style="margin-top:14px;flex-wrap:wrap"><button id="readyBtn" ${me?'':'disabled'}>${me?.ready?'Hủy sẵn sàng':'Sẵn sàng'}</button><button id="copyInvite" class="secondary" ${s.code?'':'disabled'}>Sao chép link mời</button><button id="copyCode" class="secondary" ${s.code?'':'disabled'}>Sao chép mã</button><button id="lockBtn" class="ghost" ${s.isHost?'':'disabled title="Chỉ chủ phòng khóa được phòng"'}>${s.locked?'Mở khóa phòng':'Khóa phòng'}</button><button id="enterWorld">Vào thành phố</button><button id="exportBackupLobby" class="secondary" ${s.code?'':'disabled'}>Xuất bản sao lưu</button><button id="lobbyQuit" class="ghost">Về menu (giữ phòng)</button><button id="forgetRoomLobby" class="ghost danger">Rời hẳn / xóa ghế của tôi</button></div>
+ <div class="col">${s.players.map((p:any)=>`<div class="card row" style="justify-content:space-between"><span>${esc(p.avatar)} <b>${esc(p.name)}</b> ${p.host?'(chủ phòng)':''}${p.id===game.net.playerId?' (bạn)':''}<br><span class="small">${p.connected?'Đang kết nối':s.persistent?'Mất kết nối — ghế vẫn được lưu':'Mất kết nối — giữ ghế 2 phút'} • Ping <span data-ping-for="${esc(p.id)}">${!p.connected?'—':p.id===game.net.playerId?s.ping:p.ping}</span> ms • Mic ${p.mic?'bật':'tắt'}</span></span><b>${p.ready?'✓ Sẵn sàng':'Chưa sẵn sàng'}</b></div>`).join('')||'<p>Đang kết nối máy chủ…</p>'}</div>
+ <div class="row" style="margin-top:14px;flex-wrap:wrap"><button id="readyBtn" ${me?'':'disabled'}>${(lobbyReadyPending??me?.ready)?'Hủy sẵn sàng':'Sẵn sàng'}</button><button id="copyInvite" class="secondary" ${s.code?'':'disabled'}>Sao chép link mời</button><button id="copyCode" class="secondary" ${s.code?'':'disabled'}>Sao chép mã</button><button id="lockBtn" class="ghost" ${s.isHost?'':'disabled title="Chỉ chủ phòng khóa được phòng"'}>${(lobbyLockPending??s.locked)?'Mở khóa phòng':'Khóa phòng'}</button><button id="enterWorld">Vào thành phố</button><button id="exportBackupLobby" class="secondary" ${s.code?'':'disabled'}>Xuất bản sao lưu</button><button id="lobbyQuit" class="ghost">Về menu (giữ phòng)</button><button id="forgetRoomLobby" class="ghost danger">Rời hẳn / xóa ghế của tôi</button></div>
  <p class="small">Về menu vẫn giữ phòng: mai nhập lại cùng mã để chơi tiếp, ghế của bạn còn đó trừ khi đồng đội mời người mới vào đúng ghế trống ấy. Rời hẳn sẽ xóa ghế của bạn ngay (người cuối cùng rời hẳn thì phòng bị xóa). Phòng tối đa 2 người. Người thứ ba sẽ bị từ chối rõ ràng.${s.locked?' Phòng đang khóa: người mới không vào được, đồng đội cũ vẫn nối lại được.':''}</p>`}`;
  const retryBtn=$('#retryJoin');if(retryBtn)retryBtn.addEventListener('click',()=>{game.netError='';game.net.retry();lobbySig='';renderLobby();});
  const quitBtn=$('#lobbyQuit');if(quitBtn)quitBtn.addEventListener('click',()=>quitToMenu(false));
- const readyBtn=$('#readyBtn');if(readyBtn)readyBtn.addEventListener('click',()=>game.net.send({type:'ready',ready:!me?.ready}));
- const lockBtn=$('#lockBtn');if(lockBtn)lockBtn.addEventListener('click',()=>{if(s.isHost)game.net.send({type:'lock',locked:!s.locked});});
- const enterBtn=$('#enterWorld');if(enterBtn)enterBtn.addEventListener('click',()=>{lobby.classList.add('hidden');game.paused=game.playing&&anyOverlayOpen();syncOverlayAudio();game.input.endFrame();relock();game.onboardingToast();});
+ const readyBtn=$('#readyBtn');if(readyBtn)readyBtn.addEventListener('click',()=>{
+  const fresh=game.state().players.find((p:any)=>p.id===game.net.playerId);
+  const next=!(lobbyReadyPending??fresh?.ready);
+  lobbyReadyPending=next;lobbyPendingAt=performance.now();
+  readyBtn.textContent=next?'Hủy sẵn sàng':'Sẵn sàng';
+  game.net.send({type:'ready',ready:next});});
+ const lockBtn=$('#lockBtn');if(lockBtn)lockBtn.addEventListener('click',()=>{
+  const fresh=game.state();if(!fresh.isHost)return;
+  const next=!(lobbyLockPending??fresh.locked);
+  lobbyLockPending=next;lobbyPendingAt=performance.now();
+  lockBtn.textContent=next?'Mở khóa phòng':'Khóa phòng';
+  game.net.send({type:'lock',locked:next});});
+ // Blur BEFORE hiding: keyboard Enter leaves focus on this button, and
+ // once hidden Space re-clicked it (onboarding toast + endFrame)
+ // instead of jumping. Then hide + unpause + relock in one sequence.
+ const enterBtn=$('#enterWorld');if(enterBtn)enterBtn.addEventListener('click',()=>{
+  if(lobby.contains(document.activeElement))(document.activeElement as HTMLElement).blur();
+  lobby.classList.add('hidden');game.paused=game.playing&&anyOverlayOpen();syncOverlayAudio();game.input.endFrame();relock();game.onboardingToast();});
  const copy=async(text:string)=>{if(!text)return;toast(await copyText(text)?'Đã sao chép.':'Không sao chép tự động được — hãy chọn và sao chép thủ công: '+text);};
  const ci=$('#copyInvite');if(ci)ci.addEventListener('click',()=>copy(invite));
  const cc=$('#copyCode');if(cc)cc.addEventListener('click',()=>copy(s.code));
  const eb=$('#exportBackupLobby');if(eb)eb.addEventListener('click',exportBackup);
- const fr=$('#forgetRoomLobby');if(fr)fr.addEventListener('click',()=>armForget(fr));
+ const fr=$('#forgetRoomLobby');if(fr){fr.addEventListener('click',()=>armForget(fr));
+  if(forgetArmed){fr.dataset.armed='1';fr.dataset.armedUntil=forgetArmed.armedUntil;
+   fr.dataset.armSeq=forgetArmed.armSeq;
+   if(forgetArmed.label0)fr.dataset.label0=forgetArmed.label0;
+   fr.textContent='Bấm lại để rời hẳn / xóa ghế của tôi';}}
  if(focusedId){const again=document.getElementById(focusedId) as HTMLElement|null;
   if(again&&lobby.contains(again)&&!(again as HTMLButtonElement).disabled)
    again.focus({preventScroll:true});}}
@@ -1173,7 +1382,10 @@ await yieldMain();
 // toast lifts above the subtitle while both are visible.
 const toastQueue:string[]=[];let toastCurrent='',toastTimer=0;
 function toast(m:string){
- if(!m||m===toastCurrent||toastQueue[toastQueue.length-1]===m)return;
+ // Dedupe against the WHOLE queue, not just the last entry:
+ // alternating A/B/A/B queued the same message repeatedly, replaying
+ // it for ~30s while the cap below dropped unseen distinct toasts.
+ if(!m||m===toastCurrent||toastQueue.includes(m))return;
  toastQueue.push(m);
  if(toastQueue.length>5)toastQueue.splice(0,toastQueue.length-5);
  // Badge must track arrivals during the current toast, not only the
@@ -1187,12 +1399,20 @@ function pumpToast(){
  document.body.classList.add('has-toast'); // stagger anchor vs mech/housing
  t.dataset.queue=toastQueue.length?'+'+toastQueue.length:'';
  t.classList.add('show');
- const ms=Math.min(7000,Math.max(3000,1800+toastCurrent.length*45));
+ const ms=Math.min(10000,Math.max(3000,1800+toastCurrent.length*40));
  clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>{
   t.classList.remove('show');toastCurrent='';
   if(!toastQueue.length)document.body.classList.remove('has-toast');
   toastTimer=setTimeout(pumpToast,200) as any;},ms) as any;}
+/** Quit/Back to menu: drop the gameplay toast queue like subtitles.
+ *  Toasts paint over the menu by design (quit feedback), so a queued
+ *  wanted/level-up backlog replayed there for up to ~50 s and the
+ *  quit toast itself (ghế giữ nguyên / rời hẳn) queued behind it. */
+function clearToasts(){
+ toastQueue.length=0;toastCurrent='';clearTimeout(toastTimer);
+ const t=$('#toast');t.classList.remove('show');t.dataset.queue='';
+ document.body.classList.remove('has-toast');}
 game.events.on('toast',toast);
 type SubtitleLine={name:string;text:string;kind?:string;x?:number;z?:number};
 const subtitleQueue:SubtitleLine[]=[];
@@ -1209,13 +1429,25 @@ function subtitleOverlayOpen(){
   ||!document.getElementById('lobby')?.classList.contains('hidden')
   ||!introEl.classList.contains('hidden')
   ||!entryWait.classList.contains('hidden')
-  ||mobileGate.classList.contains('open');}
+  ||mobileGate.classList.contains('open')
+  // Menu root (quit/Back): subtitle z26 paints over menu z20, and the
+  // hold interval used to un-hold + resume its timer over the menu.
+  ||!document.getElementById('menu')?.classList.contains('hidden');}
 function hideSubtitle(){
  subtitle.classList.remove('show','mission');
  document.body.classList.remove('has-subtitle','subtitle-held');
  subtitleAnchor=null;subtitleCurrent=null;clearTimeout(subtitleTimer);
  subtitleHeld=false;subtitleRemainingMs=0;
  pumpSubtitle();}
+/** Quit/Back to menu: drop the line on screen AND the queue — a held
+ *  subtitle (pause -> quit) otherwise un-held over the menu and the
+ *  queued lines replayed there / stale on the next entry. */
+function clearSubtitles(){
+ subtitleQueue.length=0;
+ subtitle.classList.remove('show','mission');
+ document.body.classList.remove('has-subtitle','subtitle-held');
+ subtitleAnchor=null;subtitleCurrent=null;clearTimeout(subtitleTimer);
+ subtitleHeld=false;subtitleRemainingMs=0;}
 function pumpSubtitle(){
  if(subtitleCurrent||!subtitleQueue.length)return;
  if(subtitleOverlayOpen())return; // queued line waits for a clear screen
@@ -1277,6 +1509,13 @@ setInterval(()=>{
 let controlsHintTimer=0;
 function armControlsHint(){
  const hint=$('#controlsHint');if(!hint)return;
+ // Labels follow the player's remap (the static WASD/Shift/E/F taught
+ // dead keys after a rebind); span order/count stay for the CSS
+ // narrow-screen nth-child shedding.
+ const binds=sanitizeKeybinds(game.save.settings.keybinds);
+ const move=[binds.forward,binds.left,binds.back,binds.right]
+  .map(c=>keyLabel(c)).join('');
+ hint.innerHTML=`<span><kbd>${esc(move)}</kbd> di chuyển</span><span><kbd>Chuột</kbd> nhìn quanh</span><span><kbd>${esc(keyLabel(binds.sprint))}</kbd> chạy</span><span><kbd>${esc(keyLabel(binds.interact))}</kbd> tương tác</span><span><kbd>${esc(keyLabel(binds.vehicle))}</kbd> xe</span><span><kbd>Tab</kbd> LUMA</span><span><kbd>Esc</kbd> tạm dừng</span>`;
  hint.classList.remove('faded');
  clearTimeout(controlsHintTimer);
  const learning=!game.save.completed.includes('c1m1');
@@ -1350,9 +1589,27 @@ function resetHistory(){
 function openSheet(focusSheet=false){const sh=$('#phoneSheet');
  if(!sh.classList.contains('open')){pushLayer('phoneSheet');sh.classList.add('open');}
  if(focusSheet)$('#phoneBack').focus({preventScroll:true});}
+// LUMA app stack: cross-app links (Ví -> Phi vụ) used to replace the
+// sheet outright, so Back (button/Esc/browser) landed on the home
+// screen and the app you came from was lost. Navigating from one
+// sheet app to another pushes the previous app; Back pops it first
+// and only closes the sheet at the stack root. Gara/Cài đặt hand off
+// to modals and Máy ảnh closes the phone — none of them stack.
+const phoneAppStack:string[]=[];
+let phoneNavBack=false; // synthetic re-click while popping: don't re-push
+function popPhoneApp():boolean{
+ const prev=phoneAppStack.pop();if(!prev)return false;
+ const btn=phone.querySelector(`.phone-grid [data-app="${prev}"]`) as HTMLElement|null;
+ if(!btn)return false;
+ phoneNavBack=true;try{btn.click();}finally{phoneNavBack=false;}
+ return true;}
 function closeSheet(){const sh=$('#phoneSheet');
  if(sh.classList.contains('open')){
   const focusWasInSheet=sh.contains(document.activeElement);
+  // Back to the previous app: sheet (and its history entry) stays.
+  if(popPhoneApp()){
+   if(focusWasInSheet)$('#phoneBack').focus({preventScroll:true});
+   return;}
   sh.classList.remove('open');syncHistoryClose('phoneSheet');
   if(focusWasInSheet){
    const title=$('#phoneAppTitle').textContent;
@@ -1368,9 +1625,25 @@ function closeTopLayer():boolean{
  if(mobileGate.classList.contains('open')){hideMobileGate();return true;}
  if(creditsModal.classList.contains('open')){closeCredits();return true;}
  const top=topOpenModal();
- if(top){if(top.dataset.locked)return true;closeModal(top);return true;}
+ if(top){
+  // Locked modal (story choice / home invite): Back must not close
+  // it, but popstate already consumed its history entry (histDepth
+  // was set to the target before calling here). Returning without
+  // restoring that entry let repeated Back eat the game/menu
+  // entries under the still-open modal and then leave the site, so
+  // re-push the locked layer first — Back stays a no-op, at a
+  // stable depth, until the modal is answered and closeModal pops
+  // the restored entry.
+  if(top.dataset.locked)pushLayer(top.id);
+  if(top.dataset.locked)return true;
+  closeModal(top);return true;}
  if(phone.classList.contains('open')){
-  if($('#phoneSheet').classList.contains('open')){$('#phoneSheet').classList.remove('open');return true;} // entry already popped
+  if($('#phoneSheet').classList.contains('open')){
+   // Browser Back already popped the sheet entry; returning to the
+   // previous app keeps the sheet open, so re-push its entry or the
+   // next Back would eat the phone entry and strand the sheet.
+   if(popPhoneApp()){pushLayer('phoneSheet');return true;}
+   $('#phoneSheet').classList.remove('open');return true;} // entry already popped
   togglePhone(false);return true;}
  if(!lobby.classList.contains('hidden')){quitToMenu(false);return true;}
  return false;}
@@ -1388,7 +1661,11 @@ function reopenLayerInner(name:string){
  // Forward must not resurrect one-shot layers: a stale choice/result/
  // home-invite (already answered) or pause over the menu after quit.
  if(m?.dataset.locked||name==='resultModal')return;
- if(name==='pause'&&!game.playing)return;
+ // Garage/debug are in-game layers (HUD/phone/F3): Forward after
+ // quit-to-menu resurrected them over the menu, where buy/summon/
+ // teleport acted on the world behind it. Settings/customize/
+ // credits stay reopenable — the menu itself offers them.
+ if((name==='pause'||name==='garage'||name==='debugPanel')&&!game.playing)return;
  if(m&&m.classList.contains('modal')&&!m.classList.contains('open')){
   if(name==='customize')buildCustomize();
   if(name==='garage')buildGarage();
@@ -1433,7 +1710,17 @@ let returnToPause:HTMLElement|null=null;
 // or the next key pressed in the menu/game silently remaps + is eaten.
 let cancelKeybindListening:(()=>void)|null=null;
 let relockTimer=0;
-const anyOverlayOpen=()=>!!document.querySelector('.modal.open')||phone.classList.contains('open')||!lobby.classList.contains('hidden');
+// Mobile gate/intro/entryWait count as overlays too: they are not
+// .modal elements, so the pointer-unlock showMobileGate itself
+// performs used to open pause underneath the gate (focus stolen),
+// and relock/unpause checks ignored the cinematic cover entirely.
+const anyOverlayOpen=()=>!!document.querySelector('.modal.open')||phone.classList.contains('open')||!lobby.classList.contains('hidden')
+ ||mobileGate.classList.contains('open')||!!document.getElementById('mobileGateBoot')
+ ||!introEl.classList.contains('hidden')||!entryWait.classList.contains('hidden')
+ // A result/choice deferred under a cover is an overlay-in-waiting:
+ // without this, closing the cover unpaused + relocked the sim for
+ // up to 240ms until the flush interval opened the modal.
+ ||pendingCoverModals.length>0;
 // Pause/LUMA/settings (and lobby/credits/mobile gate/intro) over live
 // play must not leave the driving engine + music at full level: Game's
 // fixed update stops while paused, so the audio graph keeps its last
@@ -1500,13 +1787,17 @@ function togglePhone(force?:boolean,relockAfter=true,handoff=false){
   // In-app actions close the phone with the sheet still open: syncing
   // only 'phone' mismatched the current phoneSheet entry and leaked
   // both entries, so the next Back quit to the menu. Close the sheet
-  // layer first; the phone sync queues behind its traversal.
+  // layer first; the phone sync queues behind its traversal. Clear
+  // the app stack first or closeSheet would pop to the previous app
+  // instead of closing (full phone close is not a Back).
+  phoneAppStack.length=0;
   if($('#phoneSheet').classList.contains('open'))closeSheet();
   syncHistoryClose('phone');}
  $('#phoneBtn').setAttribute('aria-expanded',String(isOpen));
  game.paused=game.playing&&anyOverlayOpen();
  syncOverlayAudio();
  if(!isOpen){$('#phoneSheet').classList.remove('open');
+  if(!handoff)phoneAppStack.length=0; // handoff (Gara/Settings) keeps the stack for Back
   if(wasOpen)restoreFocus(phone);
   if(relockAfter&&game.playing&&!game.paused)relock();}
  else{document.exitPointerLock?.();
@@ -1663,11 +1954,13 @@ function syncSettingsControls(){
   const opt=document.createElement('option');opt.value=cap;opt.textContent=cap;
   select('#fpsCap').appendChild(opt);}
  select('#fpsCap').value=cap;
- // AudioManager is authoritative for master/mute (N toggles it in
- // gameplay); the save mirror follows via onSettingsChanged.
+ // AudioManager is authoritative for every volume + mute (N toggles
+ // it in gameplay); the save mirror follows via onSettingsChanged.
+ // Music/sfx used to read the mirror: a diverged mirror showed wrong
+ // slider values and the first touch of any slider overwrote all.
  input('#masterVol').value=String(setNum(game.audio.settings.master,1,0,1));
  input('#muteToggle').checked=game.audio.settings.muted===true;
- input('#musicVol').value=String(setNum(st.music,.45,0,1));input('#sfxVol').value=String(setNum(st.sfx,.7,0,1));
+ input('#musicVol').value=String(setNum(game.audio.settings.music,.45,0,1));input('#sfxVol').value=String(setNum(game.audio.settings.sfx,.7,0,1));
  input('#ambientVol').value=String(setNum(game.audio.settings.ambient,.7,0,1));
  input('#sens').value=String(setNum(st.sensitivity,1,.4,1.8));input('#shake').checked=st.cameraShake!==false;
  input('#slowTiming').checked=st.slowTiming===true;
@@ -1684,6 +1977,30 @@ function syncSettingsControls(){
  syncSliderOutputs();syncCustomQuality();}
 const CQ_DEFAULTS={scale:1,lod:300,shadow:2048,msaa:4,particles:1,
  vegetation:1,bloom:.2,post:true,ao:true,reflection:true};
+// Extreme custom combos applied silently: scale 1.5 + LOD 600 +
+// shadow 4096 + MSAA 8 + particles 2 on a weak machine is a slideshow
+// with no hint which knob did it, and scale 0.35 blur looked like a
+// broken game. Warn from the live control values (also mid-drag).
+function updateCqWarning(){
+ const warn=$('#cqWarn');if(!warn)return;
+ const scale=Number(input('#cqScale').value),lod=Number(input('#cqLod').value),
+  shadow=Number(select('#cqShadow').value),msaa=Number(select('#cqMsaa').value),
+  particles=Number(input('#cqParticles').value),
+  vegetation=Number(input('#cqVegetation').value);
+ const heavy:string[]=[];
+ if(scale>=1.25)heavy.push('tỉ lệ dựng hình '+String(scale).replace('.',',')+'×');
+ if(lod>=450)heavy.push('chi tiết xa '+lod+' m');
+ if(shadow>=3072)heavy.push('bóng '+shadow+' px');
+ if(msaa>=8)heavy.push('MSAA 8x');
+ if(particles>=1.5)heavy.push('hạt hiệu ứng '+String(particles).replace('.',',')+'×');
+ if(vegetation>=1.25)heavy.push('cây/cỏ '+String(vegetation).replace('.',',')+'×');
+ const msgs:string[]=[];
+ if(heavy.length>=3)msgs.push('Tổ hợp rất nặng ('+heavy.join(', ')
+  +') — máy yếu sẽ tụt FPS mạnh. Hạ bớt một vài mục, hoặc chuyển về Tự động để game tự giữ mượt.');
+ if(scale<=0.5)msgs.push('Tỉ lệ dựng hình '+String(scale).replace('.',',')
+  +'× làm hình mờ rõ rệt — chỉ giữ khi máy thật sự không chạy nổi mức cao hơn.');
+ warn.textContent=msgs.join(' ');
+ warn.classList.toggle('hidden',!msgs.length);}
 function syncCustomQuality(){
  const isCustom=select('#quality').value==='custom';
  $('#customQuality').classList.toggle('hidden',!isCustom);
@@ -1715,7 +2032,8 @@ function syncCustomQuality(){
   ?String(cq.msaa):'4';
  input('#cqPost').checked=!!cq.post;
  input('#cqAo').checked=!!cq.ao;
- input('#cqReflection').checked=!!cq.reflection;}
+ input('#cqReflection').checked=!!cq.reflection;
+ updateCqWarning();}
 function applyCustomQuality(){
  // One partial object per change; Game/QualityManager validates,
  // clamps, persists and applies (and interrupts a running benchmark,
@@ -1732,8 +2050,20 @@ function applyCustomQuality(){
   ao:input('#cqAo').checked,
   reflection:input('#cqReflection').checked});
  syncCustomQuality();updateQualityInfo();}
-document.querySelectorAll('[data-cq]').forEach(n=>
- n.addEventListener('change',applyCustomQuality));
+document.querySelectorAll('[data-cq]').forEach(n=>{
+ n.addEventListener('change',applyCustomQuality);
+ // Live preview while dragging: outputs + extreme warning follow
+ // the thumb; the quality itself still applies on release ('change')
+ // so a drag does not rebuild shadow maps/LOD every pixel.
+ n.addEventListener('input',()=>{
+  const fmt=(id:string,out:string,f:(v:number)=>string)=>{
+   const o=$(out);if(o)o.textContent=f(Number(input(id).value));};
+  fmt('#cqScale','#cqScaleOut',v=>v.toFixed(2).replace('.',',')+'×');
+  fmt('#cqLod','#cqLodOut',v=>Math.round(v)+' m');
+  fmt('#cqParticles','#cqParticlesOut',v=>v.toFixed(2).replace('.',',')+'×');
+  fmt('#cqVegetation','#cqVegetationOut',v=>v.toFixed(2).replace('.',',')+'×');
+  fmt('#cqBloom','#cqBloomOut',v=>v.toFixed(2).replace('.',','));
+  updateCqWarning();});});
 syncSettingsControls();applySubtitleScale();
 game.voice.setVolume(Number(input('#voiceVol').value));
 game.voice.setMode(select('#voiceMode').value as any);
@@ -1794,6 +2124,9 @@ await yieldMain();
   host.querySelectorAll('.kb-btn.listening').forEach(b=>b.classList.remove('listening'));
   syncKeybindButtons();};
  cancelKeybindListening=()=>{if(listening)stopListening();};
+ // Alt-tab while listening: the first key after returning used to
+ // silently remap; losing window focus cancels the capture instead.
+ addEventListener('blur',()=>{if(listening)stopListening();});
  host.querySelectorAll<HTMLButtonElement>('.kb-btn').forEach(btn=>{
   btn.addEventListener('click',e=>{
    // Space/Enter used AS the new key must not re-click the focused
@@ -1808,6 +2141,10 @@ await yieldMain();
    btn.classList.add('listening');btn.textContent='Bấm phím…';btn.focus();});});
  addEventListener('keydown',e=>{
   if(!listening)return;
+  // Ctrl/Alt/Meta chords are browser shortcuts (copy, reload), not a
+  // plain-key bind: Ctrl+C while listening used to rebind to C and
+  // eat the shortcut. Stay listening; the chord passes through.
+  if(e.ctrlKey||e.altKey||e.metaKey)return;
   e.preventDefault();e.stopPropagation();
   swallowClickUntil=performance.now()+600;
   const action=listening;
@@ -1938,9 +2275,182 @@ function updateBenchmarkInfo(s:any){
  if(text!==benchmarkInfoCache){benchmarkInfoCache=text;$('#benchmarkInfo').textContent=text;}
 }
 applyExposure();updateQualityInfo();
-function toggleDebug(){game.debug=!game.debug;$('#debug').style.display=game.debug?'block':'none';if(game.debug){$('#debugStats').textContent=JSON.stringify(game.state(),null,2);openModal(debugPanel);}}
+function toggleDebug(){game.debug=!game.debug;$('#debug').style.display=game.debug?'block':'none';
+ if(game.debug){$('#debugStats').textContent=JSON.stringify(game.state(),null,2);openModal(debugPanel);}
+ // F3 with the panel open turned debug off but left the panel (and its
+ // pause) on screen with stale stats.
+ else if(debugPanel.classList.contains('open'))closeModal(debugPanel);}
 // customization
+// 2D outfit preview for the customize modal (r37 ghi nhận thiếu):
+// the 3D character sits behind the modal backdrop, so colour/style
+// changes were blind. A shaded adult-proportion figure (~7 heads)
+// drawn from the same Appearance fields answers instantly without a
+// second WebGL context on weak machines; it is a preview, not a
+// replacement for the in-world character.
+function shadeHex(hex:string,f:number){const m=/^#([0-9a-f]{6})$/i.exec(hex||'');
+ if(!m)return hex||'#888';const n=parseInt(m[1],16);
+ const c=(v:number)=>Math.max(0,Math.min(255,Math.round(v*f)));
+ return `rgb(${c(n>>16&255)},${c(n>>8&255)},${c(n&255)})`;}
+function drawCustomizePreview(a:Appearance){
+ const cv=document.getElementById('customPreview') as HTMLCanvasElement|null;
+ const g=cv?.getContext('2d');if(!cv||!g)return;
+ // Name what is worn under the figure (and for screen readers): at
+ // 196px wide the flat vector alone could not tell kính cận from
+ // kính mát or balo nâu from túi xám, and the caption never changed.
+ const worn=[`Tóc ${['ngắn gọn','mái lệch','buộc đuôi','vuốt dựng','búi cao'][a.hairStyle]||'ngắn gọn'}`,
+  ['','Mũ lưỡi trai','Mũ cói','Mũ len','Mũ bảo hiểm'][a.hat]||'',
+  ['','Kính cận','Kính mát'][a.glasses]||'',
+  ['','Balo nâu','Túi xám xanh'][a.backpack]||'',
+  ['','Đồng hồ','Khẩu trang'][a.accessory]||''].filter(Boolean);
+ const cap=document.getElementById('customPreviewCaption');
+ if(cap)cap.textContent=worn.join(' • ');
+ cv.setAttribute('aria-label','Xem trước nhân vật: '+worn.join(', '));
+ g.setTransform(2,0,0,2,0,0); // canvas is 440x600, draw in 220x300
+ const W=220,H=300,cx=W/2;
+ const poly=(pts:[number,number][],fill:string|CanvasGradient)=>{g.beginPath();
+  pts.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));
+  g.closePath();g.fillStyle=fill;g.fill();};
+ const ell=(x:number,y:number,rx:number,ry:number,fill:string)=>{
+  g.beginPath();g.ellipse(x,y,rx,ry,0,0,Math.PI*2);g.fillStyle=fill;g.fill();};
+ const line=(x1:number,y1:number,x2:number,y2:number,stroke:string,w=1.4)=>{
+  g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);
+  g.strokeStyle=stroke;g.lineWidth=w;g.lineCap='round';g.stroke();};
+ // Backdrop: dusk arch + floor, quiet so the outfit reads first.
+ const bg=g.createLinearGradient(0,0,0,H);
+ bg.addColorStop(0,'#2b3436');bg.addColorStop(.62,'#1d2426');bg.addColorStop(1,'#14181a');
+ g.fillStyle=bg;g.fillRect(0,0,W,H);
+ g.beginPath();g.moveTo(cx-58,H-34);g.lineTo(cx-58,86);
+ g.quadraticCurveTo(cx-58,26,cx,26);g.quadraticCurveTo(cx+58,26,cx+58,86);
+ g.lineTo(cx+58,H-34);g.closePath();
+ const arch=g.createLinearGradient(0,26,0,H-34);
+ arch.addColorStop(0,'rgba(194,160,109,.34)');arch.addColorStop(1,'rgba(194,160,109,.05)');
+ g.fillStyle=arch;g.fill();
+ ell(cx,H-30,62,10,'rgba(0,0,0,.42)');
+ const skin=a.skin,skinD=shadeHex(skin,.78),hair=a.hair;
+ // Backpack behind the torso, straps come over the shirt later.
+ if(a.backpack>0){const bp=a.backpack===1?'#7a5a3c':'#5d6d74';
+  poly([[cx-48,104],[cx-36,98],[cx-34,176],[cx-50,182]],shadeHex(bp,.8));
+  poly([[cx+48,104],[cx+36,98],[cx+34,176],[cx+50,182]],shadeHex(bp,.8));
+  poly([[cx-50,150],[cx-34,146],[cx-34,176],[cx-50,182]],shadeHex(bp,.62));
+  poly([[cx+50,150],[cx+34,146],[cx+34,176],[cx+50,182]],shadeHex(bp,.62));}
+ // Legs: tapered trousers with crease + cuff shadow, then shoes.
+ for(const sgn of[-1,1]){
+  poly([[cx+sgn*3,164],[cx+sgn*29,166],[cx+sgn*24,262],[cx+sgn*5,262]],
+   shadeHex(a.pants,sgn<0?.92:1));
+  line(cx+sgn*16,178,cx+sgn*15,254,shadeHex(a.pants,.62),1.6);
+  poly([[cx+sgn*5,252],[cx+sgn*24,252],[cx+sgn*24,262],[cx+sgn*5,262]],
+   shadeHex(a.pants,.72));
+  poly([[cx+sgn*4,262],[cx+sgn*25,262],[cx+sgn*31,272],[cx+sgn*31,278],
+   [cx+sgn*3,278]],a.shoes);
+  poly([[cx+sgn*3,274],[cx+sgn*31,274],[cx+sgn*31,278],[cx+sgn*3,278]],
+   shadeHex(a.shoes,.55));}
+ // Arms: shirt sleeves to the elbow, forearms + hands in skin.
+ for(const sgn of[-1,1]){
+  poly([[cx+sgn*34,98],[cx+sgn*52,108],[cx+sgn*50,142],[cx+sgn*34,138]],
+   shadeHex(a.shirt,.88));
+  poly([[cx+sgn*50,140],[cx+sgn*50,144],[cx+sgn*46,178],[cx+sgn*37,176],
+   [cx+sgn*35,138]],skinD);
+  ell(cx+sgn*42,184,6.5,8.5,skin);
+  if(a.accessory===1&&sgn<0){ // watch on the left wrist
+   g.fillStyle='#2c2f33';g.fillRect(cx-50,170,12,7);
+   ell(cx-44,173.5,3.6,3.6,'#c9a86a');}}
+ // Torso: tapered shirt, side shade, collar, placket + fold lines.
+ poly([[cx-38,94],[cx+38,94],[cx+30,172],[cx-30,172]],a.shirt);
+ // Key-light sheen across the chest + hem shadow: flat fill read as a
+ // paper cut-out, especially for dark shirts on the dark arch.
+ const sheen=g.createLinearGradient(cx-38,94,cx+38,172);
+ sheen.addColorStop(0,'rgba(255,246,230,.20)');sheen.addColorStop(.45,'rgba(255,246,230,0)');
+ sheen.addColorStop(1,'rgba(0,0,0,.22)');
+ poly([[cx-38,94],[cx+38,94],[cx+30,172],[cx-30,172]],sheen);
+ poly([[cx+16,94],[cx+38,94],[cx+30,172],[cx+14,172]],shadeHex(a.shirt,.84));
+ poly([[cx-30,164],[cx+30,164],[cx+30,172],[cx-30,172]],shadeHex(a.shirt,.76));
+ line(cx,104,cx,162,shadeHex(a.shirt,.66),1.6);
+ line(cx-21,118,cx-17,156,shadeHex(a.shirt,.8),1.3);
+ line(cx+24,116,cx+20,150,shadeHex(a.shirt,.7),1.3);
+ poly([[cx-11,92],[cx+11,92],[cx,106]],skinD); // collar opening
+ line(cx-11,92,cx,106,shadeHex(a.shirt,.6),2.2);
+ line(cx+11,92,cx,106,shadeHex(a.shirt,.6),2.2);
+ if(a.backpack>0)for(const sgn of[-1,1]) // shoulder straps
+  poly([[cx+sgn*27,96],[cx+sgn*34,98],[cx+sgn*31,142],[cx+sgn*24,140]],
+   shadeHex(a.backpack===1?'#7a5a3c':'#5d6d74',.9));
+ // Neck, ears, head with jaw shading (adult oval, not a round kid face).
+ g.fillStyle=skinD;g.fillRect(cx-8,76,16,20);
+ ell(cx-20,60,4.5,6.5,skinD);ell(cx+20,60,4.5,6.5,skinD);
+ g.beginPath();g.moveTo(cx-19,42);
+ g.quadraticCurveTo(cx-20,70,cx-10,82);g.quadraticCurveTo(cx,87,cx+10,82);
+ g.quadraticCurveTo(cx+20,70,cx+19,42);g.quadraticCurveTo(cx,33,cx-19,42);
+ g.closePath();g.fillStyle=skin;g.fill();
+ g.beginPath();g.moveTo(cx+7,38);g.quadraticCurveTo(cx+20,48,cx+18,68);
+ g.quadraticCurveTo(cx+14,81,cx+5,85);g.quadraticCurveTo(cx+12,63,cx+7,38);
+ g.closePath();g.fillStyle='rgba(0,0,0,.10)';g.fill();
+ // Face variants: friendly / calm / sharp brows + mouth.
+ const browY=a.face===2?55:56,browTilt=a.face===2?2.4:a.face===1?.4:-.8;
+ for(const sgn of[-1,1]){
+  line(cx+sgn*13,browY+browTilt,cx+sgn*4.5,browY-browTilt,shadeHex(hair,.7),2.1);
+  ell(cx+sgn*8.5,62,2.2,a.face===1?1.5:2.4,'#241d18');}
+ line(cx+1,63,cx-1,71,skinD,1.5);
+ if(a.accessory===2){ // mask over nose/mouth
+  poly([[cx-15,67],[cx+15,67],[cx+12,84],[cx-12,84]],'#cfd8d4');
+  line(cx-14,73,cx+14,73,'rgba(0,0,0,.18)',1.4);
+  line(cx-13,79,cx+13,79,'rgba(0,0,0,.14)',1.4);
+  line(cx-15,69,cx-20,62,'#aebbb6',1.6);line(cx+15,69,cx+20,62,'#aebbb6',1.6);
+ }else if(a.face===0){g.beginPath();g.arc(cx,74,5.5,.25,Math.PI-.25);
+  g.strokeStyle=shadeHex(skin,.52);g.lineWidth=1.8;g.stroke();}
+ else line(cx-4.5,78,cx+4.5,78,shadeHex(skin,.52),1.8);
+ // Hair styles under any hat.
+ if(a.hairStyle===2){ // ponytail falling beside the shoulder
+  poly([[cx+14,38],[cx+25,50],[cx+27,106],[cx+17,110],[cx+15,60]],shadeHex(hair,.85));
+  ell(cx+17,40,6.5,6.5,hair);}
+ if(a.hairStyle===4)ell(cx,32,9,8,hair); // top bun
+ g.beginPath();g.moveTo(cx-20,56);
+ if(a.hairStyle===3){ // swept-up spikes
+  g.lineTo(cx-17,32);g.lineTo(cx-9,41);g.lineTo(cx-4,26);g.lineTo(cx+2,39);
+  g.lineTo(cx+9,27);g.lineTo(cx+14,41);g.lineTo(cx+20,34);g.lineTo(cx+20,56);
+  g.quadraticCurveTo(cx+9,44,cx,45);g.quadraticCurveTo(cx-12,44,cx-20,56);
+ }else if(a.hairStyle===1){ // side sweep
+  g.quadraticCurveTo(cx-21,30,cx+2,31);g.quadraticCurveTo(cx+22,32,cx+20,54);
+  g.quadraticCurveTo(cx+7,42,cx-7,44);g.quadraticCurveTo(cx-16,46,cx-20,56);
+ }else{ // short / ponytail / bun cap
+  g.quadraticCurveTo(cx-20,31,cx,30);g.quadraticCurveTo(cx+20,31,cx+20,56);
+  g.quadraticCurveTo(cx+12,43,cx,43);g.quadraticCurveTo(cx-12,43,cx-20,56);
+ }
+ g.closePath();g.fillStyle=hair;g.fill();
+ line(cx-12,38,cx+7,35,shadeHex(hair,1.7),2); // sheen
+ // Hats.
+ if(a.hat===1){ // cap
+  g.beginPath();g.arc(cx,49,21,Math.PI,0);g.closePath();
+  g.fillStyle='#33506b';g.fill();
+  ell(cx+9,49,27,5.5,'#27425c');line(cx,28,cx,47,'rgba(255,255,255,.22)',2);
+ }else if(a.hat===2){ // straw hat
+  ell(cx,49,38,7.5,'#d9bd85');
+  g.beginPath();g.arc(cx,49,19,Math.PI,0);g.closePath();
+  g.fillStyle='#c8a96e';g.fill();g.fillStyle='#7a5a3c';g.fillRect(cx-19,44,38,5);
+ }else if(a.hat===3){ // beanie
+  g.beginPath();g.arc(cx,51,21,Math.PI,0);g.closePath();
+  g.fillStyle='#5d3b4a';g.fill();g.fillStyle='#4a2e3b';g.fillRect(cx-21,45,42,8);
+  ell(cx,29,5.5,5.5,'#6d4757');
+ }else if(a.hat===4){ // helmet
+  g.beginPath();g.arc(cx,55,23,Math.PI*.95,Math.PI*.05);g.lineTo(cx+22,65);
+  g.quadraticCurveTo(cx,57,cx-22,65);g.closePath();
+  g.fillStyle='#b64f3d';g.fill();
+  g.beginPath();g.arc(cx-6,44,9,Math.PI,Math.PI*1.55);
+  g.strokeStyle='rgba(255,255,255,.5)';g.lineWidth=3;g.stroke();
+  line(cx-22,63,cx-15,77,'#333',2.4);line(cx+22,63,cx+15,77,'#333',2.4);}
+ // Glasses over hair/hat brim line.
+ if(a.glasses>0){const dark=a.glasses===2;
+  for(const sgn of[-1,1]){
+   g.beginPath();g.rect(cx+sgn*8.5-7,56,14,10.5);
+   g.fillStyle=dark?'rgba(18,20,24,.88)':'rgba(200,220,230,.16)';g.fill();
+   g.strokeStyle='#26221e';g.lineWidth=1.8;g.stroke();
+   line(cx+sgn*15.5,59,cx+sgn*20,57,'#26221e',1.8);}
+  line(cx-1,60,cx+1,60,'#26221e',1.8);}
+}
 function buildCustomize(){const a={...game.appearance};const grid=$('#customGrid');
+ // Preset clicks rebuild grid + preset-row: the focused preset
+ // button is removed and keyboard focus fell to <body> (garage /
+ // housing / thời trang already restore theirs). Remember it and
+ // hand focus back to the same preset after the rebuild.
+ const presetFocus=(document.activeElement as HTMLElement|null)?.dataset?.preset||'';
  const color=(k:keyof Appearance,label:string)=>`<label>${label}<input type="color" data-k="${k}" value="${a[k]}"></label>`;
  const sel=(k:keyof Appearance,label:string,opts:string[])=>`<label>${label}<select data-k="${k}">${opts.map((o,i)=>`<option value="${i}" ${a[k]===i?'selected':''}>${o}</option>`).join('')}</select></label>`;
  grid.innerHTML=[color('skin','Màu da'),color('hair','Màu tóc'),sel('hairStyle','Kiểu tóc',['Ngắn gọn','Mái lệch','Buộc đuôi','Vuốt dựng','Búi cao']),sel('face','Khuôn mặt',['Thân thiện','Điềm tĩnh','Cá tính']),
@@ -1952,11 +2462,30 @@ function buildCustomize(){const a={...game.appearance};const grid=$('#customGrid
  grid.after(presets);presets.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{const k=(b as HTMLElement).dataset.preset;
   const p:any={street:{shirt:'#e8e3d8',pants:'#26384f',hat:1,backpack:1},beach:{shirt:'#3a8ea5',pants:'#e8c98a',hat:2,glasses:2,backpack:0},rider:{shirt:'#2d3438',pants:'#1c2733',hat:4,glasses:2,backpack:2},night:{shirt:'#26384f',pants:'#141c26',hat:0,glasses:0,backpack:1}}[String(k)];
   Object.assign(a,p);game.customizeAppearance(a,Object.keys(p));buildCustomize();}));
+ drawCustomizePreview(a);
  grid.querySelectorAll('[data-k]').forEach(inp=>inp.addEventListener('input',()=>{const k=(inp as HTMLElement).dataset.k as keyof Appearance;const v=(inp as HTMLInputElement).value;
-   (a as any)[k]=inp.tagName==='SELECT'?Number(v):v;game.customizeAppearance(a,[k]);}));}
+   (a as any)[k]=inp.tagName==='SELECT'?Number(v):v;game.customizeAppearance(a,[k]);drawCustomizePreview(a);}));
+ if(presetFocus)presets.querySelector<HTMLElement>(`[data-preset="${presetFocus}"]`)
+  ?.focus({preventScroll:true});}
 // garage
 const UP_LABEL:Record<string,string>={engine:'Nâng động cơ',brake:'Nâng phanh',tire:'Nâng lốp',suspension:'Tinh chỉnh giảm xóc'};
+// Everything the garage modal renders: money (partner credits land
+// while it is open — "(chưa đủ tiền)" used to freeze), owned set,
+// dirty-car count in the refusal note, saved colour/plate/upgrades.
+let lastGarageSig='';
+function garageSig(){
+ return [game.money,game.save.ownedVehicles.join(','),
+  game.lifeState().theft.stolen.length,
+  JSON.stringify(game.save.vehicleConfig||{})].join('~');}
 function buildGarage(){const grid=$('#garageGrid');
+ lastGarageSig=garageSig();
+ // Tick rebuilds (money/stolen changed under the open modal) must
+ // not drop keyboard focus to body.
+ const ae=garage.contains(document.activeElement)
+  ?document.activeElement as HTMLElement:null;
+ const focusSel=ae?.dataset?.buy?`[data-buy="${ae.dataset.buy}"]`
+  :ae?.dataset?.up?`[data-up="${ae.dataset.up}"]`
+  :ae?.id?'#'+ae.id:'';
  const theft=game.lifeState().theft;const hot=theft.stolen.length;
  const note=$('#garageNote');if(note)note.textContent=hot
   ?`Bạn đang giữ ${hot} xe bẩn. Gara hợp pháp từ chối lưu/độ/đổi biển các xe này; đưa tới kho cảng Đông Thành hoặc xưởng hẻm Vĩnh An để bán tháo lấy tiền bẩn.`
@@ -1976,6 +2505,10 @@ function buildGarage(){const grid=$('#garageGrid');
  if(ownedKinds.some(v=>v.kind===prevKind))kindSel.value=prevKind;
  const canCustomize=ownedKinds.length>0;
  (document.querySelector('#applyCar') as HTMLButtonElement).disabled=!canCustomize;
+ // Colour/plate stayed editable with no owned car: the player could
+ // type a plate, find Apply dead, and lose the input on next open.
+ input('#carColor').disabled=!canCustomize;
+ input('#plate').disabled=!canCustomize;
  // Load the selected car's SAVED colour/plate into the inputs: they used
  // to keep the static #b64f3d/VD-2026 defaults, so clicking an upgrade
  // silently repainted the car red and reset its plate.
@@ -1985,8 +2518,12 @@ function buildGarage(){const grid=$('#garageGrid');
   input('#plate').value=selCfg.plate||'VD-2026';}
  garage.querySelectorAll('[data-up]').forEach(b=>{const btn=b as HTMLButtonElement;const key=btn.dataset.up!;
   const lvl=Math.min(5,Math.max(0,Number(selCfg.upgrades?.[key])||0));
-  btn.textContent=lvl>=5?`${UP_LABEL[key]} — tối đa 5/5`:`${UP_LABEL[key]} ${lvl}/5 • ${(900+lvl*700).toLocaleString('vi-VN')} xu`;
-  btn.disabled=!canCustomize||lvl>=5;});}
+  const boatTire=selKind==='boat'&&key==='tire';
+  btn.textContent=boatTire?`${UP_LABEL[key]} — thuyền không có lốp`:lvl>=5?`${UP_LABEL[key]} — tối đa 5/5`:`${UP_LABEL[key]} ${lvl}/5 • ${game.vehicleUpgradeCost(selKind,lvl).toLocaleString('vi-VN')} xu`;
+  btn.disabled=!canCustomize||lvl>=5||boatTire;});
+ if(focusSel){const t=garage.querySelector<HTMLElement>(focusSel);
+  if(t&&!(t as HTMLButtonElement).disabled)t.focus({preventScroll:true});
+  else focusFirst(garage);}}
 select('#garageKind').addEventListener('change',()=>buildGarage());
 $('#applyCar').addEventListener('click',()=>{if(game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value))buildGarage();});
 garage.querySelectorAll('[data-up]').forEach(b=>b.addEventListener('click',()=>{if(game.customizeVehicle(select('#garageKind').value as VehicleKind,input('#carColor').value,input('#plate').value,(b as HTMLElement).dataset.up))buildGarage();}));
@@ -1994,9 +2531,27 @@ performance.mark('veloura:ui-remap');
 await yieldMain();
 // ---- Nhà đất (vòng D): mua/thuê/vào nhà/mời bạn/trang trí nội thất ----
 const housingColor:Record<string,number>={};
+// Signature of everything the Nhà đất sheet renders except door
+// distances (those update in place): money/level (partner credits),
+// access/rent expiry, invite/guest-pass, decor the owner moves
+// while a guest watches, partner presence for the invite button.
+// The 240ms tick re-renders only when this changes — the sheet used
+// to freeze at open time, so buy/rent buttons stayed disabled after
+// a partner split landed and an expired rent still read as access.
+let lastHousingSig='';
+function housingSig(hs:any,partnerOnline:boolean){
+ return [game.money,game.level,partnerOnline,hs.inside,hs.homeId,hs.guest,
+  hs.canEdit,hs.slotsUsed,hs.slotsMax,
+  hs.pendingInvite?hs.pendingInvite.homeId+hs.pendingInvite.ownerName:'',
+  hs.guestPass?hs.guestPass.homeId:'',
+  hs.invitedGuest?hs.invitedGuest.homeId:'',
+  hs.decor.map((i:any)=>i.uid+':'+i.kind+':'+i.color).join(','),
+  HOMES.map(hd=>{const a=game.homeAccess(hd.id);
+   return a.label+(a.owned?'o':'');}).join('|')].join('~');}
 function renderHousing(body:HTMLElement){
  const hs=game.housingState();const scroll=body.scrollTop;
  const partnerOnline=game.mode==='online'&&game.state().players.some((p:any)=>p.id!==game.net.playerId&&p.connected);
+ lastHousingSig=housingSig(hs,partnerOnline);
  let html=`<div class="app-hero"><span class="app-eyebrow">Nhà đất Vịnh Dương</span>
   <h3>${hs.inside?esc(hs.homeName)+(hs.guest?' · nhà của '+esc(hs.ownerName):' · nhà của bạn'):'Chọn một mái nhà ở Vịnh Dương'}</h3>
   <p>${hs.inside?(hs.guest?'Bạn là khách: xem được toàn bộ nội thất, chỉ chủ nhà mới sửa được.'
@@ -2014,11 +2569,19 @@ function renderHousing(body:HTMLElement){
   const invitedHere=hs.invitedGuest?.homeId===hd.id;
   html+=`<div class="home-card"><div class="home-head"><b>${esc(hd.name)}</b>
    <span class="status-pill ${acc.access?'ok':acc.rentedUntil?'warn':''}">${esc(acc.label)}</span></div>
-   <small>${esc(hd.district)} · ${hd.w}×${hd.d} m · tối đa ${hd.slots} món · cách cửa ${dist} m<br>${esc(hd.desc)}</small>
+   <small>${esc(hd.district)} · ${hd.w}×${hd.d} m · tối đa ${hd.slots} món · cách cửa <span data-home-dist="${hd.id}" data-x="${hd.x}" data-z="${hd.z+2.4}">${dist} m</span><br>${esc(hd.desc)}</small>
    <div class="home-actions">`;
   if(insideThis)html+=`<button data-hact="exit">Ra ngoài (tới cửa bấm E)</button>`;
-  else if(acc.access)html+=`<button data-hact="enter" data-home="${hd.id}">Vào nhà</button>
+  else if(acc.access){html+=`<button data-hact="enter" data-home="${hd.id}">Vào nhà</button>
    <button class="secondary" data-hact="go" data-home="${hd.id}">${game.mode==='online'?'Đặt điểm đến cửa nhà':'Về cửa nhà'}</button>`;
+   // Renting is access too, but buyHome/rentHome both accept a
+   // current renter (extend from the later of now/expiry) — hiding
+   // both buttons here forced waiting for expiry + eviction first.
+   if(!acc.owned){const lvlOk=game.level>=hd.level;
+    html+=`<button data-hact="buy" data-home="${hd.id}" ${lvlOk&&game.money>=hd.price?'':'disabled'}>
+     Mua đứt ${hd.price.toLocaleString('vi-VN')} xu${lvlOk?'':' · cần cấp '+hd.level}</button>
+    <button class="secondary" data-hact="rent" data-home="${hd.id}" ${lvlOk&&game.money>=hd.rent?'':'disabled'}>
+     Gia hạn thuê 7 ngày · ${hd.rent.toLocaleString('vi-VN')} xu</button>`;}}
   else{const lvlOk=game.level>=hd.level;
    html+=`<button data-hact="buy" data-home="${hd.id}" ${lvlOk&&game.money>=hd.price?'':'disabled'}>
      Mua đứt ${hd.price.toLocaleString('vi-VN')} xu${lvlOk?'':' · cần cấp '+hd.level}</button>
@@ -2069,7 +2632,12 @@ function renderHousing(body:HTMLElement){
    +(ae.dataset.uid?`[data-uid="${ae.dataset.uid}"]`:'')
    +(ae.dataset.furn?`[data-furn="${ae.dataset.furn}"]`:''):'';
  body.innerHTML=html;body.scrollTop=scroll;
- if(focusSel)body.querySelector<HTMLElement>(focusSel)?.focus({preventScroll:true});
+ if(focusSel){const t=body.querySelector<HTMLElement>(focusSel);
+  // The focused button can come back disabled (money spent by a
+  // partner credit/debit, rent expired): focus() on it is a no-op
+  // and focus fell to body, killing keyboard navigation in-sheet.
+  if(t&&!(t as HTMLButtonElement).disabled)t.focus({preventScroll:true});
+  else $('#phoneBack').focus({preventScroll:true});}
  body.querySelectorAll('[data-swatch]').forEach(b=>b.addEventListener('click',()=>{
   const [kind,idx]=String((b as HTMLElement).dataset.swatch).split(':');
   housingColor[kind]=Number(idx);renderHousing(body);}));
@@ -2128,52 +2696,151 @@ function updateHousingUI(){const hs=game.housingState();
  else if(!inv){inviteShownFor='';
   if(homeInviteModal.classList.contains('open'))closeModal(homeInviteModal);}}
 
+// Shared by the Thời tiết render and the 240ms live tick: the tick
+// rewrites the weather text when the host flips weather under an
+// open sheet, so the advice must come from the same function or it
+// kept praising nắng nhẹ under a bão readout.
+function weatherAdvice(weather:string){
+ return weather.includes('bão')
+  ?'Bão lớn: gió quật và mưa xối xả, lái xe chậm, tránh đường ven biển.'
+  :weather.includes('mưa lớn')
+  ?'Mưa lớn: mặt đường trơn, phanh sớm hơn và bật đèn khi lái.'
+  :weather.includes('mưa')
+  ?'Mưa nhẹ: đường hơi trơn, xe máy vào cua chậm lại một chút.'
+  :weather.includes('mây')
+  ?'Nhiều mây: trời dịu, tầm nhìn tốt, hợp đi dạo và chụp ảnh.'
+  :'Nắng nhẹ: trời đẹp, hợp chạy xe dọc Vịnh Lam và làm việc ngoài trời.';}
+// Shared by the Phi vụ render and the 240ms live tick: dirty money /
+// wanted / the wall-clock launder cooldown all move while the sheet
+// is open (partner split credit, wanted decay, cooldown ending), so
+// quote + note must come from one function or they drift apart.
+function launderUi(lf:{dirtyMoney:number;wanted:number;launderCooldownLeft:number}){
+ const q=launderQuote(lf.dirtyMoney,lf.wanted);
+ const contact=BANKS.map(b=>({b,d:Math.hypot(b.launder.x-game.pos.x,b.launder.z-game.pos.z)})).sort((a,b)=>a.d-b.d)[0];
+ return {q,btn:'Rửa tiền'+(q.ok?' — nhận '+q.clean.toLocaleString('vi-VN')+' xu (phí '+q.fee.toLocaleString('vi-VN')+')':''),
+  note:lf.launderCooldownLeft?'Đầu mối nghỉ '+Math.ceil(lf.launderCooldownLeft/60)+' phút nữa.'
+   :(q.reason||`Rửa trực tiếp tại ${contact.b.launder.label} (cách ${Math.round(contact.d)} m) — bấm khi chưa tới sẽ đặt điểm đến.`)};}
+// Shared by Công việc render + 240ms tick: a shared run can finish
+// (partner credit) while the sheet is open, so cấp/XP/bậc kế/trang bị
+// must recompute with the same clamps Game applies, not freeze.
+function jobProgText(jid:string,life:{jobBonus?:Record<string,number>}){
+ const jj=game.save.jobs?.[jid];
+ const lvl=Number.isFinite(jj?.level)?Math.max(1,Math.min(99,Math.floor(jj!.level))):1;
+ const xp=Number.isFinite(jj?.xp)?Math.max(0,Math.floor(jj!.xp)):0;
+ const done=Number.isFinite(jj?.done)?Math.max(0,Math.floor(jj!.done)):0;
+ const bonus=Math.max(0,Math.min(10,Math.round(Number(life.jobBonus?.[jid])||0)));
+ return jj?`Cấp nghề ${lvl} • thưởng nghề +${bonus}% • XP ${xp}/${lvl*180} • đã làm ${done} lần`
+  :'Cấp nghề 1 • thưởng nghề +0% • chưa làm lần nào';}
+function jobSideHtml(jid:string){
+ const tiers=SIDE_MISSIONS.filter(m=>m.job===jid);
+ const next=tiers.find(m=>!game.save.completed.includes(m.id));
+ const base=next?`Bậc ${next.tier}/6<br>${next.reward.toLocaleString('vi-VN')} xu`
+  :`Đã xong 6 bậc<br>${Math.min(...tiers.map(m=>m.reward)).toLocaleString('vi-VN')}–${Math.max(...tiers.map(m=>m.reward)).toLocaleString('vi-VN')} xu`;
+ // Every tier on reward cooldown: startJob rejects with a toast, but
+ // the row still read as ready. Same records + shared cooldown rule
+ // Game.startJob uses, so the wait shown is the wait enforced. The
+ // 240ms tick already re-renders this side, so it counts down live.
+ const waits=tiers.map(m=>cooldownLeftSec(
+  game.save.records?.['job:'+m.id]?.lastAt,m.play.reward.cooldownSec||0,Date.now()));
+ if(waits.length&&waits.every(w=>w>0))
+  return base+`<br>nghỉ ~${Math.ceil(Math.min(...waits)/60)} phút`;
+ return base;}
+// Hoạt động đôi cooldown, shared by the row render + 240ms tick:
+// startMinigame rejects on records['mini:'+id] cooldown, but the
+// row showed only the reward, so the wait was invisible until the
+// click bounced. Empty string = ready.
+function miniCdText(id:string){
+ const m=MINIGAMES.find(x=>x.id===id);if(!m)return '';
+ const wait=cooldownLeftSec(game.save.records?.['mini:'+id]?.lastAt,
+  m.play.reward.cooldownSec||0,Date.now());
+ return wait>0?`Đang nghỉ nhận thưởng · thử lại sau ~${Math.ceil(wait/60)} phút`:'';}
+// Shared by Phi vụ bank rows + tick: cooldownLeft is wall-clock (same
+// class as the launder cooldown fixed in r48) — the row used to keep
+// saying "chờ N phút" long after the bank was ready again.
+function bankRowNote(b:{variant:string;guards:number;cooldownLeft:number}){
+ return `${b.variant} Bảo vệ: ${b.guards}. ${b.cooldownLeft
+  ?'An ninh tăng cường, chờ '+Math.ceil(b.cooldownLeft/60)+' phút.'
+  :'Tới gần ngân hàng mới lên kế hoạch được — bấm khi ở xa sẽ đặt điểm đến.'}`;}
+function stolenListHtml(theft:any){
+ return theft.stolen.map((r:any)=>`<p class="app-note">${esc(r.plate)} · ${esc(VEHICLES[r.kind as VehicleKind]?.name||r.kind)} · tình trạng ${r.condition}% · độ nóng ${r.heat}★ · bán tháo ước tính ${r.quote.toLocaleString('vi-VN')} xu bẩn.</p>`).join('');}
+function achXpText(xp:number,level:number){
+ return `${xp.toLocaleString('vi-VN')} XP • còn ${(300-(xp%300)).toLocaleString('vi-VN')} XP lên cấp ${level+1}`;}
+function achCollectionsText(n:number){
+ return `${n} tấm${n>=6?'':' • chụp 6 góc ảnh khác nhau để mở danh hiệu Nhà sưu tầm bí mật'}`;}
+// Shared by Nhiệm vụ render + tick: a partner finishing an epilogue
+// deed (festival/vault/debt) flips done flags under the open sheet.
+function epilogueHtml(epilogue:any[]){
+ return epilogue.map((e:any)=>`<div class="app-row"><span class="app-row-main">${esc(e.title)}${e.done?' • xong':''}<small>${esc(e.desc)}</small></span></div>`).join('');}
+// Shared by Phi vụ debt block render + tick: the partner can pay the
+// market debt (or the amount move) while this sheet is open.
+function debtStoryText(story:{debtPaid:boolean;debt:number}){
+ return story.debtPaid?'Nợ chợ đã trả. Triều Dương mất đòn bẩy siết đất Phố Cũ.'
+  :'Chợ đang nợ Quỹ tín dụng Vĩnh An '+story.debt.toLocaleString('vi-VN')+' xu. Triều Dương chờ mua lại khoản nợ để siết đất. Trả bằng tiền sạch thì cả hẻm nể; trả bằng tiền bẩn thì nhanh nhưng bà Sáu sẽ biết.';}
 // phone apps: every button performs a real action / shows real state
 let lastPhoneApp='';
 phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{const appName=(b as HTMLElement).dataset.app!;const body=$('#phoneBody');const s=game.state();
  lastPhoneApp=appName;
- const keyboardOpen=(e as MouseEvent).detail===0;
- if(appName!=='Gara'&&appName!=='Cài đặt'){$('#phoneAppTitle').textContent=appName;openSheet((e as MouseEvent).detail===0);body.scrollTop=0;}
+ const keyboardOpen=(e as MouseEvent).detail===0&&!phoneNavBack;
+ if(appName!=='Gara'&&appName!=='Cài đặt'&&appName!=='Máy ảnh'){
+  // Cross-app navigation (in-sheet link, M key, openApp event) while
+  // the sheet is open pushes the app being left; opening from the
+  // home screen starts a fresh stack; same-app refresh pushes none.
+  const prevApp=$('#phoneSheet').classList.contains('open')
+   ?($('#phoneAppTitle').textContent||''):'';
+  if(!phoneNavBack){
+   if(prevApp&&prevApp!==appName){
+    phoneAppStack.push(prevApp);
+    if(phoneAppStack.length>8)phoneAppStack.shift();}
+   else if(!prevApp)phoneAppStack.length=0;}
+  $('#phoneAppTitle').textContent=appName;openSheet(keyboardOpen);body.scrollTop=0;}
  if(appName==='Bản đồ'){const nav=game.navTarget();
-  const pin=nav&&(nav.source==='manual'||nav.source==='shared')
-   ?`<button class="app-row" id="clearWaypoint"><span class="app-row-main">Điểm đến: ${esc(nav.label||'Điểm đã đặt')}<small>${fmtDist(Math.hypot(nav.x-game.pos.x,nav.z-game.pos.z))} · bấm để xóa${nav.source==='shared'?' (đồng đội chia sẻ)':game.mode==='online'?' (đang chia sẻ với đồng đội)':''}</small></span><span class="app-row-side">Xóa</span></button>`:'';
-  body.innerHTML='<p class="app-intro">Chọn khu vực để đặt điểm đến trên bản đồ nhỏ.</p>'+pin+DISTRICTS.map(d=>`<button class="app-row" data-district="${esc(d.name)}"><span class="app-row-main">${esc(d.name)}<small>${esc(d.desc)}</small></span><span class="app-row-side">${fmtDist(Math.hypot(d.x-game.pos.x,d.z-game.pos.z))}</span></button>`).join('');
+  // Pin row always rendered (hidden without a pin): a partner can
+  // share/clear the shared waypoint while this sheet is open, and
+  // respawn/revive teleports change every distance under it.
+  const pin=nav&&(nav.source==='manual'||nav.source==='shared')?nav:null;
+  body.innerHTML='<p class="app-intro">Chọn khu vực để đặt điểm đến trên bản đồ nhỏ.</p>'
+   +`<button class="app-row" id="clearWaypoint"${pin?'':' hidden'}><span class="app-row-main">Điểm đến: <span id="livePinLabel">${esc(pin?.label||'Điểm đã đặt')}</span><small><span id="livePinDist">${pin?fmtDist(Math.hypot(pin.x-game.pos.x,pin.z-game.pos.z)):''}</span> · bấm để xóa<span id="livePinSuffix">${pin?(pin.source==='shared'?' (đồng đội chia sẻ)':game.mode==='online'?' (đang chia sẻ với đồng đội)':''):''}</span></small></span><span class="app-row-side">Xóa</span></button>`
+   +DISTRICTS.map(d=>`<button class="app-row" data-district="${esc(d.name)}"><span class="app-row-main">${esc(d.name)}<small>${esc(d.desc)}</small></span><span class="app-row-side liveDist" data-x="${d.x}" data-z="${d.z}">${fmtDist(Math.hypot(d.x-game.pos.x,d.z-game.pos.z))}</span></button>`).join('');
   const cw=body.querySelector('#clearWaypoint');if(cw)cw.addEventListener('click',()=>{game.clearWaypoint();toast('Đã xóa điểm đến.');togglePhone(false);});
   body.querySelectorAll('[data-district]').forEach(x=>x.addEventListener('click',()=>{const d=DISTRICTS.find(d=>d.name===String((x as HTMLElement).dataset.district))!;game.setWaypoint(d.x,d.z,d.name);toast(game.mode==='online'?'Đã đặt và chia sẻ điểm đến: '+d.name:'Đã đặt điểm đến: '+d.name);togglePhone(false);}));}
  else if(appName==='Nhiệm vụ'){const rv=game.runView();
-  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">${esc(s.district)}</span><h3>${esc(s.mission.title)}</h3><p>${esc(s.mission.objective)}</p>
-  <div class="bar"><i style="width:${s.mission.progress}%"></i></div><div class="app-meta"><span>Tiến độ chương</span><b>${s.mission.progress}%</b></div></div>`
-  +(rv?`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Đang thực hiện</span><h3>${esc(rv.title)}</h3>
-   <p>${esc(rv.objective)}</p><div class="app-meta"><span>${rv.score.toLocaleString('vi-VN')} điểm</span><span>Kỷ lục ${rv.best.toLocaleString('vi-VN')}</span></div>
+  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow" id="liveMissionDistrict">${esc(s.district)}</span><h3 id="liveMissionTitle">${esc(s.mission.title)}</h3><p id="liveMissionObj">${esc(s.mission.objective)}</p>
+  <div class="bar"><i id="liveMissionBar" style="width:${s.mission.progress}%"></i></div><div class="app-meta"><span>Tiến độ chương</span><b id="liveMissionPct">${s.mission.progress}%</b></div></div>`
+  +`<div class="app-hero" id="liveRunWrap" style="margin-top:10px"${rv?'':' hidden'}><span class="app-eyebrow">Đang thực hiện</span><h3 id="liveRunTitle">${esc(rv?.title||'')}</h3>
+   <p id="liveRunObj">${esc(rv?.objective||'')}</p><div class="app-meta"><span id="liveRunScore">${(rv?.score||0).toLocaleString('vi-VN')} điểm</span><span id="liveRunBest">Kỷ lục ${(rv?.best||0).toLocaleString('vi-VN')}</span></div>
    <button id="abandonRun" class="ghost" style="margin-top:10px">Bỏ việc này (G)</button></div>`
-   :'<p class="app-intro" style="margin-top:10px">Chưa có việc nào đang chạy. Nhận việc ở app Công việc hoặc Hoạt động đôi.</p>')
+  +`<p class="app-intro" id="liveRunNone" style="margin-top:10px"${rv?' hidden':''}>Chưa có việc nào đang chạy. Nhận việc ở app Công việc hoặc Hoạt động đôi.</p>`
   +`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Cốt truyện: Tấm bản đồ mực xanh</span>
-   <p>${esc(s.story.chapterIntro)}</p>
-   <div class="app-meta"><span>Nợ chợ Vĩnh An</span><b>${s.story.debtPaid?'Đã trả':s.story.debt.toLocaleString('vi-VN')+' xu'}</b></div>
-   <div class="app-meta"><span>Manh mối</span><b>${s.story.clues.length}</b></div>
-   <div class="app-meta"><span>Kỷ vật</span><b>${s.story.keepsakes.length?esc(s.story.keepsakes.join(' • ')):'Chưa có'}</b></div>
-   ${Object.keys(s.story.rel||{}).map(k=>`<div class="app-meta"><span>${esc(s.story.relNames[k as keyof typeof s.story.relNames])}</span><b>${s.story.rel[k as keyof typeof s.story.rel]>0?'+':''}${s.story.rel[k as keyof typeof s.story.rel]}</b></div>`).join('')}
-   ${s.story.clues.length?`<p class="app-note">Manh mối đã gom: ${esc(s.story.clues.join(' • '))}</p>`:''}
-   ${s.story.ending?`<p class="app-note">${esc(s.story.ending)} — ${esc(s.story.endingText)}</p>`
-    :'<p class="app-note">Kết thúc sẽ mở sau chương 6 — lựa chọn, nợ chợ và phi vụ đều ảnh hưởng.</p>'}</div>`
-  +s.story.epilogue.map((e:any)=>`<div class="app-row"><span class="app-row-main">${esc(e.title)}${e.done?' • xong':''}<small>${esc(e.desc)}</small></span></div>`).join('');
+   <p id="liveChapterIntro">${esc(s.story.chapterIntro)}</p>
+   <div class="app-meta"><span>Nợ chợ Vĩnh An</span><b id="liveDebt">${s.story.debtPaid?'Đã trả':s.story.debt.toLocaleString('vi-VN')+' xu'}</b></div>
+   <div class="app-meta"><span>Manh mối</span><b id="liveClues">${s.story.clues.length}</b></div>
+   <div class="app-meta"><span>Kỷ vật</span><b id="liveKeepsakes">${s.story.keepsakes.length?esc(s.story.keepsakes.join(' • ')):'Chưa có'}</b></div>
+   ${Object.keys(s.story.rel||{}).map(k=>`<div class="app-meta"><span>${esc(s.story.relNames[k as keyof typeof s.story.relNames])}</span><b data-rel="${esc(k)}">${s.story.rel[k as keyof typeof s.story.rel]>0?'+':''}${s.story.rel[k as keyof typeof s.story.rel]}</b></div>`).join('')}
+   <p class="app-note" id="liveClueList"${s.story.clues.length?'':' hidden'}>Manh mối đã gom: ${esc(s.story.clues.join(' • '))}</p>
+   <p class="app-note" id="liveEnding">${s.story.ending?esc(s.story.ending)+' — '+esc(s.story.endingText)
+    :'Kết thúc sẽ mở sau chương 6 — lựa chọn, nợ chợ và phi vụ đều ảnh hưởng.'}</p></div>`
+  +`<div id="liveEpilogue">${epilogueHtml(s.story.epilogue)}</div>`;
   const ab=$('#abandonRun');if(ab)ab.addEventListener('click',()=>{if(game.abandonRun())togglePhone(false);});}
- else if(appName==='Công việc'){body.innerHTML='<p class="app-intro">10 nghề, mỗi nghề 6 bậc việc và một kỹ năng riêng. Một mình vẫn làm được; chọn nghề là nhận việc ngay, theo điểm sáng tới nơi.</p>'+JOBS.map(j=>{const jj=game.save.jobs?.[j.id];const prog=jj?`Cấp nghề ${jj.level} • XP ${jj.xp}/${jj.level*180} • đã làm ${jj.done} lần`:'Cấp nghề 1 • chưa làm lần nào';const tiers=SIDE_MISSIONS.filter(m=>m.job===j.id);const next=tiers.find(m=>!game.save.completed.includes(m.id));const side=next?`Bậc ${next.tier}/6<br>${next.reward.toLocaleString('vi-VN')} xu`:`Đã xong 6 bậc<br>${Math.min(...tiers.map(m=>m.reward)).toLocaleString('vi-VN')}–${Math.max(...tiers.map(m=>m.reward)).toLocaleString('vi-VN')} xu`;return `<button class="app-row" data-job="${j.id}"><span class="app-row-main">${esc(j.name)}<small>${esc(j.desc)}<br>${prog}</small></span><span class="app-row-side">${side}</span></button>`;}).join('');
+ else if(appName==='Công việc'){body.innerHTML='<p class="app-intro">10 nghề, mỗi nghề 6 bậc việc và một kỹ năng riêng. Một mình vẫn làm được; chọn nghề là nhận việc ngay, theo điểm sáng tới nơi. Lên cấp nghề tăng thưởng nghề +2% mỗi cấp trên cấp 1, tối đa +10% từ cấp 6; số xu bên phải là thưởng gốc của bậc, thực nhận còn theo chất lượng và việc lặp lại.</p>'+JOBS.map(j=>`<button class="app-row" data-job="${j.id}"><span class="app-row-main">${esc(j.name)}<small class="job-desc">${esc(j.desc)}</small><small class="job-prog" data-job-prog="${j.id}">${jobProgText(j.id,s.life)}</small></span><span class="app-row-side" data-job-side="${j.id}">${jobSideHtml(j.id)}</span></button>`).join('');
   body.innerHTML+='<p class="app-intro" style="margin-top:10px">Trang bị nghề (1.200 xu/nghề): giảm 40% hư hại hàng/khách khi làm nghề đó.</p>'
-   +JOBS.map(j=>`<button class="app-row" data-equip="${j.id}"><span class="app-row-main">Trang bị: ${esc(j.name)}<small>Kỹ năng ${esc(j.skill)}${s.life.equipment.includes(j.id)?' • đã có':''}</small></span><span class="app-row-side">${s.life.equipment.includes(j.id)?'Đã có':'1.200 xu'}</span></button>`).join('');
+   +JOBS.map(j=>`<button class="app-row" data-equip="${j.id}"><span class="app-row-main">Trang bị: ${esc(j.name)}<small data-equip-note="${j.id}">Kỹ năng ${esc(j.skill)}${s.life.equipment.includes(j.id)?' • đã có':''}</small></span><span class="app-row-side" data-equip-side="${j.id}">${s.life.equipment.includes(j.id)?'Đã có':'1.200 xu'}</span></button>`).join('');
   // Only close on success: a rejected job/equip (run active, cooldown,
   // no money, already owned) used to close LUMA and lose the list.
   body.querySelectorAll('[data-job]').forEach(x=>x.addEventListener('click',()=>{if(game.startJob(String((x as HTMLElement).dataset.job)))togglePhone(false);}));
   body.querySelectorAll('[data-equip]').forEach(x=>x.addEventListener('click',()=>{const id=String((x as HTMLElement).dataset.equip);
-   if(!s.life.equipment.includes(id)&&game.buyJobEquipment(id))togglePhone(false);
-   else if(s.life.equipment.includes(id))game.buyJobEquipment(id);}));}
+   // No open-time equipment closure: buyJobEquipment itself rejects
+   // already-owned / no-money with a toast, and a grant landing
+   // since the sheet opened read as not-owned in the stale copy.
+   // Buying gear has no waypoint to follow like a job start, so
+   // LUMA stays open and the live tick flips the row to "Đã có".
+   game.buyJobEquipment(id);}));}
  else if(appName==='Gara'){togglePhone(false,false,true);buildGarage();openModal(garage,false,true);}
  else if(appName==='Nhà đất'){renderHousing(body);}
- else if(appName==='Ví'){body.innerHTML=`<div class="app-hero wallet-hero"><span class="app-eyebrow">Số dư hiện tại</span><div class="wallet-balance" id="liveWallet">${s.money.toLocaleString('vi-VN')}<small> xu</small></div>
+ else if(appName==='Ví'){body.innerHTML=`<div class="app-hero wallet-hero"><span class="app-eyebrow">Số dư hiện tại</span><div class="wallet-balance${s.money.toLocaleString('vi-VN').length>9?' long':''}" id="liveWallet">${s.money.toLocaleString('vi-VN')}<small> xu</small></div>
   <div class="app-meta"><span id="liveLevel">Cấp ${s.level}</span><span id="liveXp">XP ${s.xp.toLocaleString('vi-VN')}</span></div>
-  ${s.life.dirtyMoney?`<div class="app-meta"><span>Tiền bẩn chưa rửa</span><b>${s.life.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
-  <p class="app-note">Rửa tiền tại đầu mối trong app Phi vụ (phí theo mức truy nã ${s.life.wanted}★).</p>
-  <button id="walletHeist" class="secondary" style="margin-top:8px">Mở app Phi vụ để rửa tiền</button>`:''}
+  <div id="liveDirtyWrap"${s.life.dirtyMoney?'':' hidden'}><div class="app-meta"><span>Tiền bẩn chưa rửa</span><b id="liveDirty">${s.life.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
+  <p class="app-note" id="liveDirtyNote">Rửa tiền tại đầu mối trong app Phi vụ (phí theo mức truy nã ${s.life.wanted}★).</p>
+  <button id="walletHeist" class="secondary" style="margin-top:8px">Mở app Phi vụ để rửa tiền</button></div>
   <p class="app-note">Tiền trong game, không dùng tiền thật.</p></div>`;
   const wh=body.querySelector('#walletHeist');
   if(wh)wh.addEventListener('click',()=>
@@ -2187,29 +2854,20 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
  else if(appName==='Thời tiết'){
   const phase=s.time<5.4||s.time>=19.8?'Đêm':s.time<8?'Bình minh'
    :s.time<16.5?'Ban ngày':s.time<18.6?'Hoàng hôn':'Chạng vạng';
-  const advice=s.weather.includes('bão')
-   ?'Bão lớn: gió quật và mưa xối xả, lái xe chậm, tránh đường ven biển.'
-   :s.weather.includes('mưa lớn')
-   ?'Mưa lớn: mặt đường trơn, phanh sớm hơn và bật đèn khi lái.'
-   :s.weather.includes('mưa')
-   ?'Mưa nhẹ: đường hơi trơn, xe máy vào cua chậm lại một chút.'
-   :s.weather.includes('mây')
-   ?'Nhiều mây: trời dịu, tầm nhìn tốt, hợp đi dạo và chụp ảnh.'
-   :'Nắng nhẹ: trời đẹp, hợp chạy xe dọc Vịnh Lam và làm việc ngoài trời.';
-  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow" id="liveWeatherDistrict">${esc(s.district)}</span><div class="wallet-balance" id="liveWeatherTime">${fmtTime(s.time)}</div><p id="liveWeatherText">${phase} · trời ${esc(s.weather)} tại ${esc(s.district)}.</p><p class="app-note">${advice}</p><p class="app-note">Cập nhật trực tiếp khi thời gian/thời tiết của phòng thay đổi.</p><div class="row" style="margin-top:8px"><button id="weatherRefresh" class="secondary">Làm mới</button><button id="weatherSettings" class="ghost">Đổi thời gian/thời tiết</button></div></div>`;
+  body.innerHTML=`<div class="app-hero"><span class="app-eyebrow" id="liveWeatherDistrict">${esc(s.district)}</span><div class="wallet-balance" id="liveWeatherTime">${fmtTime(s.time)}</div><p id="liveWeatherText">${phase} · trời ${esc(s.weather)} tại ${esc(s.district)}.</p><p class="app-note" id="liveWeatherAdvice">${weatherAdvice(s.weather)}</p><p class="app-note">Cập nhật trực tiếp khi thời gian/thời tiết của phòng thay đổi.</p><div class="row" style="margin-top:8px"><button id="weatherRefresh" class="secondary">Làm mới</button><button id="weatherSettings" class="ghost">Đổi thời gian/thời tiết</button></div></div>`;
   body.querySelector('#weatherRefresh')!.addEventListener('click',()=>
    (phone.querySelector('.phone-grid [data-app="Thời tiết"]') as HTMLElement).click());
   body.querySelector('#weatherSettings')!.addEventListener('click',()=>{
    togglePhone(false,false,true);openModal(settings,false,true);});}
  else if(appName==='Thành tích')body.innerHTML=`<div class="stat-list">
-  <div><span>Cấp độ</span><b>${s.level}</b></div><div><span>Kinh nghiệm</span><b>${s.xp.toLocaleString('vi-VN')} XP • còn ${(300-(s.xp%300)).toLocaleString('vi-VN')} XP lên cấp ${s.level+1}</b></div>
-  <div><span>Bộ sưu tập ảnh</span><b>${game.save.collections.length} tấm${game.save.collections.length>=6?'':' • chụp 6 góc ảnh khác nhau để mở danh hiệu Nhà sưu tầm bí mật'}</b></div>
-  <div><span>Xe sở hữu</span><b>${game.save.ownedVehicles.length}</b></div><div><span>Nhiệm vụ đã hoàn thành</span><b>${game.save.completed.length}</b></div>
-  <div><span>Nhà có quyền vào</span><b>${HOMES.filter(h=>game.homeAccess(h.id).access).length}</b></div><div><span>Nội thất đã đặt</span><b>${game.save.home.furniture.length}</b></div>
-  <div><span>Tủ đồ</span><b>${s.life.wardrobe.length}/${CLOTHING.length} món</b></div>
-  <div><span>Phi vụ hoàn thành</span><b>${s.life.heistDone} (lén lút sạch: ${s.life.heistGhost})</b></div>
-  <div><span>Hồi sức đồng đội</span><b>${s.life.revives} lần</b></div>
-  <div><span>Danh hiệu</span><b>${s.life.titles.length?esc(s.life.titles.join(' • ')):'Chưa có — chơi tiếp để mở'}</b></div></div>`;
+  <div><span>Cấp độ</span><b id="liveAchLevel">${s.level}</b></div><div><span>Kinh nghiệm</span><b id="liveAchXp">${achXpText(s.xp,s.level)}</b></div>
+  <div><span>Bộ sưu tập ảnh</span><b id="liveAchCollections">${achCollectionsText(game.save.collections.length)}</b></div>
+  <div><span>Xe sở hữu</span><b id="liveAchVehicles">${game.save.ownedVehicles.length}</b></div><div><span>Nhiệm vụ đã hoàn thành</span><b id="liveAchCompleted">${game.save.completed.length}</b></div>
+  <div><span>Nhà có quyền vào</span><b id="liveAchHomes">${HOMES.filter(h=>game.homeAccess(h.id).access).length}</b></div><div><span>Nội thất đã đặt</span><b id="liveAchFurniture">${game.save.home.furniture.length}</b></div>
+  <div><span>Tủ đồ</span><b id="liveAchWardrobe">${s.life.wardrobe.length}/${CLOTHING.length} món</b></div>
+  <div><span>Phi vụ hoàn thành</span><b id="liveAchHeist">${s.life.heistDone} (lén lút sạch: ${s.life.heistGhost})</b></div>
+  <div><span>Hồi sức đồng đội</span><b id="liveAchRevives">${s.life.revives} lần</b></div>
+  <div><span>Danh hiệu</span><b id="liveAchTitles">${s.life.titles.length?esc(s.life.titles.join(' • ')):'Chưa có — chơi tiếp để mở'}</b></div></div>`;
  else if(appName==='Mời bạn'){if(s.code){const link=`${location.origin}${location.pathname}?room=${s.code}`;
    body.innerHTML=`<div class="app-hero"><span class="app-eyebrow">Mã phòng</span><div class="code">${esc(s.code)}</div><p id="inviteCopyNote">Đang sao chép link mời…</p><div class="row" style="margin:8px 0"><button id="copyInviteLink">Sao chép link mời</button><button id="copyInviteCode" class="secondary">Sao chép mã</button></div><p class="app-note" style="word-break:break-all">${esc(link)}</p><p class="app-note">${s.persistent?'Phòng lưu dài hạn: mai cả hai nhập lại cùng mã để chơi tiếp.':'Phòng tạm.'}${s.restored?' Phòng này đã được khôi phục từ bản lưu.':''}</p></div>`;
    const note=body.querySelector('#inviteCopyNote');
@@ -2218,7 +2876,7 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
    body.querySelector('#copyInviteCode')!.addEventListener('click',async()=>done(await copyText(s.code),'mã phòng'));
    void copyText(link).then(ok=>done(ok,'link mời'));}
   else body.innerHTML='<div class="app-hero"><h3>Chưa có phòng riêng</h3><p>Hãy tạo phòng riêng từ menu chính, rồi quay lại đây để sao chép link mời.</p></div>';}
- else if(appName==='Hoạt động đôi'){body.innerHTML='<p class="app-intro">20 hoạt động — một mình vẫn chơi được, có đồng đội càng vui. Chọn là bắt đầu ngay, theo điểm sáng tới nơi.</p>'+MINIGAMES.map(m=>`<button class="app-row" data-mini="${m.id}"><span class="app-row-main">${esc(m.name)}<small>${esc(m.rules)}</small></span><span class="app-row-side">${m.reward.toLocaleString('vi-VN')} xu</span></button>`).join('');
+ else if(appName==='Hoạt động đôi'){body.innerHTML='<p class="app-intro">20 hoạt động — một mình vẫn chơi được, có đồng đội càng vui. Chọn là bắt đầu ngay, theo điểm sáng tới nơi. Số xu bên phải là thưởng gốc; thực nhận theo chất lượng hoàn thành và giảm khi lặp lại, xong một hoạt động cần nghỉ nhận thưởng một lúc mới nhận lại được.</p>'+MINIGAMES.map(m=>`<button class="app-row" data-mini="${m.id}"><span class="app-row-main">${esc(m.name)}<small>${esc(m.rules)}</small><small data-mini-cd="${m.id}">${miniCdText(m.id)}</small></span><span class="app-row-side">${m.reward.toLocaleString('vi-VN')} xu</span></button>`).join('');
   body.querySelectorAll('[data-mini]').forEach(x=>x.addEventListener('click',()=>{if(game.startMinigame(String((x as HTMLElement).dataset.mini)))togglePhone(false);}));}
  else if(appName==='Thời trang'){
   const render=()=>{const lf=game.state().life;
@@ -2227,14 +2885,28 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
    const focusSel=ae?.dataset?.cloth?`[data-cloth="${ae.dataset.cloth}"]`
     :ae?.dataset?.preset?`[data-preset="${ae.dataset.preset}"]`
     :ae?.id==='savePreset'?'#savePreset':'';
-   body.innerHTML=`<p class="app-intro">${esc(CLOTHING_SHOP.name)} (cách ${Math.round(Math.hypot(CLOTHING_SHOP.x-game.pos.x,CLOTHING_SHOP.z-game.pos.z))} m) — mua đồ mới tại cửa hàng, đồ đã có mặc ở đâu cũng được. Đồ kín đáo giúp cải trang khi phi vụ và giảm truy nã khi đổi đồ.</p>`
+   // Mirror Game.buyClothing's story discount exactly (debtFavor
+   // help-market, or preserve-market carried through c6m4): the sheet
+   // showed full price while purchaseClothing charged
+   // Math.round(price*(1-.15)), so label and charge never matched.
+   const discount=(game.save.campaign?.choices?.debtFavor==='help-market'
+    ||(game.save.campaign?.choices?.oldTown==='preserve-market'
+      &&game.save.completed.includes('c6m4')))?.15:0;
+   body.innerHTML=`<p class="app-intro">${esc(CLOTHING_SHOP.name)} (cách <span id="liveShopDist">${Math.round(Math.hypot(CLOTHING_SHOP.x-game.pos.x,CLOTHING_SHOP.z-game.pos.z))} m</span>) — mua đồ mới tại cửa hàng, đồ đã có mặc ở đâu cũng được. Đồ kín đáo giúp cải trang khi phi vụ và giảm truy nã khi đổi đồ.${discount?' Chợ Vĩnh An giảm 15% giá đồ cho bạn (giá bên phải đã trừ).':''}</p>`
    +CLOTHING.map(c=>{const owned=lf.wardrobe.includes(c.id),worn=lf.worn.includes(c.id);
-     return `<button class="app-row" data-cloth="${c.id}"><span class="app-row-main">${esc(c.name)}${worn?' • đang mặc':owned?' • đã có':''}<small>${esc(c.desc)}${c.disguise?' • cải trang +'+c.disguise:''}${game.level<c.level?' • cần cấp '+c.level:''}</small></span><span class="app-row-side">${owned?'Mặc':c.price.toLocaleString('vi-VN')+' xu'}</span></button>`;}).join('')
-   +`<div class="row" style="margin-top:10px"><button id="savePreset" class="secondary">Lưu bộ đang mặc</button></div>`
+     const price=Math.round(c.price*(1-discount));
+     return `<button class="app-row" data-cloth="${c.id}"><span class="app-row-main">${esc(c.name)}${worn?' • đang mặc':owned?' • đã có':''}<small>${esc(c.desc)}${c.disguise?' • cải trang +'+c.disguise:''}${game.level<c.level?' • cần cấp '+c.level:''}</small></span><span class="app-row-side">${owned?'Mặc':price.toLocaleString('vi-VN')+' xu'}</span></button>`;}).join('')
+   +`<div class="row" style="margin-top:10px"><button id="savePreset" class="secondary">Lưu bộ đang mặc (${lf.presets.length}/6)</button></div>`
+   +(lf.presets.length>=6?'<p class="app-intro" style="margin-top:8px">Đã đủ 6 bộ — lưu bộ mới sẽ thay bộ cũ nhất.</p>':'')
    +(lf.presets.length?lf.presets.map((p:any)=>`<button class="app-row" data-preset="${esc(p.name)}"><span class="app-row-main">${esc(p.name)}<small>${p.items.length} món</small></span><span class="app-row-side">Mặc</span></button>`).join(''):'');
    body.querySelectorAll('[data-cloth]').forEach(x=>x.addEventListener('click',()=>{game.buyClothing(String((x as HTMLElement).dataset.cloth));render();}));
    body.querySelectorAll('[data-preset]').forEach(x=>x.addEventListener('click',()=>{game.applyOutfitPreset(String((x as HTMLElement).dataset.preset));render();}));
-   const sp=$('#savePreset');if(sp)sp.addEventListener('click',()=>{game.saveOutfitPreset('Bộ '+(game.state().life.presets.length+1));render();});
+   const sp=$('#savePreset');if(sp)sp.addEventListener('click',()=>{
+    // Smallest unused Bộ N: len+1 collided at the 6-preset cap
+    // (always 'Bộ 7'), silently replacing the previous save.
+    const names=new Set(game.state().life.presets.map((p:any)=>p.name));
+    let n=1;while(names.has('Bộ '+n))n++;
+    game.saveOutfitPreset('Bộ '+n);render();});
    if(focusSel)body.querySelector<HTMLElement>(focusSel)?.focus({preventScroll:true});};
   render();}
  else if(appName==='Sức khỏe'){const lf=s.life;const cost=treatmentCost(lf.health,lf.injured);
@@ -2242,29 +2914,28 @@ phone.querySelectorAll('[data-app]').forEach(b=>b.addEventListener('click',e=>{c
   <div class="bar"><i id="liveHealthBar" style="width:${lf.health}%"></i></div>
   <div class="app-meta"><span id="liveHealthState">${lf.downed?'Đang ngất — chờ hồi sức/cấp cứu':lf.injured?'Đang chấn thương (đi chậm)':'Khỏe mạnh'}</span><span id="liveWanted">Truy nã ${lf.wanted}★</span></div>
   <p class="app-note">Ngã cao, va chạm xe mạnh, bị cảnh sát chặn đều trừ máu. Ngất thì đồng đội bấm E hồi sức, hoặc cấp cứu về bệnh viện (viện phí; truy nã cao còn bị tịch thu tiền bẩn).</p></div>`
-  +HOSPITALS.map(h=>`<button class="app-row" data-hosp="${h.id}"><span class="app-row-main">${esc(h.name)}<small>${Math.round(Math.hypot(h.x-game.pos.x,h.z-game.pos.z))} m • điều trị ${cost.toLocaleString('vi-VN')} xu</small></span><span class="app-row-side">Điểm đến</span></button>`).join('');
+  +HOSPITALS.map(h=>`<button class="app-row" data-hosp="${h.id}"><span class="app-row-main">${esc(h.name)}<small><span class="liveHospDist" data-x="${h.x}" data-z="${h.z}">${Math.round(Math.hypot(h.x-game.pos.x,h.z-game.pos.z))} m</span> • <span class="liveTreatCost">điều trị ${cost.toLocaleString('vi-VN')} xu</span></small></span><span class="app-row-side">Điểm đến</span></button>`).join('');
   body.querySelectorAll('[data-hosp]').forEach(x=>x.addEventListener('click',()=>{const h=HOSPITALS.find(h=>h.id===String((x as HTMLElement).dataset.hosp))!;game.setWaypoint(h.x,h.z,h.name);togglePhone(false);}));}
- else if(appName==='Phi vụ'){const lf=s.life;const q=launderQuote(lf.dirtyMoney,lf.wanted);
-  const contact=BANKS.map(b=>({b,d:Math.hypot(b.launder.x-game.pos.x,b.launder.z-game.pos.z)})).sort((a,b)=>a.d-b.d)[0];
+ else if(appName==='Phi vụ'){const lf=s.life;const lu=launderUi(lf);const q=lu.q;
   body.innerHTML=`<p class="app-intro">Phi vụ ngân hàng hư cấu co-op 2 người: trinh sát → chọn lén lút/ồn ào → cải trang → vô hiệu camera/báo động → mở két → lấy tiền → tẩu thoát khỏi cảnh sát. Thưởng là tiền bẩn, phải rửa mới tiêu được. Thua thì mất một phần tiền bẩn và tăng truy nã.</p>
-  <div class="app-hero"><div class="app-meta"><span>Tiền bẩn</span><b>${lf.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
-  <div class="app-meta"><span>Truy nã</span><b>${lf.wanted}★</b></div>
-  <div class="app-meta"><span>Đã hoàn thành</span><b>${lf.heistDone} vụ (sạch: ${lf.heistGhost})</b></div>
-  ${lf.dirtyMoney?`<button id="launderBtn" style="margin-top:8px" ${q.ok&&!lf.launderCooldownLeft?'':'disabled'}>Rửa tiền${q.ok?' — nhận '+q.clean.toLocaleString('vi-VN')+' xu (phí '+q.fee.toLocaleString('vi-VN')+')':''}</button>
-  <p class="app-note">${lf.launderCooldownLeft?'Đầu mối nghỉ '+Math.ceil(lf.launderCooldownLeft/60)+' phút nữa.':esc(q.reason||`Rửa trực tiếp tại ${contact.b.launder.label} (cách ${Math.round(contact.d)} m) — bấm khi chưa tới sẽ đặt điểm đến.`)}</p>`:''}</div>`
+  <div class="app-hero"><div class="app-meta"><span>Tiền bẩn</span><b id="liveHeistDirty">${lf.dirtyMoney.toLocaleString('vi-VN')} xu</b></div>
+  <div class="app-meta"><span>Truy nã</span><b id="liveHeistWanted">${lf.wanted}★</b></div>
+  <div class="app-meta"><span>Đã hoàn thành</span><b id="liveHeistDone">${lf.heistDone} vụ (sạch: ${lf.heistGhost})</b></div>
+  <div id="liveLaunderWrap"${lf.dirtyMoney?'':' hidden'}><button id="launderBtn" style="margin-top:8px" ${q.ok&&!lf.launderCooldownLeft?'':'disabled'}>${esc(lu.btn)}</button>
+  <p class="app-note" id="liveLaunderNote">${esc(lu.note)}</p></div></div>`
   +`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Trộm xe hư cấu</span>
    <p>Đứng cạnh xe đậu hoặc xe NPC đang dừng, giữ E để bẻ khóa. Còi báo động, chủ xe, người qua đường và cảnh sát đuổi đều là rủi ro thật. Xe bẩn không lưu gara hợp pháp; bán tháo tại kho cảng Đông Thành hoặc xưởng hẻm Vĩnh An để lấy tiền bẩn.</p>
-   <div class="app-meta"><span>Xe bẩn đang giữ</span><b>${lf.theft.stolen.length}</b></div>
-   <div class="app-meta"><span>Lấy xe / thất bại / bị bắt</span><b>${lf.theft.theftDone} / ${lf.theft.theftFailed} / ${lf.theft.theftBusted}</b></div>
-   <div class="app-meta"><span>Bán tháo</span><b>${lf.theft.chopDone} xe${lf.theft.chopCooldownLeft?' · xưởng nghỉ '+Math.ceil(lf.theft.chopCooldownLeft/60)+' phút':''}</b></div>
-   ${lf.theft.pursuit.active?`<div class="app-meta"><span>Cảnh sát đang đuổi</span><b>Nguy cơ bị bắt ${lf.theft.pursuit.capture}%</b></div>`:''}
-   ${lf.theft.stolen.map((r:any)=>`<p class="app-note">${esc(r.plate)} · ${esc(VEHICLES[r.kind as VehicleKind]?.name||r.kind)} · tình trạng ${r.condition}% · độ nóng ${r.heat}★ · bán tháo ước tính ${r.quote.toLocaleString('vi-VN')} xu bẩn.</p>`).join('')}
-   ${lf.theft.chopShops.map((shop:any)=>`<button class="app-row" data-chop="${shop.id}"><span class="app-row-main">${esc(shop.name)}<small>${esc(shop.district)} · ${Math.round(Math.hypot(shop.x-game.pos.x,shop.z-game.pos.z))} m</small></span><span class="app-row-side">Điểm đến</span></button>`).join('')}
+   <div class="app-meta"><span>Xe bẩn đang giữ</span><b id="liveStolenCount">${lf.theft.stolen.length}</b></div>
+   <div class="app-meta"><span>Lấy xe / thất bại / bị bắt</span><b id="liveTheftCounts">${lf.theft.theftDone} / ${lf.theft.theftFailed} / ${lf.theft.theftBusted}</b></div>
+   <div class="app-meta"><span>Bán tháo</span><b id="liveChopMeta">${lf.theft.chopDone} xe${lf.theft.chopCooldownLeft?' · xưởng nghỉ '+Math.ceil(lf.theft.chopCooldownLeft/60)+' phút':''}</b></div>
+   <div class="app-meta" id="livePursuitWrap"${lf.theft.pursuit.active?'':' hidden'}><span>Cảnh sát đang đuổi</span><b id="livePursuitPct">Nguy cơ bị bắt ${lf.theft.pursuit.capture}%</b></div>
+   <div id="liveStolenList">${stolenListHtml(lf.theft)}</div>
+   ${lf.theft.chopShops.map((shop:any)=>`<button class="app-row" data-chop="${shop.id}"><span class="app-row-main">${esc(shop.name)}<small>${esc(shop.district)} · <span data-chop-dist="${shop.id}">${Math.round(Math.hypot(shop.x-game.pos.x,shop.z-game.pos.z))} m</span></small></span><span class="app-row-side">Điểm đến</span></button>`).join('')}
   </div>`
-  +lf.banks.map((b:any)=>`<button class="app-row" data-heist="${b.id}"><span class="app-row-main">${esc(b.name)}<small>${Math.round(Math.hypot(b.x-game.pos.x,b.z-game.pos.z))} m • ${esc(b.variant)} Bảo vệ: ${b.guards}. ${b.cooldownLeft?'An ninh tăng cường, chờ '+Math.ceil(b.cooldownLeft/60)+' phút.':'Tới gần ngân hàng mới lên kế hoạch được — bấm khi ở xa sẽ đặt điểm đến.'}</small></span><span class="app-row-side">~${b.payout.toLocaleString('vi-VN')} xu bẩn</span></button>`).join('');
+  +lf.banks.map((b:any)=>`<button class="app-row" data-heist="${b.id}"><span class="app-row-main">${esc(b.name)}<small><span data-bank-dist="${b.id}">${Math.round(Math.hypot(b.x-game.pos.x,b.z-game.pos.z))} m</span> • <span data-bank-note="${b.id}">${esc(bankRowNote(b))}</span></small></span><span class="app-row-side">~${b.payout.toLocaleString('vi-VN')} xu bẩn</span></button>`).join('');
   body.innerHTML+=`<div class="app-hero" style="margin-top:10px"><span class="app-eyebrow">Tuyến truyện: nợ chợ Vĩnh An</span>
-   <p>${s.story.debtPaid?'Nợ chợ đã trả. Triều Dương mất đòn bẩy siết đất Phố Cũ.':'Chợ đang nợ Quỹ tín dụng Vĩnh An '+s.story.debt.toLocaleString('vi-VN')+' xu. Triều Dương chờ mua lại khoản nợ để siết đất. Trả bằng tiền sạch thì cả hẻm nể; trả bằng tiền bẩn thì nhanh nhưng bà Sáu sẽ biết.'}</p>
-   ${s.story.debtPaid?'':`<div class="row"><button id="debtClean">Trả bằng tiền sạch</button><button id="debtDirty" class="secondary">Trả bằng tiền bẩn</button></div>`}</div>`;
+   <p id="liveDebtText">${esc(debtStoryText(s.story))}</p>
+   <div class="row" id="liveDebtBtns"${s.story.debtPaid?' hidden':''}><button id="debtClean">Trả bằng tiền sạch</button><button id="debtDirty" class="secondary">Trả bằng tiền bẩn</button></div></div>`;
   body.querySelectorAll('[data-chop]').forEach(x=>x.addEventListener('click',()=>{
    const shop=lf.theft.chopShops.find((q:any)=>q.id===String((x as HTMLElement).dataset.chop));
    if(shop){game.setWaypoint(shop.x,shop.z,shop.name);togglePhone(false);}}));
@@ -2290,6 +2961,19 @@ addEventListener('keyup',e=>{if(e.code==='KeyT')game.voice.setPtt(false);});
 // Alt-tab / tab-hide while holding T must not leave the mic transmitting.
 addEventListener('blur',()=>game.voice.setPtt(false));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)game.voice.setPtt(false);});
+// Early-click entry replays as a SYNTHETIC click, which is not a
+// user gesture: resume() created the AudioContext suspended, the
+// pending intro motif was cancelled at intro end, and gameplay
+// stayed silent — canvas click (pointer lock) and WASD never called
+// resume(), only buttons/E-interact did. Any real gesture resumes
+// an EXISTING suspended context; it never creates one generically
+// (menu hover/typing must not start audio on its own). Capture
+// phase so the intro-skip keydown (registered later, also capture)
+// cannot stopPropagation past it.
+const resumeAudioOnGesture=()=>{
+ if(game.audio.ctx&&game.audio.ctx.state!=='running')game.audio.resume();};
+addEventListener('pointerdown',resumeAudioOnGesture,true);
+addEventListener('keydown',resumeAudioOnGesture,true);
 // A mouse-clicked button keeps focus; Space (jump/handbrake) then
 // re-activates it (mic/pause/phone toggled by jumping). Blur after
 // real mouse clicks only — keyboard activation (detail 0) keeps focus.
@@ -2320,6 +3004,20 @@ document.addEventListener('click',e=>{
 addEventListener('keydown',e=>{
  // Dialog Tab trap first: it must also catch Tab from inputs/selects
  // inside the dialog, which the form-field guard below would skip.
+ // Entry wait/error owns the screen (z89): Tab used to walk behind it
+ // onto the HUD toolbar / menu fields, and Space then opened pause/
+ // settings/phone (or toggled mic) invisibly under the wait screen.
+ // Cycle only the wait screen's own visible actions (Back, and Retry
+ // on the full/error form) — ahead of the dialog trap, since a modal
+ // can also be open underneath from the partner's result/invite.
+ if(e.code==='Tab'&&(entryPhase==='wait'||entryPhase==='error')){
+  e.preventDefault();
+  const list=[...document.querySelectorAll<HTMLButtonElement>('#entryWaitActions button')]
+   .filter(b=>!b.classList.contains('hidden')&&!b.disabled);
+  if(list.length){const i=list.indexOf(document.activeElement as HTMLButtonElement);
+   const next=e.shiftKey?(i<=0?list.length-1:i-1):(i<0||i===list.length-1?0:i+1);
+   list[next].focus({preventScroll:true});}
+  return;}
  if(e.code==='Tab'&&trapDialogTab(e))return;
  const inLobby=!lobby.classList.contains('hidden');
  const entryCover=entryPhase==='intro'||entryPhase==='wait'||entryPhase==='error';
@@ -2330,7 +3028,11 @@ addEventListener('keydown',e=>{
  // gate/credits listeners used to fall through into this one and
  // open/close a second layer on the same keypress.
  if(e.code==='Escape'&&!e.repeat){
-  if(mobileGate.classList.contains('open'))hideMobileGate();
+  // Entry wait/error owns the screen: Back cancels to the menu but
+  // Esc was a dead key there (the entryCover guard below only
+  // stopped pause opening underneath). Same cancel as Back/button.
+  if(entryPhase==='wait'||entryPhase==='error')cancelEntryToMenu(false);
+  else if(mobileGate.classList.contains('open'))hideMobileGate();
   else if(creditsModal.classList.contains('open'))closeCredits();
   else{const open=topOpenModal();
    if(open){if(!open.dataset.locked)closeModal(open);}
@@ -2349,7 +3051,7 @@ addEventListener('keydown',e=>{
  const typing=!!nt&&(nt.isContentEditable||nt.tagName==='TEXTAREA'
   ||(nt.tagName==='INPUT'&&['text','search','email','password','tel','url','number']
     .includes((nt as HTMLInputElement).type)));
- if(e.code==='KeyN'&&!e.repeat&&!typing&&(!game.playing||game.paused)){
+ if(e.code==='KeyN'&&!e.repeat&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!typing&&(!game.playing||game.paused)){
   e.preventDefault();setMutedFromUi(!game.audio.settings.muted);return;}
  const t=e.target as HTMLElement|null;
  if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
@@ -2368,10 +3070,21 @@ addEventListener('keydown',e=>{
   else if(!e.repeat){e.preventDefault();togglePhone();}}
  // F3/H/M likewise must not open debug/phone or flip the HUD under the
  // intro/entryWait cover (online entry is already playing=true there).
- if(e.code==='F3'&&!e.repeat&&!entryCover){e.preventDefault();toggleDebug();}
+ // Ctrl/Alt/Meta chords are browser/OS shortcuts (Ctrl+H/T/V…), not
+ // game keys: they used to flip the HUD/mic/PTT on the way out.
+ const mod=e.ctrlKey||e.altKey||e.metaKey;
+ if(!mod){
+ if(e.code==='F3'&&!e.repeat&&!entryCover
+  &&!creditsModal.classList.contains('open')
+  &&!mobileGate.classList.contains('open')
+  &&!document.getElementById('mobileGateBoot')){e.preventDefault();toggleDebug();}
  if(e.code==='KeyH'&&game.playing&&!e.repeat&&!modalOpen&&!inLobby&&!entryCover&&!phone.classList.contains('open'))hud.classList.toggle('hidden'); // menu: H must not reveal the HUD over the menu; overlays: H must not hide it behind pause/phone
- if(e.code==='KeyV'&&game.playing&&!e.repeat)$('#micBtn').dispatchEvent(new Event('click'));if(e.code==='KeyT'&&game.playing)game.voice.setPtt(true);
+ // Mic/PTT belong to live play + lobby only: V/T used to toggle the mic
+ // and open PTT transmission behind pause/settings/phone/result layers.
+ if(e.code==='KeyV'&&game.playing&&!e.repeat&&!modalOpen&&!phone.classList.contains('open')&&!entryCover)$('#micBtn').dispatchEvent(new Event('click'));
+ if(e.code==='KeyT'&&game.playing&&!modalOpen&&!phone.classList.contains('open')&&!entryCover)game.voice.setPtt(true);
  if(e.code==='KeyM'&&game.playing&&!e.repeat&&!modalOpen&&!inLobby&&!entryCover){togglePhone(true);(phone.querySelector('[data-app="Bản đồ"]') as HTMLElement).click();}
+ }
 });
 function fmtTime(t:number){return `${String(Math.floor(t)%24).padStart(2,'0')}:${String(Math.floor((t%1)*60)).padStart(2,'0')}`;}
 function fmtDist(d:number){return d<1000?`${Math.round(d)} m`:`${(d/1000).toFixed(1).replace('.',',')} km`;}
@@ -2392,6 +3105,10 @@ let mmPx=NaN,mmPz=NaN,mmYaw=NaN,mmNavX=NaN,mmNavZ=NaN,mmCp=-1,mmW=0,mmRemotes=''
 // Shared nav scratch for the 20Hz minimap + 240ms HUD tick: both read
 // it synchronously, so neither needs navTarget's fresh-object path.
 const navScratch={x:0,z:0,label:'',source:'mission' as 'manual'|'shared'|'run'|'mission'};
+// CSS reduced-motion cannot reach the canvas pulse ring; read the
+// live MediaQueryList so an OS toggle mid-session applies at once.
+const reducedMotionMq=typeof matchMedia==='function'
+ ?matchMedia('(prefers-reduced-motion: reduce)'):null;
 const minimapLabels=DISTRICTS.map(d=>d.name.replace('Trung Tâm ','').replace('Phố Cũ ','')
  .replace('Ngoại Ô ','').replace('Cảng Đông Thành','Đông Thành').replace('Đèo Hải Vân','Hải Vân').toUpperCase());
 const minimapLabelW=new Map<string,number>();
@@ -2426,7 +3143,7 @@ function drawMinimap(force=false){const cv=minimapCv;
  const nowMs=performance.now();
  // Identical map: repaint at most 1Hz (heartbeat), or 10Hz when only
  // the objective pulse ring is animating — 20Hz bought nothing there.
- if(!force&&same&&nowMs-minimapDrawnAt<(navInRange?100:1000))return;
+ if(!force&&same&&nowMs-minimapDrawnAt<(navInRange&&!reducedMotionMq?.matches?100:1000))return;
  mmPx=qPx;mmPz=qPz;mmYaw=qYaw;mmNavX=qNavX;mmNavZ=qNavZ;mmCp=qCp;
  mmRemotes=qRemotes;mmW=w;mmCb=cb;minimapDrawnAt=nowMs;
  const map=(x:number,z:number)=>[cx+(x-px)*scale,cy+(z-pz)*scale] as const;
@@ -2472,18 +3189,11 @@ function drawMinimap(force=false){const cv=minimapCv;
   c.strokeStyle='rgba(8,11,10,.82)';c.lineWidth=3.2*u;c.strokeText(label,lx,ly);
   c.fillStyle='rgba(242,238,227,.96)';c.fillText(label,lx,ly);
   try{(c as any).letterSpacing='0px';}catch{/* older canvas */}});
- if(nav){const cp=clampNavPoint(px,pz,nav.x,nav.z,viewR,26);const [tx,ty]=map(cp.x,cp.z);
-  // Objective = diamond; colorblind mode recolors it Okabe-Ito sky
-  // blue so it separates from the green partner circle by hue+shape.
-  if(!cp.clamped){const pulse=(7.5+Math.sin(performance.now()*.005)*1.8)*u;
-   c.strokeStyle=cb?'rgba(86,180,233,.65)':'rgba(216,196,156,.6)';c.lineWidth=u;
-   c.beginPath();c.arc(tx,ty,pulse,0,Math.PI*2);c.stroke();}
-  else{ // off-range: ring the diamond so it reads as a rim direction, not a place
-   c.strokeStyle=cb?'rgba(86,180,233,.9)':'rgba(227,205,159,.85)';c.lineWidth=1.4*u;
-   c.beginPath();c.arc(tx,ty,8.6*u,0,Math.PI*2);c.stroke();}
-  c.save();c.translate(tx,ty);c.rotate(Math.PI/4);
-  c.fillStyle=cb?'#56b4e9':'#e3cd9f';c.fillRect(-4.2*u,-4.2*u,8.4*u,8.4*u);
-  c.fillStyle='#14181a';c.fillRect(-1.9*u,-1.9*u,3.8*u,3.8*u);c.restore();}
+ // Nav point computed now (partner-pin offset below needs it) but
+ // DRAWN last: the checkpoint dot, rim partner pin and player arrow
+ // used to paint over the diamond at the same coords/bearing/arrival.
+ const navCp=nav?clampNavPoint(px,pz,nav.x,nav.z,viewR,26):null;
+ const navPt=navCp?map(navCp.x,navCp.z):null;
  if(rv?.checkpoints)for(const cp of rv.checkpoints){const [x,y]=map(cp.x,cp.z);
   if(Math.hypot(x-cx,y-cy)>cx-7*u)continue;
   if(cb&&cp.next){ // next checkpoint: blue diamond, same shape language as nav
@@ -2498,13 +3208,32 @@ function drawMinimap(force=false){const cv=minimapCv;
  for(const r of remotes){
   // Partner beyond the view radius clamps to the rim as a direction pin
   // (hollow when clamped/disconnected) instead of disappearing entirely.
-  const cp=clampNavPoint(px,pz,r.x,r.z,viewR,14);const [x,y]=map(cp.x,cp.z);
+  const cp=clampNavPoint(px,pz,r.x,r.z,viewR,14);let [x,y]=map(cp.x,cp.z);
+  // Rim pin on the nav bearing sat exactly on the nav diamond:
+  // tangential offset along the rim keeps both markers readable.
+  if(cp.clamped&&navPt&&Math.hypot(x-navPt[0],y-navPt[1])<16*u){
+   const dx=x-cx,dy=y-cy,len=Math.hypot(dx,dy)||1;
+   x+=-dy/len*13*u;y+=dx/len*13*u;
+   const rr=Math.hypot(x-cx,y-cy),maxR=cx-8*u;
+   if(rr>maxR){x=cx+(x-cx)/rr*maxR;y=cy+(y-cy)/rr*maxR;}}
   c.beginPath();c.arc(x,y,3.8*u,0,Math.PI*2);
   if(cp.clamped||!r.connected){c.strokeStyle='#a9c79f';c.lineWidth=1.6*u;c.stroke();}
   else{c.fillStyle='#a9c79f';c.fill();c.strokeStyle='#101514';c.lineWidth=1.4*u;c.stroke();}}
  c.save();c.translate(cx,cy);c.rotate(navArrowRotation(game.yaw));
  c.fillStyle='#f4f0e4';c.strokeStyle='rgba(10,13,12,.9)';c.lineWidth=1.6*u;c.lineJoin='round';
  c.beginPath();c.moveTo(0,-7.6*u);c.lineTo(4.7*u,5.8*u);c.lineTo(0,2.8*u);c.lineTo(-4.7*u,5.8*u);c.closePath();c.fill();c.stroke();c.restore();
+ if(navCp&&navPt){const cp=navCp;const [tx,ty]=navPt;
+  // Objective = diamond; colorblind mode recolors it Okabe-Ito sky
+  // blue so it separates from the green partner circle by hue+shape.
+  if(!cp.clamped){const pulse=(reducedMotionMq?.matches?7.5:7.5+Math.sin(performance.now()*.005)*1.8)*u;
+   c.strokeStyle=cb?'rgba(86,180,233,.65)':'rgba(216,196,156,.6)';c.lineWidth=u;
+   c.beginPath();c.arc(tx,ty,pulse,0,Math.PI*2);c.stroke();}
+  else{ // off-range: ring the diamond so it reads as a rim direction, not a place
+   c.strokeStyle=cb?'rgba(86,180,233,.9)':'rgba(227,205,159,.85)';c.lineWidth=1.4*u;
+   c.beginPath();c.arc(tx,ty,8.6*u,0,Math.PI*2);c.stroke();}
+  c.save();c.translate(tx,ty);c.rotate(Math.PI/4);
+  c.fillStyle=cb?'#56b4e9':'#e3cd9f';c.fillRect(-4.2*u,-4.2*u,8.4*u,8.4*u);
+  c.fillStyle='#14181a';c.fillRect(-1.9*u,-1.9*u,3.8*u,3.8*u);c.restore();}
  c.restore();
  c.strokeStyle='rgba(236,233,224,.26)';c.lineWidth=Math.max(1.5,u*.8);c.beginPath();c.arc(cx,cy,cx-3,0,Math.PI*2);c.stroke();
  c.strokeStyle='rgba(194,160,109,.45)';c.lineWidth=2.2*u;c.beginPath();c.arc(cx,cy,cx-2.2*u,-Math.PI/2,-Math.PI/2+.5);c.stroke();}
@@ -2569,7 +3298,7 @@ setInterval(()=>{const s=game.state();applyExposure();
   :['potato','verylow','low'].includes(s.qualityLevel);
  if(perfHud!==perfHudOn){perfHudOn=perfHud;document.body.classList.toggle('perf-hud',perfHud);}
  recordBenchmark(s);
- if(settings.classList.contains('open')){updateQualityInfo();updateBenchmarkInfo(s);}maybeShowOutro(s);if(!s.playing)return;
+ if(settings.classList.contains('open')){updateQualityInfo();updateBenchmarkInfo(s);}flushCoverModals();maybeShowOutro(s);if(!s.playing)return;
  const nav=game.navTarget(navScratch);
  const dx=nav?nav.x-game.pos.x:0,dz=nav?nav.z-game.pos.z:0,dist=Math.hypot(dx,dz);
  const bearing=compassBearingDeg(dx,dz);
@@ -2630,6 +3359,13 @@ setInterval(()=>{const s=game.state();applyExposure();
  if(H.badge.hidden===badgeShow)H.badge.hidden=!badgeShow;
  setTextEl(H.badge,s.mission.progress+'%');
  if(!lobby.classList.contains('hidden'))renderLobby();syncVoiceUI();updateHousingUI();
+ // Garage modal live state, sig-gated like Nhà đất. Deferred while
+ // the plate/colour/kind controls hold focus: buildGarage reloads
+ // the saved colour/plate into the inputs, which would eat typed
+ // text mid-edit; the stale sig rebuilds on the first tick after.
+ if(garage.classList.contains('open')&&garageSig()!==lastGarageSig){
+  const ae=document.activeElement as HTMLElement|null;
+  if(!ae||!['plate','carColor','garageKind'].includes(ae.id))buildGarage();}
  if(phone.classList.contains('open')&&$('#phoneSheet').classList.contains('open')){
   const wt=liveEl('liveWeatherTime');
   if(wt){setTextEl(wt,fmtTime(s.time));
@@ -2637,15 +3373,49 @@ setInterval(()=>{const s=game.state();applyExposure();
    const phase=s.time<5.4||s.time>=19.8?'Đêm':s.time<8?'Bình minh'
     :s.time<16.5?'Ban ngày':s.time<18.6?'Hoàng hôn':'Chạng vạng';
    const wx=liveEl('liveWeatherText');
-   if(wx)setTextEl(wx,`${phase} · trời ${s.weather} tại ${s.district}.`);}
+   if(wx)setTextEl(wx,`${phase} · trời ${s.weather} tại ${s.district}.`);
+   const wa=liveEl('liveWeatherAdvice');
+   if(wa)setTextEl(wa,weatherAdvice(s.weather));}
   const lw=liveEl('liveWallet');
   if(lw){const money=s.money.toLocaleString('vi-VN');
+   // Prefix-collision guard: 1.000.000 -> 1.000 xu has the new value
+   // as a prefix of the old text, so a startsWith check alone left
+   // the live readout stale at the old amount. Clear that one stale
+   // case first; the guarded write below then fires exactly when
+   // the displayed amount differs (health below compares exactly).
+   if(lw.textContent!==money+' xu'&&lw.textContent?.startsWith(money))
+    lw.textContent='';
    if(!lw.textContent?.startsWith(money))lw.innerHTML=money+'<small> xu</small>';
+   lw.classList.toggle('long',money.length>9); // 9+ digits overflow the hero at 31px
    const lv=liveEl('liveLevel');if(lv)setTextEl(lv,'Cấp '+s.level);
    const xp=liveEl('liveXp');
    if(xp)setTextEl(xp,'XP '+s.xp.toLocaleString('vi-VN'));}
+  // Ví dirty block: appears/vanishes/renumbers with dirty money and
+  // wanted while the sheet is open (partner split, bust, decay) —
+  // it used to freeze at whatever render time saw.
+  const dw=liveEl('liveDirtyWrap');
+  if(dw){dw.hidden=!s.life.dirtyMoney;
+   const dEl=liveEl('liveDirty');
+   if(dEl)setTextEl(dEl,s.life.dirtyMoney.toLocaleString('vi-VN')+' xu');
+   const dn=liveEl('liveDirtyNote');
+   if(dn)setTextEl(dn,'Rửa tiền tại đầu mối trong app Phi vụ (phí theo mức truy nã '+s.life.wanted+'★).');}
+  // Phi vụ: same live class, plus the launder quote/cooldown — the
+  // button must enable itself when the wall-clock cooldown ends.
+  const hd=liveEl('liveHeistDirty');
+  if(hd){setTextEl(hd,s.life.dirtyMoney.toLocaleString('vi-VN')+' xu');
+   const hw=liveEl('liveHeistWanted');
+   if(hw)setTextEl(hw,s.life.wanted+'★');
+   const wrap=liveEl('liveLaunderWrap');
+   if(wrap){wrap.hidden=!s.life.dirtyMoney;
+    const lu=launderUi(s.life);
+    const lb=liveEl('launderBtn') as HTMLButtonElement|null;
+    if(lb){setTextEl(lb,lu.btn);
+     const dis=!(lu.q.ok&&!s.life.launderCooldownLeft);
+     if(lb.disabled!==dis)lb.disabled=dis;}
+    const ln=liveEl('liveLaunderNote');
+    if(ln)setTextEl(ln,lu.note);}}
   const lh=liveEl('liveHealth');
-  if(lh){if(!lh.textContent?.startsWith(String(s.life.health)))
+  if(lh){if(lh.textContent!==String(s.life.health)+'/100')
     lh.innerHTML=s.life.health+'<small>/100</small>';
    const bar=liveEl('liveHealthBar');
    if(bar&&bar.style.width!==s.life.health+'%')bar.style.width=s.life.health+'%';
@@ -2654,10 +3424,168 @@ setInterval(()=>{const s=game.state();applyExposure();
     s.life.downed?'Đang ngất — chờ hồi sức/cấp cứu'
     :s.life.injured?'Đang chấn thương (đi chậm)':'Khỏe mạnh');
    const wn=liveEl('liveWanted');
-   if(wn)setTextEl(wn,'Truy nã '+s.life.wanted+'★');}}
+   if(wn)setTextEl(wn,'Truy nã '+s.life.wanted+'★');
+   // Hospital rows quote treatmentCost at render; health above is
+   // live, so the price must follow it (revive/treatment mid-sheet).
+   const treat='điều trị '+treatmentCost(s.life.health,s.life.injured).toLocaleString('vi-VN')+' xu';
+   document.querySelectorAll('#phoneBody .liveTreatCost')
+    .forEach(n=>setTextEl(n as HTMLElement,treat));}
+  // Nhiệm vụ: partner advancing the campaign / a run starting or
+  // ending / debt & clues moving must not freeze under the open sheet.
+  const mt=lastPhoneApp==='Nhiệm vụ'?liveEl('liveMissionTitle'):null;
+  if(mt){setTextEl(mt,s.mission.title);
+   const md=liveEl('liveMissionDistrict');if(md)setTextEl(md,s.district);
+   const mo=liveEl('liveMissionObj');if(mo)setTextEl(mo,s.mission.objective);
+   const mb=liveEl('liveMissionBar');
+   if(mb&&mb.style.width!==s.mission.progress+'%')mb.style.width=s.mission.progress+'%';
+   const mp=liveEl('liveMissionPct');if(mp)setTextEl(mp,s.mission.progress+'%');
+   const rw=liveEl('liveRunWrap'),rn=liveEl('liveRunNone');
+   if(rw)rw.hidden=!s.run;
+   if(rn)rn.hidden=!!s.run;
+   if(s.run){const rt=liveEl('liveRunTitle');if(rt)setTextEl(rt,s.run.title);
+    const ro=liveEl('liveRunObj');if(ro)setTextEl(ro,s.run.objective);
+    const rs=liveEl('liveRunScore');
+    if(rs)setTextEl(rs,s.run.score.toLocaleString('vi-VN')+' điểm');
+    const rb=liveEl('liveRunBest');
+    if(rb)setTextEl(rb,'Kỷ lục '+s.run.best.toLocaleString('vi-VN'));}
+   const db=liveEl('liveDebt');
+   if(db)setTextEl(db,s.story.debtPaid?'Đã trả':s.story.debt.toLocaleString('vi-VN')+' xu');
+   const cl=liveEl('liveClues');if(cl)setTextEl(cl,String(s.story.clues.length));
+   const kp=liveEl('liveKeepsakes');
+   if(kp)setTextEl(kp,s.story.keepsakes.length?s.story.keepsakes.join(' • '):'Chưa có');
+   // Story block below the mission hero froze at render: chapter
+   // intro, relationship scores, the clue list, the ending (paying
+   // the debt after the finale re-derives it) and epilogue deeds
+   // all move via partner play while this sheet is open.
+   const ci=liveEl('liveChapterIntro');
+   if(ci)setTextEl(ci,s.story.chapterIntro);
+   document.querySelectorAll('#phoneBody [data-rel]').forEach(n=>{
+    const v=s.story.rel[(n as HTMLElement).dataset.rel as keyof typeof s.story.rel];
+    if(typeof v==='number')setTextEl(n as HTMLElement,(v>0?'+':'')+v);});
+   const cl2=liveEl('liveClueList');
+   if(cl2){cl2.hidden=!s.story.clues.length;
+    setTextEl(cl2,'Manh mối đã gom: '+s.story.clues.join(' • '));}
+   const en=liveEl('liveEnding');
+   if(en)setTextEl(en,s.story.ending
+    ?s.story.ending+' — '+s.story.endingText
+    :'Kết thúc sẽ mở sau chương 6 — lựa chọn, nợ chợ và phi vụ đều ảnh hưởng.');
+   const ep=liveEl('liveEpilogue');
+   if(ep){const html=epilogueHtml(s.story.epilogue);
+    if(ep.innerHTML!==html)ep.innerHTML=html;}}
+  // Thành tích: XP/level/heist/titles move via partner credit too.
+  const al=lastPhoneApp==='Thành tích'?liveEl('liveAchLevel'):null;
+  if(al){setTextEl(al,String(s.level));
+   const ax=liveEl('liveAchXp');if(ax)setTextEl(ax,achXpText(s.xp,s.level));
+   const ac=liveEl('liveAchCollections');
+   if(ac)setTextEl(ac,achCollectionsText(game.save.collections.length));
+   const av=liveEl('liveAchVehicles');
+   if(av)setTextEl(av,String(game.save.ownedVehicles.length));
+   const ad=liveEl('liveAchCompleted');
+   if(ad)setTextEl(ad,String(game.save.completed.length));
+   const ah=liveEl('liveAchHomes');
+   if(ah)setTextEl(ah,String(HOMES.filter(h=>game.homeAccess(h.id).access).length));
+   const af=liveEl('liveAchFurniture');
+   if(af)setTextEl(af,String(game.save.home.furniture.length));
+   const aw=liveEl('liveAchWardrobe');
+   if(aw)setTextEl(aw,s.life.wardrobe.length+'/'+CLOTHING.length+' món');
+   const ae=liveEl('liveAchHeist');
+   if(ae)setTextEl(ae,s.life.heistDone+' (lén lút sạch: '+s.life.heistGhost+')');
+   const ar=liveEl('liveAchRevives');if(ar)setTextEl(ar,s.life.revives+' lần');
+   const at=liveEl('liveAchTitles');
+   if(at)setTextEl(at,s.life.titles.length?s.life.titles.join(' • '):'Chưa có — chơi tiếp để mở');}
+  // Công việc rows (only queried while that sheet is the open one).
+  if(lastPhoneApp==='Công việc'){
+  document.querySelectorAll('#phoneBody [data-job-prog]').forEach(n=>{
+   const jid=(n as HTMLElement).dataset.jobProg!;
+   setTextEl(n as HTMLElement,jobProgText(jid,s.life));});
+  document.querySelectorAll('#phoneBody [data-job-side]').forEach(n=>{
+   const html=jobSideHtml((n as HTMLElement).dataset.jobSide!);
+   if(n.innerHTML!==html)n.innerHTML=html;});
+  document.querySelectorAll('#phoneBody [data-equip-side]').forEach(n=>{
+   const jid=(n as HTMLElement).dataset.equipSide!;
+   setTextEl(n as HTMLElement,s.life.equipment.includes(jid)?'Đã có':'1.200 xu');});
+  document.querySelectorAll('#phoneBody [data-equip-note]').forEach(n=>{
+   const jid=(n as HTMLElement).dataset.equipNote!;
+   const j=JOBS.find(q=>q.id===jid);
+   if(j)setTextEl(n as HTMLElement,'Kỹ năng '+j.skill
+    +(s.life.equipment.includes(jid)?' • đã có':''));});}
+  // Bản đồ distances + shared pin appear/clear under the open sheet.
+  if(lastPhoneApp==='Bản đồ'){
+  document.querySelectorAll('#phoneBody .liveDist').forEach(n=>{
+   const el=n as HTMLElement;
+   setTextEl(el,fmtDist(Math.hypot(Number(el.dataset.x)-game.pos.x,
+    Number(el.dataset.z)-game.pos.z)));});
+  const cwEl=liveEl('clearWaypoint');
+  if(cwEl){const pin=nav&&(nav.source==='manual'||nav.source==='shared')?nav:null;
+   cwEl.hidden=!pin;
+   if(pin){const pl=liveEl('livePinLabel');
+    if(pl)setTextEl(pl,pin.label||'Điểm đã đặt');
+    const pd=liveEl('livePinDist');if(pd)setTextEl(pd,fmtDist(dist));
+    const ps=liveEl('livePinSuffix');
+    if(ps)setTextEl(ps,pin.source==='shared'?' (đồng đội chia sẻ)'
+     :s.mode==='online'?' (đang chia sẻ với đồng đội)':'');}}}
+  // Phi vụ bank/chop cooldowns are wall-clock; stolen rows + pursuit
+  // move while the sheet is open (heat decay, partner bust, capture).
+  const hdDone=lastPhoneApp==='Phi vụ'?liveEl('liveHeistDone'):null;
+  if(hdDone){setTextEl(hdDone,s.life.heistDone+' vụ (sạch: '+s.life.heistGhost+')');
+   for(const b of s.life.banks){
+    const note=document.querySelector('#phoneBody [data-bank-note="'+b.id+'"]');
+    if(note)setTextEl(note as HTMLElement,bankRowNote(b));
+    const bd=document.querySelector('#phoneBody [data-bank-dist="'+b.id+'"]');
+    if(bd)setTextEl(bd as HTMLElement,
+     Math.round(Math.hypot(b.x-game.pos.x,b.z-game.pos.z))+' m');}
+   const th=s.life.theft;
+   const sc=liveEl('liveStolenCount');if(sc)setTextEl(sc,String(th.stolen.length));
+   const tc=liveEl('liveTheftCounts');
+   if(tc)setTextEl(tc,th.theftDone+' / '+th.theftFailed+' / '+th.theftBusted);
+   const cm=liveEl('liveChopMeta');
+   if(cm)setTextEl(cm,th.chopDone+' xe'+(th.chopCooldownLeft
+    ?' · xưởng nghỉ '+Math.ceil(th.chopCooldownLeft/60)+' phút':''));
+   const pw=liveEl('livePursuitWrap');
+   if(pw){pw.hidden=!th.pursuit.active;
+    const pp=liveEl('livePursuitPct');
+    if(pp)setTextEl(pp,'Nguy cơ bị bắt '+th.pursuit.capture+'%');}
+   const sl=liveEl('liveStolenList');
+   if(sl){const html=stolenListHtml(th);
+    if(sl.innerHTML!==html)sl.innerHTML=html;}
+   for(const shop of th.chopShops){
+    const cd=document.querySelector('#phoneBody [data-chop-dist="'+shop.id+'"]');
+    if(cd)setTextEl(cd as HTMLElement,
+     Math.round(Math.hypot(shop.x-game.pos.x,shop.z-game.pos.z))+' m');}
+   // Market-debt block: partner paying it (clean or dirty) while
+   // this sheet is open left the amount + both pay buttons live.
+   const dt=liveEl('liveDebtText');
+   if(dt)setTextEl(dt,debtStoryText(s.story));
+   const db2=liveEl('liveDebtBtns');
+   if(db2)db2.hidden=s.story.debtPaid;}
+  // Hoạt động đôi cooldowns count down (and clear) under the sheet.
+  if(lastPhoneApp==='Hoạt động đôi')
+   document.querySelectorAll('#phoneBody [data-mini-cd]').forEach(n=>{
+    const el=n as HTMLElement;
+    setTextEl(el,miniCdText(el.dataset.miniCd!));});
+  // Shop/hospital distances after respawn/revive/teleport.
+  const sd=lastPhoneApp==='Thời trang'?liveEl('liveShopDist'):null;
+  if(sd)setTextEl(sd,Math.round(Math.hypot(
+   CLOTHING_SHOP.x-game.pos.x,CLOTHING_SHOP.z-game.pos.z))+' m');
+  if(lastPhoneApp==='Sức khỏe')document.querySelectorAll('#phoneBody .liveHospDist').forEach(n=>{
+   const el=n as HTMLElement;
+   setTextEl(el,Math.round(Math.hypot(Number(el.dataset.x)-game.pos.x,
+    Number(el.dataset.z)-game.pos.z))+' m');});
+  // Nhà đất: structural state (money/access/invite/decor) re-renders
+  // sig-gated; door distances move in place (passenger/respawn).
+  if(lastPhoneApp==='Nhà đất'){
+   const hs=game.housingState();
+   const partnerOnline=game.mode==='online'
+    &&s.players.some((p:any)=>p.id!==game.net.playerId&&p.connected);
+   if(housingSig(hs,partnerOnline)!==lastHousingSig)
+    renderHousing($('#phoneBody'));
+   document.querySelectorAll('#phoneBody [data-home-dist]').forEach(n=>{
+    const el=n as HTMLElement;
+    setTextEl(el,Math.round(Math.hypot(Number(el.dataset.x)-game.pos.x,
+     Number(el.dataset.z)-game.pos.z))+' m');});}}
  if(game.debug)H.debug.textContent=`FPS ${s.profiler.fps} (1% low ${s.profiler.low1}, p95 ${s.profiler.p95FrameMs}ms, ${s.profiler.frameSamples} mẫu) frame ${s.profiler.frameMs}ms\nDraw calls ${s.profiler.drawCalls} (TB ${s.profiler.avgDrawCalls}) • Triangles ${s.profiler.triangles.toLocaleString()}\nSim ${s.profiler.simMs}ms Render ${s.profiler.renderMs}ms (CPU submit, không phải GPU time)\nRender ${game.renderer.domElement.width}×${game.renderer.domElement.height} @${game.renderer.getPixelRatio().toFixed(2)} post ${s.postReady?'bật':'tắt'} MSAA ${s.qualitySettings.msaa}x bóng ${s.qualitySettings.shadow}px LOD ${s.qualitySettings.lod}m\nPhơi sáng ${game.renderer.toneMappingExposure.toFixed(2)} (${fmtTime(s.time)} ${s.weather})\nChunks ${s.chunks} NPC ${s.npcCount} Traffic ${s.traffic}\nNetwork ${s.profiler.networkKB}KB/${s.profiler.networkMessages} msg Ping ${s.ping}ms\nQuality ${s.quality}/${s.qualityLevel}${s.autoQuality.ceiling?' trần '+s.autoQuality.ceiling:''} Pos ${s.pos.x},${s.pos.z} Memory ${s.profiler.memoryMB??'n/a'}MB`;
 },240);
-if(/^[A-HJ-NP-Z2-9]{6}$/.test(inviteCode))toast('Bạn được mời vào phòng '+inviteCode+'. Nhập tên rồi bấm Tham gia.');else if(params.get('room'))toast('Link mời có mã phòng không hợp lệ. Hãy xin lại link hoặc mã 6 ký tự.');
+if(inviteCode)toast('Bạn được mời vào phòng '+inviteCode+'. Nhập tên rồi bấm Tham gia.');else if(params.get('room'))toast('Link mời có mã phòng không hợp lệ. Hãy xin lại link hoặc mã 6 ký tự.');
 // Replay a menu click made before the bundle/handlers were ready. This
 // MUST stay at the end of the module: it used to sit before the
 // customize/garage handlers attached, so an early Nhân vật click was
@@ -2670,11 +3598,13 @@ if(/^[A-HJ-NP-Z2-9]{6}$/.test(inviteCode))toast('Bạn được mời vào phòn
 // loadFatal, Solo unclickable). Ready means ready — drop the overlay.
 document.getElementById('loadFatal')?.remove();
 {const pending=(window as any).__pendingMenuClick as string|null;
+ // Restore every early-clicked button's label first, unconditionally:
+ // only the last click replays, a replayed handler that returns early
+ // (invalid room code, mobile gate, no recent room) never reaches
+ // setEntryButtons, and boot's mobile notice can CANCEL the pending
+ // click entirely (Settings tapped, then Solo) — gating the restore
+ // on a surviving pending left that button on 'Đang tải…' forever.
+ document.querySelectorAll<HTMLElement>('#menu button[data-label]').forEach(b=>{
+  b.innerHTML=b.dataset.label!;delete b.dataset.label;});
  if(pending){(window as any).__pendingMenuClick=null;
-  // Restore every early-clicked button's label first: only the last
-  // click replays, and a replayed handler that returns early (invalid
-  // room code, mobile gate, no recent room) never reaches
-  // setEntryButtons — the button stayed stuck on 'Đang tải…' forever.
-  document.querySelectorAll<HTMLElement>('#menu button[data-label]').forEach(b=>{
-   b.innerHTML=b.dataset.label!;delete b.dataset.label;});
   document.getElementById(pending)?.dispatchEvent(new Event('click'));}}

@@ -34,6 +34,11 @@ body{background:#0d100f;font-family:var(--font);color:var(--ink);-webkit-font-sm
 canvas.game{position:absolute;inset:0;display:block;width:100%;height:100%}
 ::selection{background:rgba(194,160,109,.42)}
 .hidden{display:none!important}
+/* The hidden ATTRIBUTE must win over component display rules:
+   .app-row/.app-meta/.row declare display:flex, whose specificity
+   beats the UA [hidden]{display:none} — the Bản đồ clear-pin row
+   and the Phi vụ pursuit row stayed visible while "hidden". */
+[hidden]{display:none!important}
 .ic{width:19px;height:19px;flex:none;stroke-width:1.85}
 
 /* ---------- primitives ---------- */
@@ -47,7 +52,9 @@ canvas.game{position:absolute;inset:0;display:block;width:100%;height:100%}
 .row>*{min-width:0}
 .col{display:flex;flex-direction:column;gap:10px}
 .small{font-size:12.5px;color:var(--muted);line-height:1.5}
-.code{font-size:clamp(24px,5vh,32px);letter-spacing:.3em;font-weight:750;color:var(--brass-soft);line-height:1.15;font-variant-numeric:tabular-nums}
+/* 6-char room code must fit the LUMA hero inner (~166px): 32px +
+   .3em tracking measured ≈173px and overflowed on tall screens. */
+.code{font-size:clamp(22px,5vh,28px);letter-spacing:.24em;font-weight:750;color:var(--brass-soft);line-height:1.15;font-variant-numeric:tabular-nums}
 kbd{
   font:inherit;font-size:10px;font-weight:750;line-height:1;letter-spacing:.04em;
   padding:4px 6px;border-radius:5px;color:var(--brass-soft);background:rgba(13,15,14,.72);
@@ -271,15 +278,19 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
 .mission-title{margin-top:5px;font-size:clamp(15px,1.95vh,18px);font-weight:730;line-height:1.3;letter-spacing:.004em;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mission-obj{
   margin-top:3px;font-size:clamp(12.5px,1.55vh,14.5px);line-height:1.45;color:#eae5d7;
-  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  /* 3 lines: 65 authored objectives/labels exceed 60 chars (max 88);
+     clamp 2 cut the tail and #hud is pointer-events:none, so there
+     was no hover to recover it. Short windows drop to 2 below. */
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
 }
 .mission-foot{display:flex;align-items:center;gap:8px;margin-top:7px;max-width:210px}
 .mission-foot .bar{flex:1;height:2px;background:rgba(236,233,224,.38);box-shadow:0 1px 4px rgba(0,0,0,.55)}
 .mission-pct{font-size:11.5px;font-weight:700;color:#eae5d7}
 .mission-dist{
-  display:inline-flex;align-items:center;gap:4px;flex:none;margin-left:auto;
+  display:inline-flex;align-items:center;gap:4px;flex:0 1 auto;min-width:0;margin-left:auto;
   font-size:clamp(11.5px,1.4vh,13px);font-weight:700;letter-spacing:.02em;text-transform:none;color:var(--ink);white-space:nowrap;
 }
+#hudDist{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .mission-dist svg{width:10px;height:10px;fill:var(--brass);flex:none}
 .mission-reward{font-size:11px;font-weight:650;color:var(--brass-soft)}
 
@@ -398,7 +409,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
   background:linear-gradient(180deg,var(--brass-soft),var(--brass));color:#211a0f;
   font-size:11px;font-weight:800;box-shadow:0 3px 10px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.4);
 }
-#prompt span{overflow:hidden;text-overflow:ellipsis}
+#prompt span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #pursuit{left:50%;bottom:clamp(92px,14vh,116px);transform:translateX(-50%);
  display:flex;align-items:center;gap:9px;max-width:min(360px,84vw);
  padding:6px 12px;border-radius:999px;pointer-events:none;
@@ -409,15 +420,21 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{
  background:linear-gradient(90deg,#d8a24a,#e54835);transition:transform .24s linear}
 #toast{
   /* Notification only: must never intercept clicks (an invisible/
-     fading toast over the lobby blocked Vào thành phố at 960x540). */
+     fading toast over the lobby blocked Vào thành phố at 960x540).
+     z-index sits ABOVE every cover layer (credits 44, mobile gate 60,
+     entryWait 89, intro 90): at 45 the N-mute feedback during the
+     intro, entry-error toasts on entryWait and mute toasts on the
+     mobile gate were painted underneath an opaque cover — the action
+     worked but the player saw no confirmation. pointer-events:none
+     makes the top layer safe for clicks/keys underneath. */
   pointer-events:none;
-  z-index:45;left:50%;bottom:clamp(96px,15vh,122px);transform:translate(-50%,6px);
+  z-index:95;left:50%;bottom:clamp(96px,15vh,122px);transform:translate(-50%,6px);
   width:max-content;max-width:min(440px,86vw);padding:7px 14px 7px 12px;border-radius:10px;
   display:flex;align-items:center;gap:9px;
   background:rgba(16,18,17,.78);
   border:1px solid var(--line-soft);box-shadow:0 14px 36px rgba(0,0,0,.42),inset 0 1px 0 rgba(236,233,224,.06);
   backdrop-filter:blur(14px) saturate(1.08);
-  text-align:left;font-size:12px;line-height:1.45;color:var(--ink);opacity:0;transition:opacity .25s ease,transform .25s var(--ease),bottom .3s var(--ease);
+  text-align:left;font-size:12px;line-height:1.45;color:var(--ink);opacity:0;overflow-wrap:anywhere;transition:opacity .25s ease,transform .25s var(--ease),bottom .3s var(--ease);
 }
 #toast::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--brass);flex:none;box-shadow:0 0 10px rgba(194,160,109,.8)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
@@ -470,12 +487,27 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
 .modal button{font-size:13px}
 .modal .col button{text-align:left;padding:12px 15px;border-radius:10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(152px,1fr));gap:11px}
+/* Customize: 2D outfit preview beside the controls (r40) */
+.customize-layout{display:grid;grid-template-columns:196px minmax(0,1fr);gap:18px;align-items:start}
+.customize-preview{margin:0;position:sticky;top:0}
+.customize-preview canvas{display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line-soft);background:#1d2426}
+.customize-preview figcaption{margin-top:8px;text-align:center;font-size:11.5px;line-height:1.5;letter-spacing:.02em;color:#cfc9b8}
+.customize-controls{min-width:0}
+@media (max-width:640px){
+  .customize-layout{grid-template-columns:minmax(0,1fr)}
+  .customize-preview{position:static;width:min(220px,72vw);margin-inline:auto}
+}
 .quality-info{
   margin:14px 0 0;padding:10px 12px;border-radius:10px;
   background:rgba(194,160,109,.08);border:1px solid rgba(194,160,109,.28);
   font-size:12.5px;line-height:1.55;color:#e9e2d2;font-variant-numeric:tabular-nums;
 }
 .quality-info:empty{display:none}
+.cq-warn{
+  margin:12px 0 0;padding:10px 12px;border-radius:10px;
+  background:rgba(224,122,95,.1);border:1px solid rgba(224,122,95,.45);
+  font-size:12.5px;line-height:1.55;color:#f2c4b2;
+}
 .card{background:rgba(236,233,224,.025);border:1px solid var(--line-soft);border-radius:12px;padding:14px;transition:border-color .16s ease,background-color .16s ease}
 .card:hover{border-color:var(--brass-line);background:rgba(236,233,224,.045)}
 .card h3{margin:2px 0 7px;font-size:14.5px}
@@ -530,7 +562,14 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
 .phone-grid{
   margin-top:auto;padding-top:14px;
   display:grid;grid-template-columns:repeat(4,1fr);gap:11px 4px;
+  /* Short windows (split-screen <=~440px tall): the fixed content
+     (~422px+) exceeded the shell and overflow:hidden cut the dock +
+     Đóng button off-screen. The grid is the one shrinkable region:
+     it scrolls internally, status/widgets/dock stay put. */
+  min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:rgba(194,160,109,.4) transparent;
 }
+.phone-status,.phone-widgets,.phone-dock,.phone-homebar{flex:none}
 .app-icon{
   display:flex;flex-direction:column;align-items:center;gap:5px;
   padding:0;background:transparent;border:none;color:var(--ink);min-width:0;
@@ -593,10 +632,10 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
   display:flex;flex-direction:column;padding:13px 15px 15px;border-radius:25px;
   background:linear-gradient(170deg,#191f1c,#111516);
   border:1px solid var(--line);box-shadow:0 26px 60px rgba(0,0,0,.55);
-  opacity:0;transform:translateY(16px) scale(.985);pointer-events:none;
-  transition:opacity .26s ease,transform .26s cubic-bezier(.22,.9,.3,1);
+  opacity:0;visibility:hidden;transform:translateY(16px) scale(.985);pointer-events:none;
+  transition:opacity .26s ease,transform .26s cubic-bezier(.22,.9,.3,1),visibility 0s linear .26s;
 }
-#phoneSheet.open{opacity:1;transform:none;pointer-events:auto}
+#phoneSheet.open{opacity:1;visibility:visible;transform:none;pointer-events:auto;transition-delay:0s}
 .sheet-head{display:grid;grid-template-columns:32px 1fr 32px;align-items:center;gap:8px}
 .sheet-head b{font-size:14px;font-weight:700;text-align:center;letter-spacing:.02em}
 #phoneBack{
@@ -620,6 +659,13 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
   margin-top:2px;font-size:11px;font-weight:400;line-height:1.4;color:var(--muted);
 }
+/* Job progress (cấp/thưởng/XP) is its own line under the clamped desc:
+   sharing the desc's 2-line clamp hid it entirely in the narrow row. */
+.app-row-main small.job-prog{display:block;-webkit-line-clamp:unset;overflow:visible;color:#cfc9b8}
+/* Live cooldown line (Hoạt động đôi): empty when ready — no dead gap
+   in every row; brass when the activity is actually resting. */
+.app-row-main small:empty{display:none}
+.app-row-main small[data-mini-cd]{color:var(--brass-soft)}
 .app-row-side{flex:none;font-size:11.5px;font-weight:700;color:var(--brass-soft);font-variant-numeric:tabular-nums;white-space:nowrap}
 .chip-grid{display:flex;flex-wrap:wrap;gap:7px}
 .chip{
@@ -638,11 +684,14 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
 .app-meta{display:flex;justify-content:space-between;gap:10px;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .app-meta b{color:var(--ink)}
 .app-note{margin-top:12px!important}
-.wallet-balance{margin:7px 0 4px;font-size:31px;font-weight:750;line-height:1.05;font-variant-numeric:tabular-nums}
+.wallet-balance{margin:7px 0 4px;font-size:31px;font-weight:750;line-height:1.05;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+/* 9+ digit balance at 31px overflowed the ~166px sheet-hero inner
+   width (horizontal scroll inside LUMA); main.ts tags .long. */
+.wallet-balance.long{font-size:23px}
 .wallet-balance small{font-size:13px;font-weight:600;color:var(--muted)}
 .stat-list>div{display:flex;justify-content:space-between;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line-soft);font-size:13px}
-.stat-list span{color:var(--muted)}
-.stat-list b{font-variant-numeric:tabular-nums}
+.stat-list span{color:var(--muted);flex:none}
+.stat-list b{font-variant-numeric:tabular-nums;min-width:0;text-align:right;overflow-wrap:anywhere}
 
 /* ---------- loading ---------- */
 #loading{position:absolute;inset:0;z-index:50;display:grid;place-items:center;padding:20px;
@@ -729,7 +778,7 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
   .hero .tagline{-webkit-line-clamp:2}
   .menu-form .small{display:none}
   .menu-grid button{min-height:32px}
-  .mission-obj{-webkit-line-clamp:1}
+  .mission-obj{-webkit-line-clamp:2}
   #phoneWidgetTime{font-size:26px}
   .widget-meta{display:none}
   .app-tile{width:36px;height:36px}
@@ -786,7 +835,12 @@ body.has-subtitle #toast{bottom:clamp(196px,26vh,248px)}
   background:none;border:none;box-shadow:none;backdrop-filter:none;
   text-shadow:0 1px 2px rgba(0,0,0,.92),0 1px 9px rgba(0,0,0,.5);
   font-size:12.5px;color:#ddd8ca;white-space:nowrap}
-#mechTitle{font-weight:750;color:var(--ink);letter-spacing:.01em}
+/* Long run title + timer/score/combo in a nowrap inline-flex row:
+   without min-width:0 the title pushed the row past its 430px cap
+   and under the mission/stats corners instead of ellipsizing. */
+#mechTitle{font-weight:750;color:var(--ink);letter-spacing:.01em;
+ min-width:0;overflow:hidden;text-overflow:ellipsis}
+#mechTimer,#mechScore,#mechCombo{flex:none}
 #mechTimer{font-size:15.5px;font-weight:800;color:var(--brass-soft);font-variant-numeric:tabular-nums}
 #mechTimer.urgent{color:#e8a08a;animation:mechPulse 1s ease-in-out infinite}
 #mechScore{font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
@@ -888,7 +942,10 @@ button:disabled{opacity:.45;cursor:not-allowed;transform:none!important}
 .furn-card b{font-size:13px}
 .furn-card small{font-size:10.5px;line-height:1.45;color:var(--muted);flex:1}
 .furn-card>button{padding:8px;border-radius:10px;font-size:12px;font-weight:700}
-.swatches{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted)}
+/* Card inner ≈73px in the 2-col furn grid: 3×28px swatches + gaps
+   alone are 96px, so the row must wrap (name drops below) instead
+   of overflowing the card into a horizontal phoneBody scroll. */
+.swatches{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:10.5px;color:var(--muted)}
 .swatch{width:28px;height:28px;padding:0;border-radius:50%;flex:none;
   border:2px solid rgba(236,233,224,.25)}
 .swatch.sel{border-color:var(--brass-soft);box-shadow:0 0 0 2px rgba(216,196,156,.4)}
@@ -898,9 +955,18 @@ button:disabled{opacity:.45;cursor:not-allowed;transform:none!important}
   background:none;border:none;box-shadow:none;backdrop-filter:none;
   text-shadow:0 1px 2px rgba(0,0,0,.92),0 1px 9px rgba(0,0,0,.5);
   font-size:12.5px;color:#eae5d7}
-#housingHud b{color:var(--brass-soft);font-size:13.5px}
-#housingHud span{overflow:hidden;text-overflow:ellipsis}
-@media (max-width:760px){#housingHud{font-size:11.5px;bottom:84px}.furn-grid{grid-template-columns:1fr}}
+#housingHud b{color:var(--brass-soft);font-size:13.5px;
+ min-width:0;overflow:hidden;text-overflow:ellipsis}
+#housingHud span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#housingHud kbd{white-space:nowrap}
+/* Narrow: nowrap+ellipsis clipped the trailing shortcuts (Tab/R/Z/X)
+   the HUD exists to teach — wrap to a centred second line instead;
+   only the home name may still ellipsize. */
+@media (max-width:760px){#housingHud{font-size:11.5px;bottom:84px;
+  flex-wrap:wrap;justify-content:center;white-space:normal;
+  text-align:center;row-gap:2px}
+ #housingHud span{overflow:visible;text-overflow:clip}
+ .furn-grid{grid-template-columns:1fr}}
 
 /* Short viewports (854x480 gate): HUD must never eat the playfield. */
 @media (max-height:560px){
@@ -955,11 +1021,6 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
  justify-content:center;opacity:0;pointer-events:none;will-change:opacity,transform}
 #intro.play .intro-a{animation:introFade 2.2s ease both}
 #intro.play .intro-b{animation:introFade 3.9s ease 1.9s both}
-/* Tab hidden / frame block: freeze the sequence with the rAF clock in
-   main.ts so the intro is never played to nobody and then gone. */
-#intro.paused .intro-a,#intro.paused .intro-b,#intro.paused .intro-bar,
-#intro.paused .intro-sky,#intro.paused .intro-sun,#intro.paused .intro-logo{
- animation-play-state:paused}
 @keyframes introFade{0%{opacity:0;transform:translateY(8px)}
  14%{opacity:1;transform:none}84%{opacity:1}100%{opacity:0}}
 .intro-brand{font-size:clamp(22px,3.4vw,40px);letter-spacing:.42em;font-weight:600;
@@ -995,6 +1056,8 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
   background:radial-gradient(46% 34% at 50% 34%,rgba(216,164,96,.2),transparent 68%)}
 #credits.open .credits-glow{animation:creditsGlow 7s ease-in-out infinite alternate}
 @keyframes creditsGlow{from{opacity:.4}to{opacity:.72}}
+.credits-scroll:focus{outline:none}
+.credits-scroll:focus-visible{box-shadow:inset 0 0 0 2px rgba(194,160,109,.55)}
 .credits-scroll{
   position:relative;z-index:2;height:100%;overflow-y:auto;overscroll-behavior:contain;
   display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
@@ -1091,6 +1154,17 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
  40%{opacity:.92}100%{opacity:.92;transform:translateY(0) scale(1)}}
 .intro-stage{z-index:2}
 .intro-bar{z-index:3}
+/* Tab hidden: freeze the whole sequence with the clock in main.ts so
+   the intro is never played to nobody and then gone. This rule must
+   stay AFTER every #intro.play animation shorthand above (stages,
+   bars, logo, sky, sun, skyline): the shorthand resets play-state to
+   running, and at equal specificity the later rule wins — placed
+   earlier, only the text stages froze while sky/sun/bars/skyline
+   kept playing to the hidden tab and were finished on return. */
+#intro.paused .intro-a,#intro.paused .intro-b,#intro.paused .intro-bar,
+#intro.paused .intro-sky,#intro.paused .intro-sun,#intro.paused .intro-logo,
+#intro.paused .intro-skyline{
+ animation-play-state:paused}
 /* Mobile gate: cinematic polite notice, compositor-only motion */
 #mobileGate{position:fixed;inset:0;z-index:60;display:none;place-items:center;
   padding:24px;color:var(--ink);
@@ -1128,7 +1202,7 @@ button.danger[data-armed="1"]{color:#fff;background:rgba(190,80,55,.85);border-c
  opacity:0;visibility:hidden;transition:opacity .25s ease,transform .25s ease,visibility 0s linear .25s}
 #subtitle.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .25s ease,transform .25s ease}
 #subtitle b{display:block;color:var(--brass-soft);font-size:calc(11px * var(--subtitle-scale,1));letter-spacing:.08em;text-transform:uppercase;margin-bottom:2px}
-#subtitle span{color:#f2eee3;font-size:calc(14px * var(--subtitle-scale,1));line-height:1.45;text-shadow:0 1px 2px #000}
+#subtitle span{overflow-wrap:anywhere;color:#f2eee3;font-size:calc(14px * var(--subtitle-scale,1));line-height:1.45;text-shadow:0 1px 2px #000}
 #subtitle.mission{max-width:min(calc(760px * var(--subtitle-scale,1)),94vw);background:rgba(10,12,11,.82)}
 #subtitle.mission span{font-size:calc(15px * var(--subtitle-scale,1))}
 /* Remappable main keys (settings): label + capture button per action */
@@ -1225,4 +1299,15 @@ textarea:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{
 @media (forced-colors:active){
   textarea:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{
     outline:2px solid Highlight;outline-offset:2px}
+}
+
+/* LUMA very short windows: compact widgets/tiles so all 15 apps fit
+   without scrolling down to ~360px tall; the grid scroll above is
+   the safety net below that. */
+@media (max-height:460px){
+  .widget-row{display:none}
+  #phoneWidgetTime{font-size:22px}
+  .phone-grid{padding-top:8px;gap:8px 4px}
+  .app-tile{width:34px;height:34px;border-radius:10px}
+  .app-tile .ic{width:17px;height:17px}
 }
