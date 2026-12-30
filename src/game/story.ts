@@ -17,6 +17,10 @@ export interface StoryState {
   rel: Record<RelKey, number>; clues: string[]; keepsakes: string[];
   debt: number; debtPaid: boolean; ending: string; epilogueDone: string[];
   beatsSeen: string[];
+  // Delta oldTown THỰC cộng vào rel (sau clamp ±10) của lựa chọn hiện
+  // tại — đổi ý phải đảo phần thực cộng, không phải delta danh nghĩa
+  // (r61). Absent = save cũ chưa ghi / chưa chọn oldTown.
+  oldTownRel?: Partial<Record<RelKey, number>>;
 }
 export const MARKET_DEBT = 15000;
 export const defaultStory = (): StoryState => ({
@@ -33,9 +37,13 @@ export function normalizeStory(raw: unknown): StoryState {
     const v = Number(rel[k]);
     d.rel[k] = Number.isFinite(v) ? Math.max(-10, Math.min(10, Math.round(v))) : 0;
   }
-  const strs = (v: unknown, max = 40) => Array.isArray(v)
+  // No cap here: slicing before the known-id filters below let junk
+  // entries in a corrupt/merged save occupy the whole cap and drop
+  // every real clue/keepsake/beat after them (r64, cf. r63 server
+  // mission.completed). Callers cap AFTER filtering to known ids.
+  const strs = (v: unknown) => Array.isArray(v)
     ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x.length > 0)
-        .map(x => x.slice(0, 120)).slice(0, max))]
+        .map(x => x.slice(0, 120)))]
     : [];
   // Clues/keepsakes are authored content ids-by-text: a corrupt save must
   // not invent manh mối/kỷ vật the player never earned (the vault clue
@@ -47,26 +55,57 @@ export function normalizeStory(raw: unknown): StoryState {
   // runtime racer/NPC): map old saves forward instead of dropping
   // earned clues. Internal rel key stays 'khai' for the same reason.
   const CLUE_ALIASES: Record<string, string> = {
+    // c1m6 clue renamed when its beat moved from the market (no such
+    // stage) to the pedestrian street the mission actually plays on.
+    'Người vest đếm sạp trong ảnh': 'Người vest chụp mặt tiền Phố Cũ trong ảnh',
     'Khải nợ tiền Triều Dương': 'Vy nợ tiền Triều Dương',
     'Khải chặn người Triều Dương trong đêm mất điện': 'Vy chặn người Triều Dương trong đêm mất điện',
     'Khải xé hợp đồng Triều Dương': 'Vy xé hợp đồng Triều Dương',
   };
   d.clues = [...new Set(strs(r.clues).map(c => CLUE_ALIASES[c] || c))]
-    .filter(c => knownClues.has(c));
-  d.keepsakes = strs(r.keepsakes, 12).filter(c => knownKeepsakes.has(c));
+    .filter(c => knownClues.has(c)).slice(0, 40);
+  // c3m4's keepsake was renamed when its beat moved from the rooftop
+  // (no such stage) to the pier the mission actually plays on.
+  const KEEPSAKE_ALIASES: Record<string, string> = {
+    'Ảnh toàn cảnh từ sân thượng': 'Ảnh hoàng hôn cầu tàu',
+  };
+  d.keepsakes = [...new Set(strs(r.keepsakes)
+    .map(c => KEEPSAKE_ALIASES[c] || c))].filter(c => knownKeepsakes.has(c))
+    .slice(0, 12);
   // Beats/epilogue ids must be real content ids: a corrupt save listing
   // fake beats must not pre-complete story it never played.
-  d.epilogueDone = strs(r.epilogueDone, 12)
-    .filter(id => ['epi-debt', 'epi-vault', 'epi-festival'].includes(id));
-  d.beatsSeen = strs(r.beatsSeen, 80)
-    .filter(id => /^c[1-6]m[1-6]$/.test(id));
+  d.epilogueDone = strs(r.epilogueDone)
+    .filter(id => ['epi-debt', 'epi-vault', 'epi-festival'].includes(id))
+    .slice(0, 12);
+  d.beatsSeen = strs(r.beatsSeen)
+    .filter(id => /^c[1-6]m[1-6]$/.test(id)).slice(0, 80);
   const debt = Number(r.debt);
   d.debt = Number.isFinite(debt) ? Math.max(0, Math.min(MARKET_DEBT, Math.round(debt))) : MARKET_DEBT;
   d.debtPaid = r.debtPaid === true || d.debt === 0;
   if (d.debtPaid) d.debt = 0; // paid flag + outstanding amount cannot coexist
   if (!d.debtPaid) d.epilogueDone = d.epilogueDone.filter(id => id !== 'epi-debt');
+  // Paid debt without epi-debt (older save / merged snapshot) could
+  // never close the epilogue: payMarketDebt only reports already-paid.
+  else if (!d.epilogueDone.includes('epi-debt')) d.epilogueDone.push('epi-debt');
   d.ending = typeof r.ending === 'string'
     && Object.values(ENDINGS).some(e => e.title === r.ending) ? r.ending : '';
+  // oldTownRel: chỉ 3 phe oldTown động tới, kẹp trong khoảng delta
+  // danh nghĩa hợp của hai lựa chọn (preserve +1/+1/-1, rebuild
+  // -2/-2/+3) — save sửa tay không bịa được delta đảo rel tùy ý.
+  // Object rỗng vẫn giữ: "đã chọn, clamp nuốt hết" khác save cũ.
+  if (r.oldTownRel && typeof r.oldTownRel === 'object'
+      && !Array.isArray(r.oldTownRel)) {
+    const src = r.oldTownRel as Record<string, unknown>;
+    const range: Partial<Record<RelKey, [number, number]>> = {
+      chiLan: [-2, 1], baSau: [-2, 1], trieuDuong: [-1, 3] };
+    const out: Partial<Record<RelKey, number>> = {};
+    for (const k of Object.keys(range) as RelKey[]) {
+      const v = Number(src[k]);
+      if (Number.isFinite(v) && v !== 0)
+        out[k] = Math.max(range[k]![0], Math.min(range[k]![1], Math.round(v)));
+    }
+    d.oldTownRel = out;
+  }
   return d;
 }
 
@@ -74,12 +113,18 @@ export interface Beat { before: string; after: string; clue?: string; keepsake?:
   rel?: Partial<Record<RelKey, number>>; }
 // One beat per campaign mission id: gieo (before) -> trả (after/clue).
 export const BEATS: Record<string, Beat> = {
-  c1m1: { before: 'Bà Sáu: "Hai đứa mới tới thành phố này hả? Vịnh Dương không giữ người bằng tiền, nó giữ bằng người."', after: 'Bà Sáu dúi cho bạn một góc bản đồ vẽ tay, mực xanh đã phai: "Giữ lấy. Thành phố này sắp bị người ta vẽ lại."', clue: 'Góc bản đồ mực xanh', keepsake: 'Góc bản đồ mực xanh', rel: { baSau: 1 } },
-  c1m2: { before: 'Chị Lan ở chợ: "Việc đầu tiên không phải để kiếm tiền, là để người ta nhớ mặt mình."', after: 'Chị Lan ghi tên bạn vào sổ chợ. Dòng cuối sổ: khoản vay của chợ sắp đáo hạn.', clue: 'Sổ chợ: khoản vay sắp đáo hạn', rel: { chiLan: 1 } },
-  c1m3: { before: 'Chiếc xe cũ của ông Tư cảng: "Xe cũ nhưng chưa từng bỏ ai giữa đường."', after: 'Trong cốp xe có vé tàu cũ của bà Sáu, ngày tháng từ 30 năm trước — bà từng là người của cảng.', clue: 'Vé tàu cũ của bà Sáu', rel: { ongTu: 1 } },
+  // c1m1/c1m2 chơi ở quảng trường với cô Ba/Khoa — beat cũ cho bà
+  // Sáu (chưa gặp, c1m5 mới "Tìm bà Sáu") và chị Lan ở chợ nói +
+  // cộng rel trước khi gặp họ. Clue/kỷ vật giữ nguyên tên cho
+  // save cũ; rel của người chưa gặp bỏ như c1m6 vòng 50.
+  c1m1: { before: 'Cô Ba ở quán góc quảng trường: "Hai đứa mới tới thành phố này hả? Vịnh Dương không giữ người bằng tiền, nó giữ bằng người."', after: 'Cô Ba dúi cho bạn một góc bản đồ vẽ tay ai để quên ở quán, mực xanh đã phai: "Giữ lấy, mang hỏi bà Sáu ở Phố Cũ ấy. Thành phố này sắp bị người ta vẽ lại."', clue: 'Góc bản đồ mực xanh', keepsake: 'Góc bản đồ mực xanh' },
+  c1m2: { before: 'Khoa ở quảng trường: "Việc đầu tiên không phải để kiếm tiền, là để người ta nhớ mặt mình."', after: 'Khoa ghi tên bạn vào sổ giao hàng. Dòng cuối sổ: khoản vay của chợ Vĩnh An sắp đáo hạn.', clue: 'Sổ chợ: khoản vay sắp đáo hạn' },
+  c1m3: { before: 'Anh Hùng ở tiệm sửa xe: "Xe này của ông Tư cảng gửi, cũ nhưng chưa từng bỏ ai giữa đường."', after: 'Trong cốp xe có vé tàu cũ của bà Sáu, ngày tháng từ 30 năm trước — bà từng là người của cảng.', clue: 'Vé tàu cũ của bà Sáu', rel: { ongTu: 1 } },
   c1m4: { before: 'Phòng trọ nhỏ nhìn ra hẻm. Hàng xóm để lại tờ giấy: "Đừng bán phòng cho người mặc vest."', after: 'Tờ rơi của Triều Dương kẹp dưới cửa: thu mua nhà Phố Cũ, giá "thỏa thuận riêng".', clue: 'Tờ rơi thu mua của Triều Dương', rel: { trieuDuong: -1 } },
   c1m5: { before: 'Bà Sáu trải bản đồ: ba dấu X mực xanh — chợ, cảng, và một chỗ bà không nói tên.', after: '"Dấu X thứ ba là nơi thành phố bắt đầu. Khi nào bão tới, con sẽ hiểu."', clue: 'Ba dấu X: chợ, cảng, chỗ không tên', rel: { baSau: 1 } },
-  c1m6: { before: 'Đêm đầu tiên, đèn chợ lên. Chị Lan: "Chụp đi, để sau này còn nhớ chợ từng sáng thế này."', after: 'Trong ảnh có người đàn ông mặc vest đứng đếm từng sạp chợ.', clue: 'Người vest đếm sạp trong ảnh', rel: { chiLan: 1 } },
+  // c1m6 chơi ở phố đi bộ (92,58) chụp tháp Ánh Dương cùng Linh —
+  // beat cũ đặt cảnh ở chợ với chị Lan đếm sạp, sai cả nơi lẫn người.
+  c1m6: { before: 'Đêm đầu tiên, đèn phố đi bộ lên. Linh: "Chụp tháp đi, để sau này còn nhớ thành phố từng sáng thế này."', after: 'Trong ảnh phố đi bộ có người đàn ông mặc vest đứng chụp từng mặt tiền hướng về Phố Cũ.', clue: 'Người vest chụp mặt tiền Phố Cũ trong ảnh' },
   c2m1: { before: 'Hẻm tắt là đường của dân chợ. Vy chặn đầu hẻm: "Người mới mà rành hẻm dữ?"', after: 'Vy cười bỏ đi, nhưng để lại lời: "Triều Dương trả tiền cho ai chỉ đường hẻm đấy."', clue: 'Triều Dương mua đường hẻm', rel: { khai: 1 } },
   c2m2: { before: 'Chợ sáng đông nhất tuần. Chị Lan nhờ giữ sạp: "Hôm nay ngân hàng xuống kiểm tra."', after: 'Nhân viên Quỹ tín dụng Vĩnh An ghi chép rồi đi. Chị Lan thở dài: "Nợ chợ còn 15.000 xu."', clue: 'Nợ chợ: 15.000 xu ở Quỹ Vĩnh An', rel: { chiLan: 1 } },
   c2m3: { before: 'Nhà cổ cuối hẻm, nơi bà Sáu lớn lên. Tường còn vết mực xanh vẽ chiều cao từng năm.', after: 'Sau tủ gỗ: hộp thiếc đựng ảnh chợ xưa và giấy tờ đất mang tên cả hẻm, không phải một người.', clue: 'Giấy tờ đất mang tên cả hẻm', keepsake: 'Hộp thiếc ảnh chợ xưa', rel: { baSau: 1 } },
@@ -89,7 +134,7 @@ export const BEATS: Record<string, Beat> = {
   c3m1: { before: 'Thành phố lên đèn, Trung Tâm rực rỡ. Vy: "Thấy chưa, tiền ở đây này."', after: 'Bảng quảng cáo Triều Dương sáng nhất phố: "Vịnh Dương mới — bắt đầu từ Phố Cũ."', clue: 'Quảng cáo "Vịnh Dương mới"', rel: { khai: 1 } },
   c3m2: { before: 'Đối thủ Vy thách đua: "Thắng mình, mình kể cho nghe ai thuê mình chặn hẻm hôm đó."', after: 'Vy thua nhưng giữ lời: người thuê là quản lý dự án Triều Dương. "Mình cũng nợ họ tiền sửa xe."', clue: 'Vy nợ tiền Triều Dương', rel: { khai: 2 } },
   c3m3: { before: 'Danh tiếng bắt đầu có giá: Triều Dương mời bạn làm "gương mặt cộng đồng" cho dự án.', after: 'Lời mời vẫn để ngỏ. Chị Lan nghe tin, chỉ hỏi: "Em định đứng bên nào?"', rel: { trieuDuong: 1 } },
-  c3m4: { before: 'Địa điểm đặc biệt trên bản đồ: sân thượng nhìn thấy cả chợ lẫn cảng.', after: 'Từ đây thấy rõ: kho cảng, chợ, và dấu X thứ ba nằm dưới chân hải đăng cũ.', clue: 'Dấu X thứ ba dưới hải đăng cũ', keepsake: 'Ảnh toàn cảnh từ sân thượng' },
+  c3m4: { before: 'Địa điểm đặc biệt trên bản đồ: đầu cầu tàu Vịnh Lam nhìn thẳng về hải đăng cũ.', after: 'Từ đầu cầu tàu thấy rõ dấu X thứ ba nằm dưới chân hải đăng cũ, đúng hướng mặt trời lặn.', clue: 'Dấu X thứ ba dưới hải đăng cũ', keepsake: 'Ảnh hoàng hôn cầu tàu' },
   c3m5: { before: 'Đêm nhạc ở quảng trường. Vy chơi guitar, lần đầu không đua với ai.', after: 'Vy nói nhỏ: "Hợp đồng của mình với Triều Dương có điều khoản mua cả đội xe hẻm."', clue: 'Điều khoản mua đội xe hẻm', rel: { khai: 1 } },
   c3m6: { before: 'Lời thách đấu cuối: thắng Vy trước mặt cả thành phố, hoặc nhường để giữ hòa khí với Triều Dương.', after: 'Kết quả cuộc đua thành tin tức đầu tiên về Phố Cũ không do Triều Dương viết.', rel: {} },
   c4m1: { before: 'Bên kia đèo là quê của ông Tư. Ông gửi bạn mang theo hộp thiếc của bà Sáu.', after: 'Người quê nhận hộp thiếc, khóc: "Sáu còn giữ à… hồi đó tụi tui hứa giữ hẻm cho nhau."', clue: 'Lời hứa giữ hẻm năm xưa', rel: { ongTu: 1, baSau: 1 } },
@@ -102,11 +147,16 @@ export const BEATS: Record<string, Beat> = {
   c5m2: { before: 'Mất điện toàn Phố Cũ. Chỉ còn đèn dầu của bà Sáu sáng cuối hẻm.', after: 'Trong bóng tối, người của Triều Dương lẻn vào nhà cổ — bị Vy chặn lại.', clue: 'Vy chặn người Triều Dương trong đêm mất điện', rel: { khai: 2 } },
   c5m3: { before: 'Hỗ trợ dân trong mưa: chợ thành bếp ăn chung, kho cảng thành nơi trú.', after: 'Ông Tư mở kho cảng cho cả hẻm trú — đúng dấu X thứ hai trên bản đồ.', rel: { ongTu: 2, chiLan: 1 } },
   c5m4: { before: 'Khôi phục giao thông: đường hẻm là tuyến duy nhất xe cứu trợ vào được.', after: 'Vy dẫn đội xe hẻm chở hàng cứu trợ, xé hợp đồng với Triều Dương giữa đường.', clue: 'Vy xé hợp đồng Triều Dương', rel: { khai: 2, trieuDuong: -2 } },
-  c5m5: { before: 'Người mắc kẹt ở chân hải đăng — dấu X thứ ba. Bà Sáu đã ở đó từ lúc nào.', after: 'Bà Sáu mở hầm trú bão cũ dưới hải đăng: đủ chỗ cho cả hẻm, như bản đồ đã vẽ.', clue: 'Hầm trú bão dưới hải đăng', keepsake: 'Chìa khóa hầm trú bão', rel: { baSau: 2 } },
-  c5m6: { before: 'Sau cơn bão, chợ tan hoang nhưng người còn đủ. Chị Lan: "Chụp lại đi. Lần này là ảnh bắt đầu."', after: 'Triều Dương gửi thư: nếu nợ chợ không trả trong tháng, họ mua lại khoản nợ và siết đất.', clue: 'Triều Dương sẽ mua khoản nợ chợ', rel: { chiLan: 1 } },
+  // c5m5 chơi thuyền cứu người ở bến An Bình cùng chú Tám — beat
+  // cũ đặt cảnh ở chân hải đăng với bà Sáu, sai cả nơi lẫn người;
+  // clue/kỷ vật hầm trú bão giữ nguyên tên cho save cũ.
+  c5m5: { before: 'Nước lên nhanh ở bến An Bình. Chú Tám: "Còn hai người kẹt ở nhà ven kênh, đi ngay kẻo không kịp."', after: 'Đưa mọi người về bến cao an toàn, chú Tám trao chìa khóa bà Sáu gửi: hầm trú bão cũ dưới hải đăng — dấu X thứ ba — đủ chỗ cho cả hẻm, như bản đồ đã vẽ.', clue: 'Hầm trú bão dưới hải đăng', keepsake: 'Chìa khóa hầm trú bão', rel: { baSau: 2 } },
+  // c5m6 ngắm cầu vồng ở Vịnh Lam cùng Mai — beat cũ đặt cảnh ở
+  // chợ tan hoang với chị Lan; thư nợ chợ vẫn tới, qua điện thoại.
+  c5m6: { before: 'Sau cơn bão, mưa vừa tạnh ở Vịnh Lam. Mai: "Chụp cầu vồng đi. Lần này là ảnh bắt đầu."', after: 'Chị Lan gọi từ chợ: Triều Dương gửi thư, nếu nợ chợ không trả trong tháng, họ mua lại khoản nợ và siết đất.', clue: 'Triều Dương sẽ mua khoản nợ chợ', rel: { chiLan: 1 } },
   c6m1: { before: 'Ánh sáng sau cùng: cả thành phố quyên góp dựng lại chợ. Thiếu đúng một thứ: giấy tờ.', after: 'Giấy tờ đất mang tên cả hẻm + dòng mực xanh là đủ để kháng lại — nếu hồ sơ vay ép lãi lộ ra.', clue: 'Cần hồ sơ vay ép lãi để kháng' },
   c6m2: { before: 'Ba dấu X lần cuối: chợ, cảng, hải đăng. Hồi tưởng ùa về từng nơi đã qua.', after: 'Ba kỷ vật khớp nhau thành một tấm bản đồ hoàn chỉnh. Bà Sáu: "Giờ nó là của hai đứa."', keepsake: 'Tấm bản đồ mực xanh hoàn chỉnh', rel: { baSau: 2 } },
-  c6m3: { before: 'Thử thách đôi: dựng lại cổng chợ bằng sức hai người, như lễ hội hẻm ngày trước.', after: 'Cổng chợ dựng xong. Vy treo biển mới: "Chợ Vĩnh An — của người Vĩnh An."', rel: { khai: 1, chiLan: 1 } },
+  c6m3: { before: 'Thử thách đôi: hai người cùng kích hoạt đài phun nước quảng trường, như lễ hội hẻm ngày trước.', after: 'Đài phun nước bật sáng giữa quảng trường. Vy treo biển mới ở cổng chợ: "Chợ Vĩnh An — của người Vĩnh An."', rel: { khai: 1, chiLan: 1 } },
   c6m4: { before: 'Lựa chọn cuối: giữ chợ cũ với nợ nần và kỷ niệm, hay xây khu mới với tiền và việc làm.', after: 'Cả hẻm chờ quyết định của người giữ bản đồ.', rel: {} },
   c6m5: { before: 'Lễ hội Vịnh Dương: lần đầu Phố Cũ được mời đứng giữa quảng trường Trung Tâm.', after: 'Bà Sáu trao bản đồ cho chị Lan trước mặt cả thành phố. Triều Dương rút dự án — hoặc chờ thời.', rel: { baSau: 1, chiLan: 1 } },
   c6m6: { before: 'Hậu truyện: thành phố vẫn sống, nợ vẫn còn đó, và két ngân hàng vẫn giữ hồ sơ ép lãi.', after: 'Câu chuyện của Vịnh Dương giờ do bạn viết tiếp: làm nghề, giữ nhà, hoặc mở két lấy lại công bằng theo cách của mình.', rel: {} },
@@ -257,10 +307,23 @@ export function applyStoryChoice(st: StoryState, choices: Record<string, string>
     if (!next) return { applied: false, moneyDelta: 0, toast: '' };
     const prev = choices[key] ? OLD_TOWN_REL[choices[key]] : undefined;
     if (choices[key] === value) return { applied: false, moneyDelta: 0, toast: '' };
+    // Đảo phần THỰC cộng của lựa chọn cũ (oldTownRel), không phải
+    // delta danh nghĩa: rel chạm trần ±10 thì applyRelDelta nuốt mất
+    // một phần, đảo đủ danh nghĩa phạt thêm/farm lệch so với chọn
+    // thẳng (r61). Save cũ không có oldTownRel: đành giả định phần
+    // thực cộng = danh nghĩa như trước, rồi ghi lại từ lần này.
+    const embedded = st.oldTownRel ?? prev ?? {};
     const delta: Partial<Record<RelKey, number>> = {};
     for (const k of Object.keys(next) as RelKey[])
-      delta[k] = (next[k] || 0) - (prev?.[k] || 0);
+      delta[k] = (next[k] || 0) - (embedded[k] || 0);
+    const before = { ...st.rel };
     applyRelDelta(st, delta);
+    const appliedRel: Partial<Record<RelKey, number>> = {};
+    for (const k of Object.keys(next) as RelKey[]) {
+      const nowEmbedded = (embedded[k] || 0) + ((st.rel[k] || 0) - (before[k] || 0));
+      if (nowEmbedded) appliedRel[k] = nowEmbedded;
+    }
+    st.oldTownRel = appliedRel;
     choices[key] = value;
     return { applied: true, moneyDelta: 0, toast: value === 'rebuild'
       ? 'Triều Dương mở tiệc mừng. Chị Lan lặng lẽ thu dọn sạp chợ.'
@@ -322,10 +385,24 @@ export interface RoomSnapshotV1 {
 }
 const isObj = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
-const strList = (v: unknown, max = 200) => Array.isArray(v)
-  ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x.length > 0)
-      .map(x => x.slice(0, 80)))].slice(0, max)
-  : [];
+// keep filters BEFORE the cap (r64): junk ids first in a corrupt or
+// forged snapshot otherwise occupy the whole cap and evict real
+// completed/owned entries behind them. Id vocabularies are mirrored
+// here (content.ts JOB_ROWS / vehicle.ts VEHICLES) because story.ts
+// must stay import-light for the systems/save bundle.
+const JOB_IDS = new Set(['delivery', 'taxi', 'repair', 'rescue', 'photo',
+  'tour', 'fishing', 'transport', 'farm', 'lost']);
+const VEHICLE_KINDS = new Set(['bicycle', 'motorbike', 'scooter',
+  'sportbike', 'dirtbike', 'sedan', 'hatchback', 'suv', 'pickup',
+  'sportscar', 'supercar', 'truck', 'delivery', 'boat']);
+const COMPLETED_ID = /^(c[1-6]m[1-6]|side-[a-z]+-[1-6]|event-\d{1,2}|mini-\d{1,2}|place-[a-z0-9-]+|heist-bank-[a-z-]+)$/;
+const strList = (v: unknown, max = 200, keep?: (s: string) => boolean) =>
+  Array.isArray(v)
+    ? [...new Set(v.filter((x): x is string =>
+        typeof x === 'string' && x.length > 0)
+        .map(x => x.slice(0, 80))
+        .filter(s => !keep || keep(s)))].slice(0, max)
+    : [];
 const clampNum = (v: unknown, lo: number, hi: number, fallback: number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
 
@@ -337,7 +414,9 @@ export function normalizeRoomSnapshot(raw: unknown): RoomSnapshotV1 | null {
   const jobs: RoomSnapshotV1['jobs'] = {};
   if (isObj(raw.jobs))
     for (const [k, v] of Object.entries(raw.jobs))
-      if (isObj(v)) jobs[k.slice(0, 40)] = {
+      // Only real job ids: unbounded junk keys bloated the snapshot
+      // and, via merge's 32 cap, could evict real job progress.
+      if (isObj(v) && JOB_IDS.has(k)) jobs[k] = {
         level: Math.floor(clampNum(v.level, 1, 99, 1)),
         xp: Math.floor(clampNum(v.xp, 0, 1_000_000, 0)),
         done: Math.floor(clampNum(v.done, 0, 100000, 0)),
@@ -353,21 +432,38 @@ export function normalizeRoomSnapshot(raw: unknown): RoomSnapshotV1 | null {
       mission: Math.floor(clampNum(campaign.mission, 0, 35, 0)),
       choices,
     },
-    completed: strList(raw.completed),
-    collections: strList(raw.collections),
+    completed: strList(raw.completed, 200,
+      s => COMPLETED_ID.test(s) || JOB_IDS.has(s)),
+    collections: strList(raw.collections, 200,
+      s => s.startsWith('photo:')),
     jobs,
     story: normalizeStory(raw.story),
     housing: isObj(raw.housing) ? raw.housing : null,
     vehicles: {
-      owned: strList(vehicles.owned, 32),
-      config: isObj(vehicles.config) ? vehicles.config : {},
+      owned: strList(vehicles.owned, 32, s => VEHICLE_KINDS.has(s)),
+      // Config keys are vehicle kinds only: junk keys rode unbounded
+      // through normalize/merge (downstream sanitize dropped them on
+      // apply, but the merged snapshot kept re-carrying them).
+      config: isObj(vehicles.config)
+        ? Object.fromEntries(Object.entries(vehicles.config)
+            .filter(([k]) => VEHICLE_KINDS.has(k)))
+        : {},
+      // State ids are only the canonical fleet veh-0..8 and
+      // owned-<kind> (roomSnapshot never emits stolen/hot/sold ids):
+      // fake-shaped states ahead of the real parked cars filled the
+      // 32 cap and evicted their poses for good (r65, cf. r64).
+      // Duplicate ids keep the last pose, matching apply/merge.
       states: Array.isArray(vehicles.states)
-        ? vehicles.states.flatMap(s => isObj(s) && typeof s.id === 'string'
+        ? [...new Map(vehicles.states.flatMap(s => isObj(s)
+            && typeof s.id === 'string'
+            && (/^veh-[0-8]$/.test(s.id)
+              || (s.id.startsWith('owned-')
+                && VEHICLE_KINDS.has(s.id.slice(6))))
             && Number.isFinite(s.x) && Number.isFinite(s.z)
-            ? [{ id: s.id.slice(0, 40), x: clampNum(s.x, -1150, 1150, 0),
+            ? [[s.id, { id: s.id, x: clampNum(s.x, -1150, 1150, 0),
                  z: clampNum(s.z, -1150, 1150, 0), yaw: clampNum(s.yaw, -Math.PI * 2, Math.PI * 2, 0),
-                 ...(typeof s.color === 'string' ? { color: s.color.slice(0, 16) } : {}) }]
-            : []).slice(0, 32)
+                 ...(typeof s.color === 'string' ? { color: s.color.slice(0, 16) } : {}) }] as const]
+            : [])).values()].slice(0, 32)
         : [],
     },
     world: {
@@ -388,22 +484,34 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
     if (choices[k] && choices[k] !== v) conflicts.push(`choice:${k}`);
     choices[k] = v; // a choice already made locally is never rewritten
   }
+  // Cap admission follows savedAt currency, mirroring the server merge
+  // (mergeRoomWorldSnapshot, round 50): local-first union meant a local
+  // side already full of junk ids sliced every real completed/
+  // collection/clue/job/owned/state entry of the newer room snapshot
+  // off at the cap (here or at the next normalize/sanitize), forever.
+  // The newer side is admitted first; older-only entries fill the rest.
+  // Tie keeps the client's existing currency rule (local is newer, as
+  // for housing/world below).
+  const newer = remote.savedAt > local.savedAt ? remote : local;
+  const olderSide = newer === remote ? local : remote;
   // Job xp is the remainder toward level*180, so comparing remainder xp
   // (or done) alone regressed a level-3 job (xp 5) to level 2 (xp 170).
   // Merge by cumulative xp and keep the higher done: no field regresses.
   const jobTotal = (j: { level: number; xp: number }) =>
     90 * j.level * (j.level - 1) + j.xp;
-  const jobs: RoomSnapshotV1['jobs'] = { ...remote.jobs };
-  for (const [k, v] of Object.entries(local.jobs)) {
+  const jobs: RoomSnapshotV1['jobs'] = {};
+  for (const [k, v] of Object.entries(newer.jobs).slice(0, 32)) jobs[k] = v;
+  for (const [k, v] of Object.entries(olderSide.jobs)) {
     const r = jobs[k];
-    if (!r) jobs[k] = v;
+    if (!r) { if (Object.keys(jobs).length < 32) jobs[k] = v; }
     else {
       const better = jobTotal(v) > jobTotal(r) ? v : r;
       jobs[k] = { level: better.level, xp: better.xp,
         done: Math.max(v.done, r.done) };
     }
   }
-  const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+  const union = (a: string[], b: string[], cap: number) =>
+    [...new Set([...a, ...b])].slice(0, cap);
   // Rel must match the merged beats/choices/epilogue/debt, not just the
   // further side: beatsSeen unions below, so the other side's beat rel
   // would otherwise be lost forever (applyStoryBeat never re-fires for
@@ -421,38 +529,56 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
     // Clean vs dirty payment is not recorded; credit the smaller
     // (dirty) delta both payments guarantee, never invent the bonus.
     applyRelDelta(relState, { chiLan: 2, baSau: 1, trieuDuong: -2 });
+  let mergedOldTownRel: Partial<Record<RelKey, number>> | undefined;
   for (const k of Object.keys(VALID_CHOICES)) {
     const next = choiceRel(k, choices[k]), prev = choiceRel(k, further.campaign.choices[k]);
+    // oldTown: rel của further chứa phần THỰC cộng (oldTownRel), đảo
+    // delta danh nghĩa ở trần ±10 lệch như applyStoryChoice (r61).
+    const embedded = k === 'oldTown'
+      ? (further.story.oldTownRel ?? prev) : prev;
     const delta: Partial<Record<RelKey, number>> = {};
     for (const rk of Object.keys(REL_NAMES) as RelKey[])
-      if ((next[rk] || 0) !== (prev[rk] || 0)) delta[rk] = (next[rk] || 0) - (prev[rk] || 0);
+      if ((next[rk] || 0) !== (embedded[rk] || 0))
+        delta[rk] = (next[rk] || 0) - (embedded[rk] || 0);
+    const before = { ...relState.rel };
     applyRelDelta(relState, delta);
+    if (k === 'oldTown' && choices[k]) {
+      mergedOldTownRel = {};
+      for (const rk of Object.keys(REL_NAMES) as RelKey[]) {
+        const nowEmbedded = (embedded[rk] || 0)
+          + ((relState.rel[rk] || 0) - (before[rk] || 0));
+        if (nowEmbedded) mergedOldTownRel[rk] = nowEmbedded;
+      }
+    }
   }
   const story: StoryState = {
+    ...(mergedOldTownRel ? { oldTownRel: mergedOldTownRel } : {}),
     rel: relState.rel,
-    clues: union(local.story.clues, remote.story.clues),
-    keepsakes: union(local.story.keepsakes, remote.story.keepsakes),
+    clues: union(newer.story.clues, olderSide.story.clues, 40),
+    keepsakes: union(newer.story.keepsakes, olderSide.story.keepsakes, 12),
     debt: Math.min(local.story.debt, remote.story.debt),
     debtPaid: local.story.debtPaid || remote.story.debtPaid,
     ending: further.story.ending || local.story.ending || remote.story.ending,
-    epilogueDone: union(local.story.epilogueDone, remote.story.epilogueDone),
-    beatsSeen: union(local.story.beatsSeen, remote.story.beatsSeen),
+    epilogueDone: union(newer.story.epilogueDone, olderSide.story.epilogueDone, 12),
+    beatsSeen: union(newer.story.beatsSeen, olderSide.story.beatsSeen, 80),
   };
   if (story.debtPaid) story.debt = 0;
-  const newer = remote.savedAt > local.savedAt ? remote : local;
   if (JSON.stringify(local.housing) !== JSON.stringify(remote.housing))
     conflicts.push('housing:newer-wins');
   // Newer snapshot's config wins per vehicle; older only fills gaps.
   // Local always winning resurrected stale paint/upgrades over the
   // room's newer config on every rejoin (local savedAt is the last
   // synced time, usually older than the room copy).
-  const olderSide = newer === remote ? local : remote;
   const vehicleConfig = { ...olderSide.vehicles.config, ...newer.vehicles.config };
   // States merge per id: wholesale newer-states dropped parked cars
-  // the newer sender had not spawned/seen yet.
+  // the newer sender had not spawned/seen yet. Newer states are
+  // admitted first so the 32 cap keeps them (older-first insertion
+  // sliced a brand-new state off whenever the older side held 32);
+  // older-only states fill the remaining room, newer pose wins per id.
   const stateById = new Map<string, RoomSnapshotV1['vehicles']['states'][number]>();
-  for (const st of olderSide.vehicles.states) stateById.set(st.id, st);
   for (const st of newer.vehicles.states) stateById.set(st.id, st);
+  for (const st of olderSide.vehicles.states)
+    if (!stateById.has(st.id)) stateById.set(st.id, st);
   return {
     conflicts,
     snapshot: {
@@ -464,12 +590,12 @@ export function mergeRoomSnapshot(local: RoomSnapshotV1, remote: RoomSnapshotV1)
       campaign: { chapter: Math.min(6,
           Math.floor(Math.max(local.campaign.mission, remote.campaign.mission) / 6) + 1),
         mission: Math.max(local.campaign.mission, remote.campaign.mission), choices },
-      completed: union(local.completed, remote.completed),
-      collections: union(local.collections, remote.collections),
+      completed: union(newer.completed, olderSide.completed, 200),
+      collections: union(newer.collections, olderSide.collections, 200),
       jobs, story,
       housing: newer.housing,
       vehicles: {
-        owned: union(local.vehicles.owned, remote.vehicles.owned),
+        owned: union(newer.vehicles.owned, olderSide.vehicles.owned, 32),
         config: vehicleConfig,
         states: [...stateById.values()].slice(0, 32),
       },
