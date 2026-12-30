@@ -12,9 +12,10 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
  *    ~10–20 draw calls. All geometry is indexed; rounded boxes are reserved
  *    for parts large enough for the rounding to read (small/thin parts are
  *    plain boxes) and segment counts are capped by part size.
- *  - Primitive, wheel, body-extrusion and colour-independent merged bucket
- *    geometries are cached and shared between vehicles of a kind; only the
- *    paint buckets are rebuilt (and disposed) per vehicle/colour.
+ *  - Primitive, wheel, body-extrusion and merged bucket geometries are
+ *    cached and shared between vehicles of a kind — paint included: the
+ *    paint buckets carry no vertex colours, so colour lives only in the
+ *    per-vehicle paint materials and a recolour is a retint, not a rebuild.
  *  - Paint is a clearcoat physical material, glass is dark tinted and
  *    reflective, trim is matte plastic, brightwork is real metal.
  */
@@ -24,20 +25,42 @@ export const normalizePlate=(v:unknown)=>typeof v==='string'
   ?v.toUpperCase().replace(/[^A-Z0-9-]/g,'').replace(/^-+|-+$/g,'').slice(0,10):'';
 export type VehicleKind='bicycle'|'motorbike'|'scooter'|'sportbike'|'dirtbike'|'sedan'|'hatchback'|'suv'|'pickup'|'sportscar'|'supercar'|'truck'|'delivery'|'boat';
 export type VehicleSpec={kind:VehicleKind;name:string;price:number;maxSpeed:number;accel:number;brake:number;grip:number;steer:number;mass:number;wheels:number;seats:number;length:number;width:number;height:number;color:string;engine:number};
+// r40 balance: no kind may be strictly dominated by a cheaper one on
+// every driving stat (maxSpeed/accel/brake/grip/steer). Scooter (6.800)
+// was beaten by the motorbike (4.200) on all but steer; it is now the
+// city CVT: quicker launch, stronger brakes, tighter turn, lower top
+// speed. SUV (62.000) lost every driving stat to the sedan (38.000);
+// it now wins launch + grip (AWD traction) and still loses top speed,
+// braking and turning radius to the lighter sedan. Prices/kinds are
+// mirrored in life.ts THEFT_VEHICLE_PRICES — keep them in sync.
+// r45: the same audit inside the 4-wheel class found the truck
+// (47.000) beaten on ALL five stats by the cheaper delivery van
+// (34.000) and hatchback (29.500), and the pickup (54.000) beaten on
+// all five by the cheaper sedan — with no cargo mechanic by kind,
+// both were strictly worse purchases. Truck is now the cab-over
+// workhorse: tightest turn + air-brake bite in its class, still the
+// slowest/weakest launch. Pickup wins grip (all-terrain tyres) and
+// braking/turn against the SUV, still loses launch/top/grip to it;
+// its turn also beats the sedan, and the delivery van's brakes now
+// beat the hatchback that dominated it. Residual: the sedan still
+// beats the truck on all five (spec-ladder pins hold truck brake/
+// grip/steer below sedan/SUV) — truck value is the cargo box.
+// Seats also matched the modelled cabins (rear bench = 5, van/truck
+// cab = 3); the garage card printed "2 chỗ" for a 5-seat sedan.
 export const VEHICLES:Record<VehicleKind,VehicleSpec>={
  bicycle:{kind:'bicycle',name:'Xe đạp Sông Lam',price:450,maxSpeed:9,accel:4.5,brake:8,grip:.72,steer:1.15,mass:.35,wheels:2,seats:1,length:1.8,width:.55,height:1.05,color:'#35707f',engine:.25},
  motorbike:{kind:'motorbike',name:'Xe máy số Vĩnh An 110',price:4200,maxSpeed:27,accel:10.5,brake:15,grip:.9,steer:1.05,mass:.55,wheels:2,seats:2,length:2.05,width:.72,height:1.18,color:'#7e332a',engine:.75},
- scooter:{kind:'scooter',name:'Xe tay ga Luma City',price:6800,maxSpeed:25,accel:9.2,brake:14,grip:.88,steer:1.12,mass:.6,wheels:2,seats:2,length:1.95,width:.74,height:1.22,color:'#b3aa99',engine:.68},
+ scooter:{kind:'scooter',name:'Xe tay ga Luma City',price:6800,maxSpeed:25,accel:11.4,brake:16.5,grip:.93,steer:1.16,mass:.6,wheels:2,seats:2,length:1.95,width:.74,height:1.22,color:'#b3aa99',engine:.78},
  sportbike:{kind:'sportbike',name:'Sportbike Hải Vân R',price:28500,maxSpeed:48,accel:19,brake:22,grip:1.02,steer:.88,mass:.62,wheels:2,seats:2,length:2.15,width:.78,height:1.2,color:'#274b66',engine:1.25},
  dirtbike:{kind:'dirtbike',name:'Xe địa hình Đèo Xanh',price:16400,maxSpeed:34,accel:14,brake:17,grip:.82,steer:1,mass:.58,wheels:2,seats:2,length:2.2,width:.8,height:1.35,color:'#55663c',engine:1},
- sedan:{kind:'sedan',name:'Sedan Ánh Dương S',price:38000,maxSpeed:42,accel:12.5,brake:19,grip:.94,steer:.78,mass:1.35,wheels:4,seats:2,length:4.65,width:1.85,height:1.45,color:'#2e4a63',engine:1},
- hatchback:{kind:'hatchback',name:'Hatchback Phố Nhỏ',price:29500,maxSpeed:36,accel:11,brake:18,grip:.92,steer:.88,mass:1.15,wheels:4,seats:2,length:4.05,width:1.78,height:1.5,color:'#b9832f',engine:.9},
- suv:{kind:'suv',name:'SUV Vịnh Lam X',price:62000,maxSpeed:40,accel:11.5,brake:18,grip:.9,steer:.7,mass:1.8,wheels:4,seats:2,length:4.8,width:1.98,height:1.78,color:'#3d5247',engine:1.05},
- pickup:{kind:'pickup',name:'Pickup Đông Thành',price:54000,maxSpeed:38,accel:10.5,brake:17,grip:.86,steer:.68,mass:1.9,wheels:4,seats:2,length:5.15,width:1.95,height:1.82,color:'#7d838a',engine:1.1},
+ sedan:{kind:'sedan',name:'Sedan Ánh Dương S',price:38000,maxSpeed:42,accel:12.5,brake:19,grip:.94,steer:.78,mass:1.35,wheels:4,seats:5,length:4.65,width:1.85,height:1.45,color:'#2e4a63',engine:1},
+ hatchback:{kind:'hatchback',name:'Hatchback Phố Nhỏ',price:29500,maxSpeed:36,accel:11,brake:18,grip:.92,steer:.88,mass:1.15,wheels:4,seats:5,length:4.05,width:1.78,height:1.5,color:'#b9832f',engine:.9},
+ suv:{kind:'suv',name:'SUV Vịnh Lam X',price:62000,maxSpeed:41,accel:13.4,brake:18,grip:1,steer:.72,mass:1.8,wheels:4,seats:5,length:4.8,width:1.98,height:1.78,color:'#3d5247',engine:1.12},
+ pickup:{kind:'pickup',name:'Pickup Đông Thành',price:54000,maxSpeed:38,accel:10.5,brake:18.5,grip:.93,steer:.8,mass:1.9,wheels:4,seats:5,length:5.15,width:1.95,height:1.82,color:'#7d838a',engine:1.1},
  sportscar:{kind:'sportscar',name:'Coupe Afterlight GT',price:118000,maxSpeed:58,accel:20,brake:26,grip:1.08,steer:.82,mass:1.3,wheels:4,seats:2,length:4.55,width:1.92,height:1.28,color:'#8e3b31',engine:1.45},
  supercar:{kind:'supercar',name:'Siêu xe Veloura One',price:260000,maxSpeed:72,accel:27,brake:32,grip:1.16,steer:.76,mass:1.25,wheels:4,seats:2,length:4.7,width:2.02,height:1.16,color:'#c49a3f',engine:1.8},
- truck:{kind:'truck',name:'Xe tải nhỏ An Bình',price:47000,maxSpeed:31,accel:7.5,brake:14,grip:.8,steer:.58,mass:2.5,wheels:4,seats:2,length:5.6,width:2.05,height:2.25,color:'#dcd7ca',engine:1.15},
- delivery:{kind:'delivery',name:'Xe giao hàng LUMA Van',price:34000,maxSpeed:34,accel:9,brake:16,grip:.84,steer:.66,mass:1.75,wheels:4,seats:2,length:4.9,width:1.95,height:2.05,color:'#25655f',engine:1},
+ truck:{kind:'truck',name:'Xe tải nhỏ An Bình',price:47000,maxSpeed:31,accel:7.5,brake:18.2,grip:.87,steer:.7,mass:2.5,wheels:4,seats:3,length:5.6,width:2.05,height:2.25,color:'#dcd7ca',engine:1.15},
+ delivery:{kind:'delivery',name:'Xe giao hàng LUMA Van',price:34000,maxSpeed:34,accel:9,brake:18.5,grip:.84,steer:.66,mass:1.75,wheels:4,seats:3,length:4.9,width:1.95,height:2.05,color:'#25655f',engine:1},
  boat:{kind:'boat',name:'Thuyền máy Vịnh Lam',price:72000,maxSpeed:24,accel:7,brake:5,grip:.62,steer:.62,mass:1.6,wheels:0,seats:2,length:6.2,width:2.3,height:1.7,color:'#e3ded2',engine:1.1}};
 
 // ------------------------------------------------------------------ palette
@@ -239,22 +262,19 @@ function spokeGeo(len:number,wHub:number,wRim:number,thick:number):THREE.BufferG
 }
 
 // ------------------------------------------------------------- part collector
-type Bucket='paint'|'paintDark'|'plastic'|'metal'|'glass'|'interior'|'lensHead'|'lensBrake'|'lensAmber'|'tire'|'rim';
+type Bucket='paint'|'paintDark'|'plastic'|'metal'|'glass'|'interior'|'lensHead'|'lensBrake'|'lensAmberL'|'lensAmberR'|'lensReverse'|'lensNav'|'tire'|'rim';
 const VERTEX_COLOR_BUCKETS=new Set<Bucket>(['plastic','metal','interior','tire','rim']);
 const bucketGeoCache=new Map<string,Partial<Record<Bucket,THREE.BufferGeometry>>>();
 const plateMatCache=new Map<string,THREE.Material>();
-const paintGeoCache=new Map<string,Partial<Record<Bucket,THREE.BufferGeometry>>>();
 const _m=new THREE.Matrix4(), _q=new THREE.Quaternion(), _e=new THREE.Euler(),
       _p=new THREE.Vector3(), _s=new THREE.Vector3(), _col=new THREE.Color();
 
 /** Collects transformed parts per material, then merges each bucket to 1 mesh. */
 class Parts{
   private buckets=new Map<Bucket,THREE.BufferGeometry[]>();
-  /** skip* = merged geometry already cached: don't even collect those parts. */
-  constructor(private skipNonPaint=false,private skipPaint=false){}
-  private skipped(bucket:Bucket){
-    return bucket==='paint'||bucket==='paintDark'?this.skipPaint:this.skipNonPaint;
-  }
+  /** skip = merged geometry already cached: don't even collect the parts. */
+  constructor(private skip=false){}
+  private skipped(_bucket:Bucket){return this.skip;}
   add(bucket:Bucket,geo:THREE.BufferGeometry,x=0,y=0,z=0,rx=0,ry=0,rz=0,sx=1,sy=1,sz=1,color?:string){
     if(this.skipped(bucket))return this;
     const g=geo.clone(); // all source geometries are indexed: merged result stays indexed (~1/3 the vertices)
@@ -294,27 +314,25 @@ class Parts{
     const geo=new THREE.TubeGeometry(curve,seg,r,6,false);
     return this.add(bucket,geo,0,0,0,0,0,0,1,1,1,color);
   }
-  build(parent:THREE.Group,mats:Record<Bucket,THREE.Material>,owned:THREE.BufferGeometry[],cacheKey?:string,paintKey?:string,castDetail=true):Map<Bucket,THREE.Mesh>{
+  build(parent:THREE.Group,mats:Record<Bucket,THREE.Material>,owned:THREE.BufferGeometry[],cacheKey?:string,castDetail=true):Map<Bucket,THREE.Mesh>{
     const out=new Map<Bucket,THREE.Mesh>();
-    // Colour-independent buckets are identical for every vehicle of a kind, so
-    // their merged geometry is built once and shared (menu fleet, setColor,
-    // respawns). Only paint/paintDark are rebuilt per colour.
+    // Every bucket — paint included — is identical for every vehicle of a
+    // kind (paint has no vertex colours; the tint is material-only), so
+    // merged geometry is built once and shared (menu fleet, respawns).
+    // The old per-colour paint cache stored up to 64 duplicate copies of
+    // the same shell and made each new colour re-merge it (~3.6ms sedan).
     const cached=cacheKey?bucketGeoCache.get(cacheKey):undefined;
     const store:Partial<Record<Bucket,THREE.BufferGeometry>>=cached??{};
-    const paintCached=paintKey?paintGeoCache.get(paintKey):undefined;
-    const paintStore:Partial<Record<Bucket,THREE.BufferGeometry>>=paintCached??{};
     // buckets whose parts were skipped at collection time still need meshes
     const buckets=new Set<Bucket>(this.buckets.keys());
     if(cached)for(const b of Object.keys(cached)as Bucket[])buckets.add(b);
-    if(paintCached)for(const b of Object.keys(paintCached)as Bucket[])buckets.add(b);
     for(const bucket of buckets){
       const list=this.buckets.get(bucket)??[];
-      const isPaint=bucket==='paint'||bucket==='paintDark';
-      const shareable=isPaint?!!paintKey:!!cacheKey;
-      let merged=shareable?(isPaint?paintStore:store)[bucket]:undefined;
+      const shareable=!!cacheKey;
+      let merged=shareable?store[bucket]:undefined;
       if(!merged){
         merged=list.length===1?list[0]:mergeGeometries(list,false)??undefined;
-        if(shareable&&merged)(isPaint?paintStore:store)[bucket]=merged;
+        if(shareable&&merged)store[bucket]=merged;
       }
       list.forEach(g=>{if(g!==merged)g.dispose();});
       if(!merged)continue;
@@ -331,16 +349,6 @@ class Parts{
       parent.add(mesh); out.set(bucket,mesh);
     }
     if(cacheKey&&!cached)bucketGeoCache.set(cacheKey,store);
-    if(paintKey&&!paintCached){
-      // Evict+dispose oldest colours instead of clear(): clearing dropped
-      // the only JS refs without dispose, orphaning the GL buffers of up
-      // to 65 paint geometries per clear in a long customising session.
-      // Disposing a geometry still on a parked car is safe — three
-      // re-uploads it from the JS arrays on next render.
-      while(paintGeoCache.size>=64){const k=paintGeoCache.keys().next().value!;
-        for(const g of Object.values(paintGeoCache.get(k)!))g?.dispose();
-        paintGeoCache.delete(k);}
-      paintGeoCache.set(paintKey,paintStore);}
     this.buckets.clear();
     return out;
   }
@@ -373,7 +381,7 @@ function muted(hex:string):THREE.Color{
   const lum=.2126*c.r+.7152*c.g+.0722*c.b;
   return c.lerp(grey,lum>.62?.3:.13).multiplyScalar(lum>.62?.9:.97); // slightly desaturated street paint, still saturated enough to read as lacquer
 }
-let sharedMats:Pick<Record<Bucket,THREE.Material>,'plastic'|'metal'|'glass'|'interior'|'lensAmber'|'tire'|'rim'>|null=null;
+let sharedMats:Pick<Record<Bucket,THREE.Material>,'plastic'|'metal'|'glass'|'interior'|'tire'|'rim'>|null=null;
 function makeMaterials(color:string,own:THREE.Material[]):Record<Bucket,THREE.Material>{
   const wear=wearTexture()??undefined;
   const paintCol=muted(color);
@@ -384,7 +392,6 @@ function makeMaterials(color:string,own:THREE.Material[]):Record<Bucket,THREE.Ma
     glass:new THREE.MeshPhysicalMaterial({color:'#0b141b',roughness:.07,metalness:.05,transparent:true,opacity:.9,
       clearcoat:.85,clearcoatRoughness:.08,envMapIntensity:1.05,side:THREE.DoubleSide}),
     interior:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.86,metalness:.02,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.38}),
-    lensAmber:new THREE.MeshStandardMaterial({color:C.amber,roughness:.25,metalness:.15,emissive:'#ff8c1a',emissiveIntensity:.45}),
     tire:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0,...(wear?{roughnessMap:wear}:{}),envMapIntensity:.32}),
     rim:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.42,metalness:.6,envMapIntensity:.9}),
   };
@@ -397,6 +404,16 @@ function makeMaterials(color:string,own:THREE.Material[]):Record<Bucket,THREE.Ma
     // emissive intensity is mutated per vehicle in updateVisual: keep private
     lensHead:M(new THREE.MeshStandardMaterial({color:'#8fa5ad',roughness:.12,metalness:.2,emissive:'#ffe2ae',emissiveIntensity:.08,envMapIntensity:1.1})),
     lensBrake:M(new THREE.MeshStandardMaterial({color:'#3d0d0a',roughness:.3,metalness:.1,emissive:'#d81f14',emissiveIntensity:.06,envMapIntensity:.55})), // r7 deep red, not candy
+    // r34 indicators split L/R + reverse lamps split from lensHead: the
+    // shared amber material glowed both sides at .45 forever and reverse
+    // lamps were indistinguishable from headlamps. Per-vehicle materials
+    // (emissive mutated in updateVisual); draw offset in build() below.
+    lensAmberL:M(new THREE.MeshStandardMaterial({color:C.amber,roughness:.25,metalness:.15,emissive:'#ff8c1a',emissiveIntensity:.16})),
+    lensAmberR:M(new THREE.MeshStandardMaterial({color:C.amber,roughness:.25,metalness:.15,emissive:'#ff8c1a',emissiveIntensity:.16})),
+    lensReverse:M(new THREE.MeshStandardMaterial({color:'#cfd8da',roughness:.2,metalness:.1,emissive:'#f4fbff',emissiveIntensity:.05,envMapIntensity:.8})),
+    // r37 starboard nav lamp (boat only; replaces the lensAmberR bucket
+    // there, so boat draw is unchanged). Port reuses lensBrake red.
+    lensNav:M(new THREE.MeshStandardMaterial({color:'#0d3d24',roughness:.25,metalness:.1,emissive:'#18e07a',emissiveIntensity:.12})),
   };
 }
 
@@ -421,8 +438,12 @@ function wheelGeometries(r:number,w:number,style:WheelStyle,disc:boolean,rimColo
   // the chevron rhythm reads the same; sipe slits were sub-pixel and are gone.
   const knobby=style==='offroad';
   const blocks=style==='spoke'?0:knobby?16:Math.round(r*60); // r9: pitch +7%, funds arch/mirror fixes
+  // Block centres sunk so the yawed block corners top out AT the carcass
+  // radius: at r-.004 the chevron corners reached r+5mm and the 3cm knobs
+  // r+11mm, so every tyre sat visibly sunk into the road at close range.
+  const blockR=r-(knobby?.016:.009);
   for(let i=0;i<blocks;i++){
-    const a=i/blocks*Math.PI*2, y=Math.cos(a)*(r-.004), z=Math.sin(a)*(r-.004);
+    const a=i/blocks*Math.PI*2, y=Math.cos(a)*blockR, z=Math.sin(a)*blockR;
     if(knobby){
       for(const dx of[-w*.32,0,w*.32])
         p.add('tire',BX(w*.26,.03,r*.26),dx,y,z,a,(i%2?.34:-.34),0,1,1,1,'#222426');
@@ -509,6 +530,7 @@ export class Vehicle {
   group=new THREE.Group(); spec:VehicleSpec; wheels:THREE.Mesh[]=[]; frontWheels:THREE.Group[]=[];
   brakeLights:THREE.Mesh[]=[]; headlights:THREE.SpotLight[]=[];
   speed=0; steer=0; gear=1; rpm=.18; color:string; plate='VD-2026';
+  indicator=0; reversing=false; // r34: -1 right / +1 left blinking, reverse lamps lit
   floorY?:number; // physics floor (step-up ref); group.position.y is smoothed visual + bounce
   upgrades={engine:0,brake:0,tire:0,suspension:0}; wheelStyle=0;
   private body=new THREE.Group();
@@ -518,7 +540,14 @@ export class Vehicle {
   // Distance LOD (hooked on a paint mesh's onBeforeRender, like Character):
   // interior + plates hide past ~17m (through tinted glass they are unreadable
   // there anyway), rims swap to a dark disc past ~30m. Silhouette never changes.
-  private detailMeshes:THREE.Mesh[]=[];
+  private detailMeshes:THREE.Mesh[]=[]; private plateMeshes:THREE.Mesh[]=[];
+  // Steering wheel on its own pivot (was merged into the static
+  // interior bucket: front wheels turned at full lock while the
+  // wheel visible through the glass never moved). +1 detail-tier
+  // draw, offset by merging the two plate frames into one mesh;
+  // same triangles, hidden past ~17 m.
+  private steerWheel:THREE.Group|null=null;
+  private static steerWheelAxis=new THREE.Vector3(0,Math.sin(1.15),Math.cos(1.15));
   private rimPairs:{hi:THREE.Mesh;lo:THREE.Mesh}[]=[];
   private detailOn=true; private rimFar=false;
   // Caster tiers (bench: shadow pass drew MORE than the colour pass;
@@ -532,7 +561,6 @@ export class Vehicle {
   // sub-pixel there; paint+glass+lens+wheels keep the silhouette).
   private shellCasters:THREE.Mesh[]=[]; private detailCasters:THREE.Mesh[]=[];
   private trimMeshes:THREE.Mesh[]=[]; private castTier=1; private trimOn=true;
-  private lodTmp=new THREE.Vector3();
 
   constructor(kind:VehicleKind,color?:string,plate?:string){this.spec=VEHICLES[kind];this.color=color||this.spec.color;
     // Plate must be set BEFORE build(): plateMesh bakes the text at build
@@ -541,12 +569,16 @@ export class Vehicle {
 
   // ------------------------------------------------------------ common helpers
   private newParts(assembly:'body'|'steer'){
-    const key=`${this.spec.kind}:${assembly}`;
-    return new Parts(bucketGeoCache.has(key),paintGeoCache.has(`${key}:${this.color}`));
+    return new Parts(bucketGeoCache.has(`${this.spec.kind}:${assembly}`));
   }
   private finish(parts:Parts,parent:THREE.Group=this.body){
+    // r34 draw offset for the L/R indicator + reverse buckets: plate
+    // frames (own detail mesh since r31) merge into the body plastic
+    // bucket — same 12-tri frames, one fewer draw on every kind.
+    if(parent===this.body)for(const [x,y,z,w] of this.plateFrames)
+      parts.add('plastic',RB(w+.035,w*.28+.035,.018,.012),x,y,z,0,0,0,1,1,1,'#22262b');
     const key=`${this.spec.kind}:${parent===this.body?'body':'steer'}`;
-    const built=parts.build(parent,this.mats,this.ownGeos,key,`${key}:${this.color}`,
+    const built=parts.build(parent,this.mats,this.ownGeos,key,
       this.spec.wheels===2);
     const brake=built.get('lensBrake'); if(brake)this.brakeLights.push(brake);
     const interior=built.get('interior'); if(interior)this.detailMeshes.push(interior);
@@ -559,6 +591,13 @@ export class Vehicle {
   private addWheel(x:number,y:number,z:number,r:number,w:number,style:WheelStyle,disc:boolean,rimColor:string,front=false,flip=false){
     const pivot=new THREE.Group(); pivot.position.set(x,y,z);
     pivot.rotation.y=flip?Math.PI:0; pivot.userData.baseYaw=pivot.rotation.y;
+    // Bike steering axis rake (rad from vertical, top toward the rider),
+    // matched to each fork's built slope. Steering around a vertical axis
+    // through the front axle swung the triple clamp/bars ~11cm sideways
+    // off the head tube at full lock; around the raked fork axis the
+    // clamp stays on the head tube like a real front end.
+    if(front&&this.spec.wheels===2)pivot.userData.rake=
+      {bicycle:.14,motorbike:.32,scooter:.29,sportbike:.34,dirtbike:.32}[this.spec.kind as string]??0;
     const geo=wheelGeometries(r,w,style,disc,rimColor);
     const spin=new THREE.Mesh(geo.tire,this.mats.tire);
     spin.castShadow=true; spin.userData.spin=flip?-1:1; this.detailCasters.push(spin);
@@ -575,8 +614,8 @@ export class Vehicle {
     s.position.set(x,y,z); s.target.position.set(x*1.4,y-.55,z+20);
     this.group.add(s,s.target); this.headlights.push(s);
   }
-  private plateMesh(x:number,y:number,z:number,rear:boolean,w=.54){
-    let mat=plateMatCache.get(this.plate);
+  private plateMaterial(plate:string){
+    let mat=plateMatCache.get(plate);
     if(!mat){
       if(typeof document!=='undefined'){
         const cv=document.createElement('canvas'); cv.width=256; cv.height=72;
@@ -586,8 +625,8 @@ export class Vehicle {
         c.fillStyle='#f4f1e8'; c.font='800 17px Arial'; c.textAlign='center';
         c.fillText('VD',17,32); c.font='700 11px Arial'; c.fillText('2026',17,50);
         c.strokeStyle='#26384f'; c.lineWidth=5; c.strokeRect(4,4,248,64);
-        c.fillStyle='#141c26'; c.font=`800 ${this.plate.length>7?30:39}px Arial`;
-        c.fillText(this.plate,146,50,196); // r9: 10-char plate must not overflow the blank
+        c.fillStyle='#141c26'; c.font=`800 ${plate.length>7?30:39}px Arial`;
+        c.fillText(plate,146,50,196); // r9: 10-char plate must not overflow the blank
         c.fillStyle='#8b9299';
         for(const [x,y] of [[44,12],[244,12],[44,60],[244,60]]){c.beginPath();c.arc(x,y,4,0,7);c.fill();}
         const tex=new THREE.CanvasTexture(cv); tex.anisotropy=4;
@@ -599,20 +638,28 @@ export class Vehicle {
       while(plateMatCache.size>=16){const k=plateMatCache.keys().next().value!;
         const old=plateMatCache.get(k) as THREE.MeshStandardMaterial;
         old.map?.dispose();old.dispose();plateMatCache.delete(k);}
-      plateMatCache.set(this.plate,mat);
+      plateMatCache.set(plate,mat);
     }
-    const frame=new THREE.Mesh(RB(w+.035,w*.28+.035,.018,.012),this.mats.plastic);
-    frame.position.set(x,y,z+(rear?.012:-.012)); // never casts: 12-tri plate frame, nil shadow
-    const p=new THREE.Mesh(PL(w,w*.28),mat);
-    p.position.set(x,y,z); if(rear)p.rotation.y=Math.PI;
-    this.body.add(frame,p);
-    this.detailMeshes.push(frame,p); // plate text is unreadable past ~17m
+    return mat;
+  }
+  private plateFrames:[number,number,number,number][]=[];
+  private plateSpots:[number,number,number,boolean,number][]=[];
+  private plateMesh(x:number,y:number,z:number,rear:boolean,w=.54){
+    // r34: plates collected and merged into ONE mesh in build() (front
+    // + rear were 2 draws with the same material) — second draw offset
+    // for the indicator/reverse bucket split on cars.
+    this.plateFrames.push([x,y,z+(rear?.012:-.012),w]);
+    this.plateSpots.push([x,y,z,rear,w]);
   }
   private shadowBlob(len:number,wid:number,opacity=.2){
     const m=new THREE.Mesh(CI(1,28),new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity,depthWrite:false}));
     this.ownMats.push(m.material as THREE.Material);
     m.rotation.x=-Math.PI/2; m.scale.set(wid*.56,len*.54,1); m.position.y=.02;
     this.group.add(m);
+    // Trim tier (>68m): the blob is a transparent draw per vehicle and
+    // sub-pixel there; it was the one mesh no LOD tier ever hid, so a
+    // street of far parked bikes/boats paid a blended draw each.
+    this.trimMeshes.push(m);
   }
   /** One car seat (cushion, bolsters, back, headrest) into the interior bucket. */
   private seatUnit(p:Parts,x:number,z:number,cushionY:number,color:string=C.leather,scale=1){
@@ -632,7 +679,8 @@ export class Vehicle {
 
   private build(){
     this.ownMats=[]; this.ownGeos=[]; this.ownTex=[];
-    this.detailMeshes=[]; this.rimPairs=[]; this.detailOn=true; this.rimFar=false;
+    this.detailMeshes=[]; this.plateMeshes=[]; this.rimPairs=[]; this.detailOn=true; this.rimFar=false;
+    this.steerWheel=null; this.plateFrames=[]; this.plateSpots=[];
     this.shellCasters=[]; this.detailCasters=[]; this.trimMeshes=[]; this.castTier=1; this.trimOn=true;
     this.mats=makeMaterials(this.color,this.ownMats);
     this.body=new THREE.Group(); this.group.add(this.body);
@@ -640,6 +688,17 @@ export class Vehicle {
     if(this.spec.wheels===2)this.buildBike();
     else if(k==='boat')this.buildBoat();
     else this.buildCar();
+    if(this.plateSpots.length){
+      const spots=this.plateSpots;
+      const geo=cachedGeo(`${k}:plates`,()=>mergeGeometries(spots.map(([x,y,z,rear,w])=>{
+        const g=PL(w,w*.28).clone();
+        _e.set(0,rear?Math.PI:0,0); _q.setFromEuler(_e); _p.set(x,y,z); _s.set(1,1,1);
+        _m.compose(_p,_q,_s); g.applyMatrix4(_m); return g;
+      }),false)!);
+      const plateMesh=new THREE.Mesh(geo,this.plateMaterial(this.plate));
+      this.body.add(plateMesh);
+      this.detailMeshes.push(plateMesh); this.plateMeshes.push(plateMesh); // plate text unreadable past ~17m
+    }
     this.bindLOD();
     // Start at caster tier 1 (shell only): the tier hook only fires when
     // the paint mesh passes the colour frustum, so a vehicle behind the
@@ -660,24 +719,35 @@ export class Vehicle {
     if(!target)return;
     target.onBeforeRender=(_r:THREE.WebGLRenderer,_s:THREE.Scene,camera:THREE.Camera)=>{
       if(!(camera as THREE.PerspectiveCamera).isPerspectiveCamera)return;
-      const d=camera.position.distanceTo(this.group.getWorldPosition(this.lodTmp));
-      if(this.detailOn&&d>17){this.detailOn=false;
+      // Squared distance from the already-updated matrixWorld (r17):
+      // getWorldPosition re-walked the parent chain with
+      // updateWorldMatrix and distanceTo took a sqrt, per vehicle per
+      // colour pass (SSAO/normal passes fire this again), only to
+      // compare against fixed thresholds — compare squares instead.
+      const e=this.group.matrixWorld.elements;
+      const dx=camera.position.x-e[12],dy=camera.position.y-e[13],
+        dz=camera.position.z-e[14],d2=dx*dx+dy*dy+dz*dz;
+      if(this.detailOn&&d2>289){this.detailOn=false; // 17m
         for(const m of this.detailMeshes)m.visible=false;}
-      else if(!this.detailOn&&d<14){this.detailOn=true;
+      else if(!this.detailOn&&d2<196){this.detailOn=true; // 14m
         for(const m of this.detailMeshes)m.visible=true;}
-      if(!this.rimFar&&d>30){this.rimFar=true;
+      if(!this.rimFar&&d2>900){this.rimFar=true; // 30m
         for(const p of this.rimPairs){p.hi.visible=false;p.lo.visible=true;}}
-      else if(this.rimFar&&d<26){this.rimFar=false;
+      else if(this.rimFar&&d2<676){this.rimFar=false; // 26m
         for(const p of this.rimPairs){p.hi.visible=true;p.lo.visible=false;}}
       // Caster tiers with hysteresis (see field comment). The hook mesh is
       // a shell caster but stays visible, so this keeps firing when far.
-      const tier=d>58?2:d>18?1:d<14?0:this.castTier===2&&d>50?2:this.castTier;
+      // Order matters: the old chain tested d>18 before the tier-2
+      // hold, so tier 2 dropped to 1 at 57m and the 50m hysteresis
+      // band never existed (casters flapped at the 58m boundary).
+      const tier=d2>3364?2:this.castTier===2&&d2>2500?2:d2>324?1:d2<196?0
+        :this.castTier===2?1:this.castTier; // 58/50/18/14m
       if(tier!==this.castTier){this.castTier=tier;
         for(const m of this.detailCasters)m.castShadow=tier===0;
         for(const m of this.shellCasters)m.castShadow=tier<2;}
-      if(this.trimOn&&d>68){this.trimOn=false;
+      if(this.trimOn&&d2>4624){this.trimOn=false; // 68m
         for(const m of this.trimMeshes)m.visible=false;}
-      else if(!this.trimOn&&d<60){this.trimOn=true;
+      else if(!this.trimOn&&d2<3600){this.trimOn=true; // 60m
         for(const m of this.trimMeshes)m.visible=true;}
     };
   }
@@ -701,7 +771,7 @@ export class Vehicle {
       for(const sd of[-1,1]){
         parts.tube('plastic',[sd*(spread-.11),y,z],[sd*(spread-.01),y,z],.012,C.plastic,8);
         parts.add('plastic',ELL(),sd*(spread+.035),y,z,0,-sd*.25,0,.1,.062,.055,C.plastic);
-        parts.add('lensAmber',ELL(),sd*(spread+.045),y,z+.012,0,-sd*.25,0,.082,.048,.04);
+        parts.add(sd<0?'lensAmberL':'lensAmberR',ELL(),sd*(spread+.045),y,z+.012,0,-sd*.25,0,.082,.048,.04);
         parts.add('metal',TO(.026,.005,Math.PI*2,14),sd*(spread+.045),y,z+.03,0,-sd*.25,0,1.35,.85,1,C.chrome);
       }
     };
@@ -726,7 +796,7 @@ export class Vehicle {
         parts.add('metal',CY(.024,.02,.03,12),sd*(half+.1),y,z-.075,0,0,Math.PI/2,1,1,1,C.gunmetal);
         // switch cube with coloured buttons + lever perch + curved lever blade
         parts.add('plastic',RB(.075,.06,.065,.018),sd*(half-.085),y+.014,z-.02,0,0,0,1,1,1,C.plastic);
-        parts.add(sd<0?'lensAmber':'lensBrake',BX(.02,.01,.02),sd*(half-.085),y+.048,z-.02);
+        parts.add('plastic',BX(.02,.01,.02),sd*(half-.085),y+.048,z-.02,0,0,0,1,1,1,sd<0?'#e8a33d':'#c22a1e'); // r34 switch buttons painted, not lens buckets
         parts.add('plastic',RB(.05,.045,.07,.012),sd*(half-.045),y+.03,z+.015,0,0,0,1,1,1,C.plastic2); // master cylinder
         parts.add('glass',CY(.016,.016,.014,12),sd*(half-.045),y+.056,z+.015);
         parts.curve('metal',[[sd*(half-.06),y-.01,z+.03],[sd*(half-.02),y-.035,z+.075],[sd*(half+.045),y-.03,z+.085]],.007,C.alu,8);
@@ -738,10 +808,10 @@ export class Vehicle {
       for(const sd of[-1,1]){
         parts.add('metal',TO(.032,.006,Math.PI*2,18),sd*w*.27,y+.032,z-.02,-.5,0,0,1,1,1,C.chrome);
         parts.add('plastic',CY(.03,.03,.01,18),sd*w*.27,y+.03,z-.018,-.5,0,0,1,1,1,'#16222c');
-        parts.add('lensAmber',BX(.004,.006,.026),sd*w*.27,y+.038,z-.024,-.5,sd*.7,0); // needle
+        parts.add('plastic',BX(.004,.006,.026),sd*w*.27,y+.038,z-.024,-.5,sd*.7,0,1,1,1,'#e8a33d'); // needle (painted: must not blink with indicators)
       }
-      parts.add('lensAmber',BX(.015,.008,.015),0,y+.036,z-.048,-.5,0,0);
-      parts.add('lensBrake',BX(.015,.008,.015),-.035,y+.034,z-.04,-.5,0,0);
+      parts.add('plastic',BX(.015,.008,.015),0,y+.036,z-.048,-.5,0,0,1,1,1,'#e8a33d');
+      parts.add('plastic',BX(.015,.008,.015),-.035,y+.034,z-.04,-.5,0,0,1,1,1,'#d81f14'); // r34 painted telltale frees the steer lensBrake draw
       parts.add('metal',CY(.011,.011,.02,10),.045,y+.01,z+.045,-.5,0,0,1,1,1,C.steel); // ignition barrel
     };
     const pegs=(y:number,z:number,spread=.27)=>{
@@ -815,7 +885,7 @@ export class Vehicle {
       p.curve('metal',[[-.155,.845,-.74],[-.17,.885,-.93],[0,.9,-1.0],[.17,.885,-.93],[.155,.845,-.74]],.013,C.chrome,16);
       for(const sd of[-1,1])p.add('metal',CY(.02,.02,.03,10),sd*.155,.84,-.74,0,0,0,1,1,1,C.gunmetal);
       tailLight(.8,-.985,.2); signals(p,.735,-.95,.215);
-      p.add('plastic',fenderGeo(.365,.19,-1.35,-.15,.02),0,R,-.7,0,0,0,1,1,1,C.plastic); // rear inner mudguard
+      p.add('plastic',fenderGeo(.365,.19,-1.15,-.15,.02),0,R,-.7,0,0,0,1,1,1,C.plastic); // rear inner mudguard (tip -L/2-2.7cm, was -5.1: clipped first reversing)
       p.add('plastic',ELL(),0,.52,-.97,.35,0,0,.2,.3,.07,C.plastic); // plate bracket
       this.plateMesh(0,.5,-1.01,true,.3);
       // ---- engine: crankcase, cylinder fins, covers, bolts
@@ -870,8 +940,8 @@ export class Vehicle {
       fp.add('metal',CY(.02,.02,.2,10),0,R,.7,0,0,Math.PI/2,1,1,1,C.steel); // front axle
       fp.add('metal',RB(.25,.05,.14,.02),0,1.0,.47,-.32,0,0,1,1,1,C.alu); // triple clamp
       fp.add('metal',RB(.2,.04,.11,.015),0,.86,.515,-.32,0,0,1,1,1,C.gunmetal);
-      fp.add('paint',fenderGeo(.368,.185,-1.02,1.18,.022),0,R,.7);
-      fp.add('paintDark',fenderGeo(.372,.19,1.05,1.24,.02),0,R,.7); // fender tip accent
+      fp.add('paint',fenderGeo(.368,.185,-1.02,1.1,.022),0,R,.7); // tip L/2+2.2cm (was +4.6, nose extremum)
+      fp.add('paintDark',fenderGeo(.372,.19,.98,1.12,.02),0,R,.7); // fender tip accent
       // headlight: sculpted cowl loft, reflector, twin projectors, DRL, glass
       fp.add('paint',loftGeo([[.74,.93,.055,.06,.7],[.66,.95,.125,.095,.72],[.54,.97,.145,.105,.72],[.43,.985,.11,.09,.7],[.38,.99,.06,.06,.7]],18));
       fp.add('plastic',ELL(),0,.945,.665,-.22,0,0,.26,.165,.07,C.plastic);
@@ -910,7 +980,7 @@ export class Vehicle {
       }
       p.add('paint',ELL(),0,.65,.58,-.1,0,0,.33,.56,.09); // r9 flatter leg-shield apron
       p.add('metal',BX(.018,.34,.012),0,.7,.66,-.1,0,0,1,1,1,C.chrome);
-      p.curve('metal',[[-.17,.83,-.74],[-.19,.88,-.94],[0,.9,-1.0],[.19,.88,-.94],[.17,.83,-.74]],.015,C.chrome,14);
+      p.curve('metal',[[-.17,.83,-.74],[-.19,.88,-.9],[0,.9,-.955],[.19,.88,-.9],[.17,.83,-.74]],.015,C.chrome,14); // rail tip inside L/2 (was -L/2-3.9cm, tail extremum)
       tailLight(.76,-.92,.24); signals(p,.7,-.9,.23);
       p.add('plastic',profileGeo([[-.5,.55],[-.85,.6],[-.97,.45],[-.97,.32],[-.86,.3],[-.68,.44]],.28,.04,.06),0,0,0,0,0,0,1,1,1,C.plastic);
       this.plateMesh(0,.45,-.975,true,.3);
@@ -976,7 +1046,7 @@ export class Vehicle {
         fp.add('plastic',ELL(),s*.125,.8,.95,-.4,s*.35,0,.19,.09,.09,C.plastic);
         fp.add('metal',ELL(),s*.125,.8,.97,-.4,s*.35,0,.17,.075,.06,'#232a31'); // r9 smoked reflector
         fp.add('lensHead',CY(.032,.036,.04,16),s*.11,.8,.995,Math.PI/2-.4,s*.35,0);
-        fp.add('lensAmber',ELL(),s*.225,.74,.9,-.35,s*.45,0,.1,.035,.05);
+        fp.add(s<0?'lensAmberL':'lensAmberR',ELL(),s*.225,.74,.9,-.35,s*.45,0,.1,.035,.05);
       }
       fp.add('glass',profileGeo([[.74,1.1],[.6,.96],[.5,.93],[.58,1.03],[.68,1.12]],.3,.012,.04)); // windscreen
       fp.add('paint',fenderGeo(.372,.2,-.95,1.1,.02),0,R,.72);
@@ -1011,7 +1081,7 @@ export class Vehicle {
         fp.tube('plastic',[s*.08,.62,.635],[s*.08,.95,.535],.042,C.white,12); // fork guards
         fp.add('plastic',RB(.2,.13,.03,.04),s*.36,1.13,.42,0,-s*.35,s*.1,1,1,1,C.plastic); // hand guards
       }
-      fp.add('paint',fenderGeo(.43,.25,-.55,1.25,.028),0,R,.74); // high front fender
+      fp.add('paint',fenderGeo(.43,.25,-.55,1.02,.028),0,R,.74); // high front fender (crown tip L/2+3cm, was +7.5: clipped first head-on)
       fp.add('plastic',RB(.27,.34,.025,.04),0,1.02,.6,-.32,0,0,1,1,1,C.white); // number plate
       fp.add('metal',ELL(),0,.95,.625,-.32,0,0,.19,.105,.05,'#232a31'); // r9 smoked reflector
       fp.add('lensHead',CY(.04,.044,.04,16),0,.95,.645,Math.PI/2-.32,0,0);
@@ -1058,8 +1128,8 @@ export class Vehicle {
       fp.add('metal',SP(.026),.14,1.06,.42,0,0,0,1,.7,1,C.chrome); // bell
       fp.curve('plastic',[[.16,1.03,.42],[.1,.92,.5],[.05,.7,.55]],.005,C.rubber,8); // brake cable
       fp.curve('plastic',[[-.16,1.03,.42],[-.08,.94,.48],[0,.85,.3],[0,.8,-.2]],.005,C.rubber,10);
-      fp.add('lensAmber',RB(.05,.035,.015,.008),0,.72,.9); // front reflector
-      p.add('lensBrake',RB(.06,.04,.015,.008),0,.68,-.8);
+      fp.add('lensAmberR',RB(.05,.035,.015,.008),0,.56,.88); // front reflector on fender tip (was floating 18cm above it)
+      p.add('lensBrake',RB(.06,.04,.015,.008),0,.7,-.77); // under rear rack edge, was floating aft
       p.add('plastic',ELL(),.075,.36,-.28,0,0,0,.03,.13,.55,C.plastic2); // chain guard
       const pivot=this.addWheel(0,R,.55,R,.05,'spoke',false,'#9aa2a9',true);
       this.addWheel(0,R,-.5,R,.055,'spoke',false,'#9aa2a9');
@@ -1121,7 +1191,7 @@ export class Vehicle {
         let f=1-.085*ss(belt-.22,belt+.02,y)      // r9 shoulder roll (was .055, slab side)
                -.065*(1-ss(sill,sill+.2,y));       // sill tuck
         const ez=Math.abs(z)/(L/2);
-        f*=1-(z>0?.14:.11)*ss(.62,1,ez);           // r9 plan taper, nose > tail
+        f*=1-(z>0?.14:.14)*ss(.62,1,ez);           // r51 tail taper .11->.14: rear face was a full-width slab
         pos.setX(i,x*f);
       }
       g.computeVertexNormals();
@@ -1141,15 +1211,22 @@ export class Vehicle {
       p.add('plastic',RB(.05,.09,Math.abs(fz-rz)-archR*1.7,.03),sx*(W/2-.02),sill+.04,(fz+rz)/2,0,0,0,1,1,1,C.plastic); // r9 slimmer rocker band
       const doorZ=van?[fz-.15]:k==='pickup'?[.95,.1]:[.62,-.32];
       for(const dz of doorZ){
-        p.add('plastic',BX(.012,belt-sill-.18,.016),sx*(W/2-.012),(belt+sill)/2,dz,0,0,sx*.09,1,1,1,'#15181b'); // r9 lean sign: top was floating off shoulder
+        // Two-segment shut-line following the reshaped flank (shoulder rolls
+        // in at top, sill tucks under at bottom, door zone flat between):
+        // the old single leaned bar fixed the top float but left its lower
+        // end ~5cm off the tucked sill surface, a floating dark strip.
+        const seamH=(belt-sill-.18)/2+.02, seamMid=(belt+sill)/2;
+        p.add('plastic',BX(.012,seamH,.016),sx*(W/2-.02),(belt-.09+seamMid)/2,dz,0,0,sx*.13,1,1,1,'#15181b');
+        p.add('plastic',BX(.012,seamH,.016),sx*(W/2-.011),(seamMid+sill+.12)/2,dz,0,0,-sx*.08,1,1,1,'#15181b');
         p.add('plastic',BX(.012,.014,.82),sx*(W/2+.004),sill+.17,dz-.41,0,0,0,1,1,1,'#15181b'); // door bottom shut-line
-        p.add('plastic',RB(.02,.055,.24,.02),sx*(W/2-.03),belt-.13,dz-.28,0,0,0,1,1,1,'#1a1e22'); // handle recess follows shoulder
-        p.add('paint',RB(.03,.024,.14,.011),sx*(W/2-.018),belt-.125,dz-.28); // r9 body-colour handle, chrome dash = toy
-        p.add('metal',CY(.011,.011,.02,10),sx*(W/2-.014),belt-.125,dz-.17,0,0,Math.PI/2,1,1,1,C.gunmetal); // keyhole
+        p.add('plastic',RB(.02,.055,.24,.02),sx*(W/2-.04),belt-.13,dz-.28,0,0,0,1,1,1,'#1a1e22'); // handle recess follows shoulder
+        p.add('paint',RB(.03,.024,.14,.011),sx*(W/2-.03),belt-.125,dz-.28); // r9 body-colour handle, chrome dash = toy (outer face ~13mm proud, was 25)
+        p.add('metal',CY(.011,.011,.02,10),sx*(W/2-.026),belt-.125,dz-.17,0,0,Math.PI/2,1,1,1,C.gunmetal); // keyhole
       }
-      // pressed character line + lower door crease (curves, not straight trim)
-      p.curve('plastic',[[sx*(W/2-.012),belt-.2,fz+.32],[sx*(W/2-.008),belt-.16,fz-.5],[sx*(W/2-.008),belt-.15,-.2],[sx*(W/2-.01),belt-.18,rz-.35]],.004,'#1d2126',16);
-      p.add('lensAmber',RB(.02,.028,.09,.012),sx*(W/2),belt-.24,fz-.42); // side repeater
+      // pressed character line + lower door crease (curves, not straight trim);
+      // x tucked to the rolled shoulder surface (was floating ~5mm off it)
+      p.curve('plastic',[[sx*(W/2-.024),belt-.2,fz+.32],[sx*(W/2-.02),belt-.16,fz-.5],[sx*(W/2-.02),belt-.15,-.2],[sx*(W/2-.022),belt-.18,rz-.35]],.004,'#1d2126',16);
+      p.add(sx<0?'lensAmberL':'lensAmberR',RB(.014,.02,.13,.008),sx*(W/2-.004),belt-.24,fz-.42); // r51 side repeater flush strip (was a proud orange dot, outer face W/2+1cm)
       if(sx>0&&!van){ // fuel filler door on the rear haunch
         p.add('plastic',TO(.07,.004,Math.PI*2,20),W/2+.002,belt-.24,rz+.58,0,Math.PI/2,0,1,1,1,'#15181b');
         p.add('paint',CI(.067,20),W/2,belt-.24,rz+.58,0,Math.PI/2,0);
@@ -1167,7 +1244,7 @@ export class Vehicle {
     }
     if(!van)p.add('paint',ELL(),0,hoodY-.09,fz-.18,-.035,0,0,W*.58,.07,1.5); // hood crown (r7 flatter: plateau caught sky)
     p.add('paint',ELL(),0,noseY-.05,L/2-.28,-.08,0,0,W*.78,.4,.32); // rounded nose (fascia sits proud of it)
-    if(k==='sedan'||low)p.add('paint',ELL(),0,rearY-.1,-L/2+.42,.05,0,0,W*.7,.085,.8); // trunk deck (r7: flat top read white slab)
+    if(k==='sedan'||low)p.add('paint',ELL(),0,rearY-.06,-L/2+.42,.05,0,0,W*.62,.15,.8); // trunk deck (r7: flat top read white slab); r54 crown top rearY+.015 (r51 ellipsoid top rearY-.05 stayed buried under the extrusion, deck read flat slab)
     if(!van&&k!=='pickup')p.add('paint',ELL(),0,rearY-.3,-L/2+.26,.06,0,0,W*.8,.46,.3); // rounded tail
     // cowl panel + washer jets at the windshield base
     if(!van){p.add('plastic',RB(W*.72,.035,.22,.015),0,belt-.015,(low?.72:k==='suv'?1.05:.95)+.06,-.18,0,0,1,1,1,C.plastic);
@@ -1195,7 +1272,7 @@ export class Vehicle {
       }
       p.add('paint',RB(W-.16,.44,.08,.03),0,1.06,bedZ-bedL/2+.02);
       p.add('plastic',RB(.3,.05,.03,.015),0,1.18,bedZ-bedL/2-.03,0,0,0,1,1,1,C.plastic); // tailgate handle
-      p.add('metal',RB(W*.7,.05,.16,.02),0,.52,-L/2-.02,0,0,0,1,1,1,C.alu); // rear step bumper
+      p.add('metal',RB(W*.7,.05,.16,.02),0,.52,-L/2+.02,0,0,0,1,1,1,C.alu); // rear step bumper (rear face -L/2-6cm, was -10)
       this.carInterior(p,W,belt,1.0,.62);
     }else if(van){
       const cabFront=L/2-.12, cargoRear=-L/2+.06, cargoFront=k==='truck'?1.15:1.5;
@@ -1210,12 +1287,16 @@ export class Vehicle {
       for(const sx of[-1,1]){
         for(let i=0;i<4;i++)p.add('paintDark',BX(.02,cargoTop-.95,.05),sx*(W/2-.015),(cargoTop+.8)/2,cargoRear+.4+i*(cargoL-.8)/3);
         p.add('plastic',BX(.018,.3,cargoL-.3),sx*(W/2-.01),.98,cargoZ,0,0,0,1,1,1,C.plastic); // rub strip
-        p.add('lensAmber',RB(.03,.07,.16,.015),sx*(W/2+.005),.78,cargoRear+.25);
+        p.add(sx<0?'lensAmberL':'lensAmberR',RB(.03,.07,.16,.015),sx*(W/2+.005),.78,cargoRear+.25);
       }
       p.add('paintDark',BX(.03,cargoTop-.9,.03),0,(cargoTop+.8)/2,cargoRear-.015); // rear door seam
       for(const sx of[-1,1]){
         p.add('metal',RB(.05,.3,.04,.015),sx*.14,1.25,cargoRear-.04,0,0,0,1,1,1,C.steel);
         p.add('plastic',RB(.34,.42,.04,.02),sx*(W/2-.28),.42,rz-.52,0,0,0,1,1,1,C.rubber); // mudflap
+      }
+      if(k==='delivery'){ // r45 rear-door wiper, parked vertical on the right door
+        p.tube('plastic',[.34,.92,cargoRear-.035],[.34,1.30,cargoRear-.035],.008,C.plastic,6);
+        p.tube('plastic',[.34,1.02,cargoRear-.045],[.34,1.52,cargoRear-.045],.012,C.rubber,6);
       }
       if(k==='delivery'){ // sliding-door outline + side graphic band
         for(const sx of[-1,1]){
@@ -1245,7 +1326,7 @@ export class Vehicle {
       p.add(k==='supercar'?'plastic':'paint',
         profileGeo([[roofFront+.18,roofY-.09],[roofFront+.02,roofY+.005],[(roofFront+roofRear)/2,roofY+.02],[roofRear,roofY],[roofRear-.18,roofY-.08],[roofRear+.08,roofY-.11],[roofFront,roofY-.1]],cabW*.86,.03,.06,.1),
         0,0,0,0,0,0,1,1,1,C.plastic);
-      p.add('paint',profileGeo([[roofRear+.26,roofY+.015],[roofRear+.06,roofY+.085],[roofRear-.1,roofY+.015]],.055,.02,.025));
+      p.add('paint',profileGeo([[roofRear+.26,roofY+.015],[roofRear+.06,roofY+.05],[roofRear-.1,roofY+.015]],.055,.02,.025)); // fin tip ~H+3cm, was H+6.5 (deck-clearance clip)
       // pillars + window chrome + side glass division
       for(const sx of[-1,1]){
         const gx=sx*(cabW/2+.012);
@@ -1253,9 +1334,9 @@ export class Vehicle {
         p.add('plastic',BX(.035,roofY-belt,.065),gx-sx*cabW*.037,(roofY+belt)/2,-.18,0,0,sx*.15,1,1,1,C.plastic); // B-pillar leans with tumblehome
         p.add('paint',sidePanelGeo([[roofRear+.02,roofY-.01],[glassRear+.08,belt-.01],[glassRear+.48,belt-.01],[roofRear+.38,roofY-.03]],sx,.02,cabW*.075),gx,0,0); // C-pillar
         if(k==='suv'){ // roof rails + side steps
-          p.curve('metal',[[sx*cabW*.42,roofY+.07,.62],[sx*cabW*.42,roofY+.1,-.5],[sx*cabW*.42,roofY+.07,-1.6]],.024,C.alu,10);
+          p.curve('metal',[[sx*cabW*.42,roofY+.055,.62],[sx*cabW*.42,roofY+.07,-.5],[sx*cabW*.42,roofY+.055,-1.6]],.024,C.alu,10);
           for(const rz2 of[.55,-.5,-1.55])p.add('plastic',BX(.045,.06,.09),sx*cabW*.42,roofY+.03,rz2,0,0,0,1,1,1,C.plastic); // r9 rail feet, rail floated
-          p.add('plastic',RB(.16,.05,1.9,.02),sx*(W/2+.02),.34,0,0,0,0,1,1,1,C.plastic);
+          p.add('plastic',RB(.16,.05,1.9,.02),sx*(W/2-.02),.34,0,0,0,0,1,1,1,C.plastic); // step tip W/2+6cm, was +10
         }
       }
       // rear spoiler / lip
@@ -1276,6 +1357,14 @@ export class Vehicle {
         p.tube('plastic',[sx*.3,belt+.01,wsBase+.02],[sx*.52,belt+.055,wsBase-.05],.009,C.plastic,6); // r9 wiper parked at cowl
         p.tube('plastic',[sx*.24,belt+.075,wsBase-.09],[sx*.66,belt+.095,wsBase-.13],.013,C.rubber,6); // blade near-horizontal
       }
+      // r45 rear wiper (hatch/SUV): the big rear glass was a bare black
+      // slab. Arm+blade parked low on the glass slope, washer jet above.
+      if(k==='hatchback'||k==='suv'){
+        const gy=belt+.10, gz=glassRear+.10;
+        p.tube('plastic',[0,gy-.05,gz-.04],[.30,gy+.03,gz+.10],.008,C.plastic,6);
+        p.tube('plastic',[-.02,gy+.01,gz+.02],[.42,gy+.10,gz+.17],.012,C.rubber,6);
+        p.add('plastic',RB(.05,.02,.03,.008),0,roofY-.06,roofRear-.06,-.4,0,0,1,1,1,C.plastic);
+      }
       // rear-window defroster lines
       for(let i=0;i<4;i++){const t=.18+i*.2;
         p.add('metal',BX(cabW*.54,.004,.006),0,belt+.06+(roofY-belt-.12)*t,glassRear+.1+(roofRear-glassRear)*t,0,0,0,1,1,1,'#1c2228');} // r7 defroster inside glass tone, was 3 black vents
@@ -1287,94 +1376,137 @@ export class Vehicle {
     if(!low){
       p.add('metal',RB(W*.44,.21,.07,.06),0,grilleY,L/2-.03,0,0,0,1,1,1,C.gunmetal); // grille surround (r7: chrome frame = toy fascia)
       p.add('plastic',RB(W*.39,.17,.08,.05),0,grilleY,L/2-.01,0,0,0,1,1,1,'#101317'); // mesh backing, recessed
-      for(let i=0;i<3;i++)p.add('metal',BX(W*.34,.014,.02),0,grilleY-.055+i*.055,L/2+.03,0,0,0,1,1,1,C.gunmetal); // r9 dark horizontal bars, vertical alu teeth = toy radiator
-      p.add('metal',TO(.046,.009,Math.PI*2,20),0,grilleY,L/2+.045,0,0,0,1,1,1,C.alu); // emblem ring
-      p.add('paintDark',CY(.038,.038,.02,20),0,grilleY,L/2+.04,Math.PI/2,0,0);
-      p.add('metal',BX(.014,.07,.014),0,grilleY,L/2+.066,0,0,.5,1,1,1,C.chrome);
-      p.add('metal',BX(.014,.07,.014),0,grilleY,L/2+.066,0,0,-.5,1,1,1,C.chrome);
+      for(let i=0;i<3;i++)p.add('metal',BX(W*.34,.014,.02),0,grilleY-.055+i*.055,L/2+.025,0,0,0,1,1,1,C.gunmetal); // r9 dark horizontal bars, vertical alu teeth = toy radiator
+      p.add('metal',TO(.046,.009,Math.PI*2,20),0,grilleY,L/2+.025,0,0,0,1,1,1,C.alu); // emblem ring
+      p.add('paintDark',CY(.038,.038,.02,20),0,grilleY,L/2+.02,Math.PI/2,0,0);
+      p.add('metal',BX(.014,.07,.014),0,grilleY,L/2+.03,0,0,.5,1,1,1,C.chrome);
+      p.add('metal',BX(.014,.07,.014),0,grilleY,L/2+.03,0,0,-.5,1,1,1,C.chrome);
     }else{
-      p.add('plastic',ELL(),0,lampY-.2,L/2-.02,0,0,0,W*.66,.17,.14,'#111317'); // low intake mouth, r9 plain dark (fins = teeth)
-      p.add('metal',BX(W*.5,.014,.02),0,lampY-.13,L/2+.045,0,0,0,1,1,1,C.gunmetal);
+      p.add('plastic',ELL(),0,lampY-.2,L/2-.04,0,0,0,W*.66,.17,.14,'#111317'); // low intake mouth, r9 plain dark (fins = teeth)
+      p.add('metal',BX(W*.5,.014,.02),0,lampY-.13,L/2+.02,0,0,0,1,1,1,C.gunmetal);
     }
     for(const sx of[-1,1]){
-      // swept headlamp: housing, reflector, twin projectors, DRL curve, glass
-      p.add('plastic',ELL(),sx*lampX,lampY,L/2-.12,-.05,-sx*.38,0,W*.27,.17,.22,C.plastic); // r9 lamp scaled to body, was black slug wing
-      p.add('metal',ELL(),sx*lampX,lampY,L/2-.105,-.05,-sx*.38,0,W*.24,.12,.1,'#232a31'); // r7 smoked reflector: chrome oval = protruding toy eye
-      for(const off of[-.11,.09]){
-        const px=sx*lampX+off, pz=L/2+.01-Math.abs(off)*.12;
-        p.add('metal',TO(.042,.009,Math.PI*2,18),px,lampY-.015,pz,-.05,-sx*.2,0,1,1,1,C.gunmetal); // r9 projector ring dark
-        p.add('lensHead',CY(.037,.042,.045,16),px,lampY-.015,pz-.005,Math.PI/2-.05,-sx*.2,0);
-        p.add('lensHead',SP(.018),px,lampY-.015,pz+.018,0,0,0,1,1,.55);
+      // r51 swept headlamp: the ellipsoid housing (W*.27 x .17) sat
+      // proud of the plan-tapered nose as a black slug at each corner,
+      // the DRL tube floated in front of the grille as a white rod
+      // (front extremum +3.5cm) and the amber wrap was an orange ball
+      // outside the body corner. Housing/reflector are now tapered
+      // lofts seated into the nose (outer end smaller + swept back),
+      // projectors sit on the reflector face, the DRL follows its top
+      // edge, and the amber is a flush corner strip. Lofts also cut
+      // ~384 tri/car vs the two ellipsoids per lamp.
+      const lampW=W*.215, lampRy=sx*(Math.PI/2+.18), lw=lampW/2-.035; // r54 outer tip .877 vs paint .806: black horn past the tapered corner, shortened flush // loft end caps pull out 35mm; sweep .18 (at .30 the inner corner was the +6.8cm nose extremum)
+      // r56 housing/reflector read as small black pods (1920 sedan-front:
+      // 13cm tall, reflector #232a31, 7cm projectors lost in the nose).
+      // Taller loft sections + lighter smoked reflector + bigger
+      // projectors/DRL, same width/tip/front extremum, 0 tri/draw.
+      const lampK=low||van?1.14:1.30;
+      p.add('plastic',loftGeo([[lw,-.012,.040,.040*lampK,.62],[lw*.44,-.002,.064,.058*lampK,.62],[-lw*.36,.004,.075,.066*lampK,.62],[-lw,0,.050,.058*lampK,.62]],12), // sections descend z (loft winding); lamp scaled to body, was black slug wing
+        sx*lampX,lampY,L/2-.05,0,lampRy,0,1,1,1,'#31383f'); // r56 housing grey-black, not a black pod; mid face proud of the nose paint (raycast gate), inner corner +4.1cm
+      const reflW=W*.19, rw=reflW/2-.035; // r54 reflector tip inside the housing tip
+      p.add('metal',loftGeo([[rw,-.009,.032,.030*lampK*1.05,.62],[rw*.44,-.002,.052,.042*lampK*1.05,.62],[-rw*.36,.003,.060,.048*lampK*1.05,.62],[-rw,0,.042,.042*lampK*1.05,.62]],12),
+        sx*lampX,lampY,L/2-.035,0,lampRy,0,1,1,1,'#46525c'); // r56 lighter smoked reflector (was #232a31 black pod); chrome oval = protruding toy eye
+      for(const off of[-.105,.06]){
+        const px=sx*lampX+sx*off, pz=L/2+(off<0?.005:-.02); // swept face: outer projector sits back
+        const pr=low?.043:.048; // r56 projector 7cm -> 9.6cm lens, front extremum held (pz+.02+.5pr <= +4.4cm)
+        p.add('metal',TO(pr+.002,.008,Math.PI*2,18),px,lampY-.012,pz+.018,-.05,-sx*.2,0,1,1,1,C.gunmetal);
+        p.add('lensHead',CY(pr-.005,pr,.04,16),px,lampY-.012,pz,Math.PI/2-.05,-sx*.2,0);
+        p.add('lensHead',SP(.021),px,lampY-.012,pz+.02,0,0,0,1,1,.5);
       }
-      p.curve('lensHead',[[sx*(lampX-W*.1),lampY+.035,L/2-.03],[sx*lampX,lampY+.045,L/2-.015],[sx*(lampX+W*.1),lampY+.03,L/2-.08]],.008,undefined,10); // DRL blade tucked in housing
-      p.add('lensAmber',ELL(),sx*(lampX+W*.12),lampY-.01,L/2-.16,-.05,-sx*.7,0,.1,.075,.06); // indicator wrap
+      p.curve('lensHead',[[sx*(lampX-W*.095),lampY+.062,L/2+.01],[sx*lampX,lampY+.068,L/2-.005],[sx*(lampX+W*.09),lampY+.048,L/2-.07]],.008,undefined,10); // r56 DRL thicker on the taller reflector top edge
+      p.add(sx<0?'lensAmberL':'lensAmberR',ELL(),sx*(W/2-.135),lampY-.005,L/2-.15,0,-sx*.45,0,.032,.042,.12); // r54 amber tip .877 was a beak 7cm past paint; seated as a flush wrap sliver (was .10x.075 ball past the corner)
       // fog lamp in its own housing with chrome ring + lower intake mesh
-      p.add('plastic',ELL(),sx*W*.36,sill+.22,L/2-.07,0,-sx*.2,0,.2,.11,.11,C.plastic);
-      p.add('metal',TO(.046,.008,Math.PI*2,18),sx*W*.36,sill+.22,L/2+.045,0,-sx*.15,0,1,1,1,C.gunmetal); // r9 fog ring dark
-      p.add('lensHead',CY(.042,.046,.04,16),sx*W*.36,sill+.22,L/2+.03,Math.PI/2,-sx*.15,0);
-      p.add('glass',ELL(),sx*W*.36,sill+.22,L/2+.055,0,-sx*.15,0,.1,.1,.04);
+      p.add('plastic',ELL(),sx*W*.36,sill+.22,L/2-.05,0,-sx*.2,0,.2,.11,.11,C.plastic);
+      p.add('metal',TO(.046,.008,Math.PI*2,18),sx*W*.36,sill+.22,L/2+.005,0,-sx*.15,0,1,1,1,C.gunmetal); // r51 fog ring seated on its housing
+      p.add('lensHead',CY(.042,.046,.04,16),sx*W*.36,sill+.22,L/2-.01,Math.PI/2,-sx*.15,0);
+      p.add('glass',ELL(),sx*W*.36,sill+.22,L/2-.025,0,-sx*.15,0,.1,.1,.03); // r51 fog lens front +1cm (was +3.5, proud of the bumper face)
     }
     // lower intake mesh + splitter + chrome lip
     p.add('plastic',RB(W*.6,.13,.07,.035),0,sill+.1,L/2-.01,0,0,0,1,1,1,'#111317'); // r9 plain dark intake, vertical teeth removed
     p.add('plastic',RB(W*.86,low?.1:.12,.14,.05),0,sill+.035,L/2-.06,0,0,0,1,1,1,C.plastic); // splitter / valance, no shelf lip
-    p.add('metal',BX(W*.7,.013,.03),0,sill+.1,L/2+.05,0,0,0,1,1,1,C.alu); // splitter lip alu
-    if(tall)p.add('metal',RB(W*.55,.16,.06,.03),0,sill+.12,L/2+.03,.25,0,0,1,1,1,C.alu); // skid plate
-    p.add('plastic',CY(.035,.035,.015,14),W*.28,sill+.3,L/2+.045,Math.PI/2,0,0,1,1,1,C.plastic2); // tow-eye cover
-    this.plateMesh(0,van?.62:low?.32:.44,L/2+.07,false,.5); // r9 VN plate proportion, low nose plate lower
+    p.add('metal',BX(W*.7,.013,.03),0,sill+.1,L/2+.02,0,0,0,1,1,1,C.alu); // splitter lip alu
+    if(tall)p.add('metal',RB(W*.55,.16,.06,.03),0,sill+.12,L/2-.01,.25,0,0,1,1,1,C.alu); // skid plate
+    p.add('plastic',CY(.035,.035,.015,14),W*.28,sill+.3,L/2+.02,Math.PI/2,0,0,1,1,1,C.plastic2); // tow-eye cover
+    this.plateMesh(0,van?.62:low?.32:.44,L/2+.035,false,.5); // r45 tried +2cm: plate sank into the bevelled nose slab, reverted
     // ---- rear fascia
     if(van||k==='pickup'){
       for(const sx of[-1,1]){
         p.add('plastic',RB(.13,.5,.07,.03),sx*(W/2-.14),1.02,-L/2-.01,0,0,0,1,1,1,C.plastic); // r9 rectangular lamp stack, was oval dots
-        p.add('lensBrake',RB(.09,.3,.05,.02),sx*(W/2-.14),1.1,-L/2-.04);
-        p.add('lensAmber',RB(.09,.09,.05,.02),sx*(W/2-.14),.88,-L/2-.04);
-        p.add('lensHead',RB(.09,.07,.05,.02),sx*(W/2-.14),.76,-L/2-.04); // reverse
+        p.add('lensBrake',RB(.09,.3,.05,.02),sx*(W/2-.14),1.1,-L/2-.025);
+        p.add(sx<0?'lensAmberL':'lensAmberR',RB(.09,.09,.05,.02),sx*(W/2-.14),.88,-L/2-.025);
+        p.add('lensReverse',RB(.09,.07,.05,.02),sx*(W/2-.14),.76,-L/2-.025); // reverse
       }
     }else{
-      // full-width lamp bar: segmented cells, chrome divider, reverse + amber
-      p.add('plastic',RB(W*.84,.13,.1,.05),0,rearY-.17,-L/2+.005,0,0,0,1,1,1,C.plastic); // r7 slimmer lamp bar
+      // full-width lamp bar: segmented cells proud of the housing face
+      // (r28: segments sat 21mm behind it, bar read as a brown stripe),
+      // chrome divider, reverse + amber
+      p.add('plastic',RB(W*.80,.125,.1,.05),0,rearY-.17,-L/2-.005,0,0,0,1,1,1,C.plastic); // r56 housing slimmer (was a full-width black plate behind the segments, sedan-rear); r51 rear face flush with segments
+      // r48 segments sat as three detached red blocks: outer cell edge
+      // at .465W hung past the .42W housing AND the plan-tapered paint
+      // corner (~.445W), with 13mm black gaps, a 14mm y-stair and
+      // .20 rad corner yaw. Cells now pitch .118W at .114W wide (7mm
+      // divider lines), outer edge .404W inside the housing, stair
+      // halved, corner yaw .12 — one lamp bar with segment lines.
+      // Centre cell z unchanged (r46: SUV centre must stay proud).
       for(const sx of[-1,1])for(let i=0;i<3;i++)
-        p.add('lensBrake',RB(W*.128,.072,.055,.028),sx*(W*.13+i*W*.135),rearY-.17-i*.007,-L/2-.04+i*.01,0,sx*(.06+i*.07),0); // segments wrap the corner
-      p.add('metal',BX(W*.78,.011,.02),0,rearY-.128,-L/2-.05,0,0,0,1,1,1,C.alu);
+        p.add('lensBrake',RB(W*.114,.098,.045,.028),sx*(W*.11+i*W*.118),rearY-.17-i*.003,-L/2-.034+i*.006-(i===1?.001:0),0,sx*(.04+i*.04),0); // r56 segments fill the slimmer housing (checkerboard gaps read at 1920); rear corner -6.07cm with yaw
+      p.add('metal',BX(W*.74,.011,.02),0,rearY-.12,-L/2-.052,0,0,0,1,1,1,C.alu); // r56 chrome strip inside the housing top edge
       for(const sx of[-1,1]){
-        p.add('lensAmber',ELL(),sx*W*.415,rearY-.17,-L/2-.03,0,sx*.45,0,.1,.075,.06);
-        p.add('lensHead',ELL(),sx*W*.06,rearY-.2,-L/2-.05,0,0,0,.07,.035,.045); // reverse lamps
-        p.add('lensBrake',RB(.22,.04,.03,.015),sx*W*.36,sill+.26,-L/2-.045); // bumper reflector
+        p.add(sx<0?'lensAmberL':'lensAmberR',RB(.04,.075,.1,.018),sx*W*.395,rearY-.17,-L/2+.005,0,sx*.5,0); // r56 amber wrap strip seated on the corner (was an orange egg proud of the tail face)
+        p.add('lensReverse',ELL(),sx*W*.045,rearY-.215,-L/2-.035,0,0,0,.06,.03,.03); // r48 reverse lens below the inner cell (poked through it)
+        p.add('lensBrake',RB(.22,.04,.03,.015),sx*W*.36,sill+.26,-L/2-.032); // r45 bumper reflector was tail extremum -6.5cm
       }
-      p.add('plastic',BX(.035,.11,.05),0,rearY-.17,-L/2-.04,0,0,0,1,1,1,C.plastic);
-      p.add('metal',TO(.045,.009,Math.PI*2,18),0,rearY-.02,-L/2-.03,0,0,0,1,1,1,C.chrome); // rear emblem
-      for(let i=0;i<4;i++)p.add('metal',BX(.035,.028,.012),-W*.3+i*.055,rearY-.3,-L/2-.035,0,0,0,1,1,1,C.chrome); // model badge
+      p.add('plastic',BX(.035,.11,.04),0,rearY-.17,-L/2-.03,0,0,0,1,1,1,C.plastic); // r45 divider face -7.2cm -> -5cm
+      p.add('metal',TO(.032,.007,Math.PI*2,18),0,rearY-.068,-L/2-.028,0,0,0,1,1,1,C.chrome); // r48 emblem on the rear face (r=.045 at rearY-.02 silhouetted above the deck as a handle)
+      for(let i=0;i<4;i++)p.add('metal',BX(.035,.028,.012),-W*.3+i*.055,rearY-.3,-L/2-.05,0,0,0,1,1,1,C.chrome); // model badge
     }
     if(!van&&k!=='pickup'){
-      if(low)p.add('paint',RB(W*.74,.04,.18,.02),0,rearY+.01,-L/2+.14,-.14,0,0); // trunk lip
+      if(low)p.add('paint',ELL(),0,rearY+.004,-L/2+.16,-.12,0,0,W*.54,.038,.19); // r56 ducktail lip ellipsoid with rounded ends (was a flat plate slab on the deck)
+      if(k==='sedan'||k==='hatchback')p.add('paint',ELL(),0,rearY+.004,-L/2+.16,-.12,0,0,W*.52,.034,.18); // r56 ducktail lip crowned into the deck (was a 2cm plate floating over it, sedan-rear)
+      // r45 trunk shut-line across the deck edge (bare slab read toy)
+      p.curve('plastic',[[-W*.34,rearY+.004,-L/2+.19],[0,rearY+.02,-L/2+.135],[W*.34,rearY+.004,-L/2+.19]],.005,'#15181b',12); // r54 shut-line rides the deck crown (was buried at centre)
       p.add('paintDark',ELL(),0,rearY-.46,-L/2+.03,0,0,0,W*.56,.34,.1); // plate recess panel
-      p.add('lensHead',BX(.2,.018,.02),0,rearY-.27,-L/2-.045); // plate light
+      p.add('lensHead',BX(.2,.018,.02),0,rearY-.27,-L/2-.035); // r45 plate light was tail extremum -6.5cm
     }
     p.add('plastic',RB(W*.86,low?.14:.16,.16,.05),0,sill+.08,-L/2+.03,0,0,0,1,1,1,C.plastic); // rear valance slimmer
-    if(low||k==='sedan')for(let i=0;i<5;i++)p.add('plastic',BX(.028,.14,.2),-W*.24+i*W*.12,sill+.07,-L/2+.01,.15,0,0,1,1,1,'#111317'); // diffuser fins
+    if(low||k==='sedan')for(let i=0;i<5;i++)p.add('plastic',BX(.028,.14,.2),-W*.24+i*W*.12,sill+.07,-L/2+.05,.15,0,0,1,1,1,'#111317'); // diffuser fins (rear corner -L/2-5.9cm, was -9.9)
     // muffler box + oval chrome tips (dual on sedan/SUV/sport, single van/pickup)
     p.add('metal',ELL(),0,sill+.14,-L/2+.28,0,0,0,W*.5,.2,.42,C.gunmetal);
     const exhaustXs=low||k==='suv'||k==='sedan'||k==='hatchback'?[-W*.34,W*.34]:[-W*.32];
     for(const ex of exhaustXs){
-      p.add('metal',CY(.038,.044,.15,18),ex,sill+.15,-L/2-.04,Math.PI/2,0,0,1.25,1,1,C.alu); // r9 brushed tip, chrome cannon shrunk
-      p.add('plastic',CY(.03,.03,.025,16),ex,sill+.15,-L/2-.11,Math.PI/2,0,0,1.25,1,1,'#0b0c0d');
-      p.add('metal',TO(.04,.006,Math.PI*2,18),ex,sill+.15,-L/2-.11,0,0,0,1.25,1,1,C.alu);
+      p.add('metal',CY(.038,.044,.15,18),ex,sill+.15,-L/2+.025,Math.PI/2,0,0,1.25,1,1,C.alu); // r9 brushed tip, seated in valance (was tail extremum -L/2-12.2cm, now -5.3)
+      p.add('plastic',CY(.03,.03,.025,16),ex,sill+.15,-L/2-.04,Math.PI/2,0,0,1.25,1,1,'#0b0c0d');
+      p.add('metal',TO(.04,.006,Math.PI*2,18),ex,sill+.15,-L/2-.04,0,0,0,1.25,1,1,C.alu);
     }
-    this.plateMesh(0,van?.66:rearY-.42,-L/2-.035,true,.5); // r9 plate seated on recess, was floating
+    this.plateMesh(0,van?.66:rearY-.42,-L/2-.065,true,.5); // r45 tried -4.5cm: plate sank into the bevelled tail slab (rear face ~-6cm), reverted
     // mirrors: sculpted housing, bright chrome face, indicator strip
     const mirrorZ=van?L/2-.75:k==='pickup'?1.42:low?.62:.88, mirrorY=van?1.62:belt+(low?.16:.2); // r9 at A-pillar
-    const mirrorX=W/2+(van?.08:.065); // r9 mirror tip +16cm/side (van +19), was +27 Dumbo ears
+    const mirrorX=W/2-.03; // r56 housing 2cm inboard: tip +6.1cm/side cap (was mirror tip +8.5cm/side), inner edge ~1cm off the A-pillar (was +8.1cm tip, far mirror floated detached at 1920)
     for(const sx of[-1,1]){
-      p.curve('plastic',[[sx*(van?W/2-.07:cabW/2),mirrorY-.12,mirrorZ+.05],[sx*(W/2-.02),mirrorY-.06,mirrorZ+.01],[sx*(mirrorX-.03),mirrorY-.02,mirrorZ]],.022,C.plastic,8); // mount anchored, was floating
-      p.add('paint',ELL(),sx*mirrorX,mirrorY,mirrorZ,0,-sx*.2,0,van?.22:.19,van?.3:low?.11:.135,.115);
-      p.add('plastic',ELL(),sx*mirrorX,mirrorY-.01,mirrorZ-.04,0,-sx*.2,0,van?.19:.165,van?.26:.11,.06,C.plastic);
-      p.add('metal',ELL(),sx*mirrorX,mirrorY,mirrorZ-.065,0,-sx*.2,0,van?.17:.145,van?.23:.095,.03,C.chrome);
-      p.add('lensAmber',BX(.13,.018,.018),sx*mirrorX,mirrorY-.05,mirrorZ+.055,0,-sx*.2,0);
-      p.add('lensHead',CY(.014,.014,.012,10),sx*mirrorX,mirrorY-(van?.14:.065),mirrorZ,0,0,0); // puddle light
+      // r48 housing was a near-sphere (15x13.5cm) on a 13cm thin stalk
+      // with the amber strip floating under it — a lollipop, worst on
+      // the far side where stalk+strip detached from the A-pillar.
+      // Housing is now wide/flat (19x10.5cm, same tip), inner edge
+      // reaches W/2-10.5cm over a thicker stalk, and a plastic sail
+      // fills the door->mirror triangle like a real mirror mount.
+      p.curve('plastic',[[sx*(van?W/2-.07:cabW/2+.02),mirrorY-.10,mirrorZ+.04],[sx*(W/2-.03),mirrorY-.05,mirrorZ+.01],[sx*(mirrorX-.04),mirrorY-.02,mirrorZ]],van?.026:.03,C.plastic,8);
+      p.add('plastic',ELL(),sx*(W/2-.13),mirrorY-.09,mirrorZ+.03,0,0,sx*.45,.045,van?.15:.09,.065,C.plastic); // r56 mirror sail mount stands in the A-pillar triangle down to the belt (was a horizontal black tongue under the housing, sedan-mirror)
+      // r51 housing was a symmetric ellipsoid pill and the amber strip
+      // protruded 2.1cm in front of its curved lower face (orange
+      // tongue). Tapered loft housing (outer end narrower/shorter),
+      // glass/plastic shells recessed, strip seated flush.
+      const mirHH=van?.13:low?.042:.045; // r54 housing height .104->.09: egg pill read at 1920
+      p.add('paint',loftGeo([[.058,-.004,.038,mirHH*.78,.85],[.026,0,.054,mirHH*.96,.85],[-.02,0,.058,mirHH,.85],[-.058,0,.047,mirHH*.92,.85]],14), // caps reach +-.093: tip stays +8.2cm; r54 slimmer depth, wide-flat housing
+        sx*mirrorX,mirrorY,mirrorZ,0,sx*(Math.PI/2+.18),0);
+      p.add('plastic',ELL(),sx*mirrorX,mirrorY-.006,mirrorZ-.04,0,-sx*.18,0,.17,van?.24:.07,.04,C.plastic); // r54 shell wider/flatter than the paint cap
+      p.add('metal',ELL(),sx*mirrorX,mirrorY,mirrorZ-.056,0,-sx*.18,0,.155,van?.21:.058,.018,C.chrome); // r54 glass wide-flat, not an oval egg
+      p.add(sx<0?'lensAmberL':'lensAmberR',BX(van?.11:.085,.013,.014),sx*(mirrorX+.005),mirrorY-(van?.11:.028),mirrorZ+.038,0,-sx*.18,0); // r56 indicator seated on the housing face (was an orange tongue past its front curve)
+      p.add('lensHead',CY(.014,.014,.012,10),sx*mirrorX,mirrorY-(van?.14:.055),mirrorZ,0,0,0); // puddle light
     }
     // wheels (left side flipped so rim face points outboard)
     for(const sx of[-1,1])for(const az of[fz,rz]){
       const rear=az<0, ww=wheelW*(rear&&low?1.14:1);
-      this.addWheel(sx*(W/2-ww/2+.015),wheelR,az,wheelR,ww, // r9 staggered rear centred, was poking out
+      this.addWheel(sx*(W/2-ww/2),wheelR,az,wheelR,ww, // tyre face flush with arch lip (was +2cm proud of body side, first to clip)
         wheelStyle,true,rimColor,!rear,sx<0);
     }
     this.spot(-lampX,lampY,L/2+.08); this.spot(lampX,lampY,L/2+.08);
@@ -1392,8 +1524,20 @@ export class Vehicle {
     p.add('glass',RB(.31,.17,.012,.01),.02,belt+.105,dashZ-.035,-.28,0,0);
     for(const sx of[-1,1])p.add('plastic',RB(.17,.05,.03,.015),sx*W*.3,belt+.02,dashZ-.1,-.2,0,0,1,1,1,'#14171a');
     p.tube('plastic',[-.42,belt-.08,dashZ+.02],[-.42,cushionY+.4,dashZ-.3],.028,C.dash,8);
-    p.add('interior',TO(.185,.024,Math.PI*2,26),-.42,cushionY+.42,dashZ-.33,-1.15,0,0,1,1,1,'#1f2124');
-    p.add('interior',RB(.3,.09,.05,.02),-.42,cushionY+.42,dashZ-.325,-1.15,0,0,1,1,1,C.dash);
+    // Steering wheel (rim/hub/spokes/badge) on a pivot at its centre,
+    // rotated about the column axis in updateVisual.
+    {const key=`${this.spec.kind}:steerwheel`;
+     const wp=new Parts(bucketGeoCache.has(key));
+     wp.add('interior',TO(.185,.024,Math.PI*2,26),0,0,0,-1.15,0,0,1,1,1,'#1f2124');
+     wp.add('interior',RB(.3,.09,.05,.02),0,0,.005,-1.15,0,0,1,1,1,C.dash);
+     for(const a of[-.5,.5,Math.PI])wp.add('interior',RB(.035,.17,.03,.012),
+       Math.sin(a)*.085,Math.cos(a)*.085,0,-1.15,0,-a,1,1,1,C.dash);
+     wp.add('interior',CY(.032,.032,.02,14),0,0,-.015,-1.15+Math.PI/2,0,0,1,1,1,C.chrome); // badge in interior bucket: one draw for the wheel
+     const pivot=new THREE.Group();
+     pivot.position.set(-.42,cushionY+.42,dashZ-.33);
+     this.body.add(pivot); this.steerWheel=pivot;
+     const built=wp.build(pivot,this.mats,this.ownGeos,key,false);
+     for(const m of built.values())this.detailMeshes.push(m);}
     p.add('interior',RB(.3,.22,.85,.05),0,cushionY-.02,seatZ+.18,0,0,0,1,1,1,C.dash);
     p.add('metal',CY(.035,.035,.03,12),0,cushionY+.12,seatZ+.42,0,0,0,1,1,1,C.chrome); // shifter knob base
     p.add('interior',RB(W*.72,.09,.3,.03),0,belt-.06,dashZ-.02,0,0,0,1,1,1,C.carpet); // dash top shadow gap filler
@@ -1409,10 +1553,6 @@ export class Vehicle {
     p.curve('interior',[[-W*.34,belt+.03,dashZ-.06],[0,belt+.05,dashZ-.09],[W*.34,belt+.03,dashZ-.06]],.005,'#7a6a55',10);
     for(let i=0;i<3;i++)p.add('plastic',BX(.24-i*.05,.022,.008),.02,belt+.14-i*.055,dashZ-.048,-.28,0,0,1,1,1,['#2e6f8e','#3f8e5a','#8e6a2e'][i]);
     for(const sx of[-1,1])p.add('metal',CY(.032,.032,.025,16),sx*.22,belt-.12,dashZ-.12,-1.2,0,0,1,1,1,C.alu);
-    // steering-wheel spokes + hub badge
-    for(const a of[-.5,.5,Math.PI])p.add('interior',RB(.035,.17,.03,.012),
-      -.42+Math.sin(a)*.085,cushionY+.42+Math.cos(a)*.085,dashZ-.33,-1.15,0,-a,1,1,1,C.dash);
-    p.add('metal',CY(.032,.032,.02,14),-.42,cushionY+.42,dashZ-.345,-1.15+Math.PI/2,0,0,1,1,1,C.chrome);
     // seatbelts over the front seats + buckles
     for(const sx of[-1,1]){
       p.curve('plastic',[[sx*.62,cushionY+.62,seatZ-.34],[sx*.44,cushionY+.38,seatZ-.22],[sx*.3,cushionY+.1,seatZ-.05]],.016,'#1c1e20',10);
@@ -1446,14 +1586,25 @@ export class Vehicle {
     p.add('paint',planGeo(W/2-.08,L-.15,.52,.14),0,.72,0);
     p.add('paintDark',planGeo(W/2-.16,L-.3,.3,.12),0,.34,0); // lower hull / waterline band
     p.add('plastic',planGeo(W/2-.2,L-.55,.05,.05),0,.84,0,0,0,0,1,1,1,C.white); // deck cap
-    // wood deck planks aft + bow deck
-    for(let i=0;i<5;i++)p.add('interior',BX(.36,.025,2.6),-.72+i*.36,.9,-1.55,0,0,0,1,1,1,i%2?C.wood:C.woodDark);
-    p.add('interior',BX(1.1,.025,1.5),0,.9,1.85,0,0,0,1,1,1,C.wood);
+    // wood deck planks aft (caulked seams, close tones — alternating
+    // wood/woodDark read as toy stripes) + bow planks stepped to the taper
+    // (the old 1.1x1.5 bow slab poked its corners out past the hull in air)
+    for(let i=0;i<5;i++)p.add('interior',BX(.34,.025,2.6),-.72+i*.36,.9,-1.55,0,0,0,1,1,1,i%2?'#7d6244':'#755a3e');
+    p.add('interior',BX(.34,.025,1.5),0,.9,1.8,0,0,0,1,1,1,'#7d6244');
+    for(const sx of[-1,1])p.add('interior',BX(.3,.025,1.05),sx*.33,.9,1.6,0,0,0,1,1,1,'#755a3e');
+    // Sheer-following tube points, subdivided along each plan edge: feeding
+    // CatmullRom the raw plan corners overshot +14cm outboard at the stern
+    // quarter (rail to x1.166, rub rail to x1.299 — past the 2.44m boat
+    // collision width, one side only) and 18cm aft of the transom.
+    const sheerPts=(halfW:number,len:number,y:number):[number,number,number][]=>{
+      const pp=plan(halfW,len),out:[number,number,number][]=[];
+      for(let i=0;i<pp.length;i++){const a=pp[i],b=pp[(i+1)%pp.length];
+        out.push([a[0],y,a[1]]);
+        for(const t of[.15,.5,.85])out.push([a[0]+(b[0]-a[0])*t,y,a[1]+(b[1]-a[1])*t]);}
+      out.push(out[0]); return out;
+    };
     // gunwale rail (tube following the sheer) + stanchions
-    const railPts:[number,number,number][]=[];
-    for(const [x,z] of plan(W/2-.14,L-.35))railPts.push([x,1.06,z]);
-    railPts.push(railPts[0]);
-    p.curve('metal',railPts,.022,C.chrome,32);
+    p.curve('metal',sheerPts(W/2-.14,L-.35,1.06),.022,C.chrome,32);
     for(const [x,z] of plan(W/2-.14,L-.35))p.tube('metal',[x,.87,z],[x,1.06,z],.013,C.steel,6);
     // console with windshield, wheel, gauges, throttle
     p.add('plastic',RB(1.05,.78,.62,.09),0,1.28,.55,-.1,0,0,1,1,1,'#c9c4b8');
@@ -1485,49 +1636,109 @@ export class Vehicle {
     p.add('metal',CY(.05,.05,.12,12),0,.16,-L/2-.6,Math.PI/2,0,0,1,1,1,C.gunmetal);
     // cleats, nav lights, anchor roller
     for(const sx of[-1,1]){
-      p.add('metal',RB(.2,.04,.05,.015),sx*(W/2-.3),.97,-2.6,0,0,0,1,1,1,C.chrome);
-      p.add(sx<0?'lensBrake':'lensAmber',RB(.07,.06,.12,.02),sx*(W/2-.22),1.0,2.2);
+      p.add('metal',RB(.2,.04,.05,.015),sx*(W/2-.3),.92,-2.6,0,0,0,1,1,1,C.chrome); // seated on deck, was floating 8cm
+      // nav light on the bow rail line (was x±.93/z2.2: 46cm outboard of
+      // the tapered bow, floating in air beside the hull)
+      p.add(sx<0?'lensBrake':'lensNav',RB(.07,.06,.12,.02),sx*.86,1.0,1.2); // r37 port red / starboard green (was amber, blinking with the indicator)
     }
-    p.add('metal',RB(.12,.06,.5,.02),0,.95,L/2-.15,0,0,0,1,1,1,C.steel);
-    // hull stripe + rub rail + hanging fenders + windshield frame + swim ladder
-    const stripePts:[number,number,number][]=[];
-    for(const [x,z] of plan(W/2-.02,L-.25))stripePts.push([x,.62,z]);
-    stripePts.push(stripePts[0]);
-    p.curve('paintDark',stripePts,.028,undefined,36);
+    p.add('metal',RB(.12,.06,.5,.02),0,.9,L/2-.22,0,0,0,1,1,1,C.steel); // anchor roller seated on bow deck
+    // rub rail on the hull's upper chamfer (y.78: chamfer surface sits at
+    // plan+.06 there; at the old y.62 the tube hovered 7-13cm off the slab
+    // side) + hanging fenders + windshield frame + swim ladder
+    p.curve('paintDark',sheerPts(W/2-.02,L-.25,.78),.028,undefined,36);
     for(const sx of[-1,1])for(const fz2 of[-1.6,.2]){
-      p.tube('plastic',[sx*(W/2-.12),1.04,fz2],[sx*(W/2+.02),.78,fz2],.008,C.rubber,6);
-      p.add('plastic',ELL(),sx*(W/2+.05),.58,fz2,0,0,0,.17,.42,.17,'#274b66');
+      p.tube('plastic',[sx*(W/2-.12),1.04,fz2],[sx*(W/2-.01),.78,fz2],.008,C.rubber,6);
+      // fender outer face x±1.215, inside the 2.44m collision width
+      // (was ±1.285: 6.5cm/side of fender clipped through piers)
+      p.add('plastic',ELL(),sx*(W/2-.01),.58,fz2,0,0,0,.15,.42,.17,'#274b66');
     }
     for(const sx of[-1,1])p.tube('metal',[sx*.53,1.68,.82],[sx*.53,2.0,.64],.018,C.chrome,8);
     p.add('plastic',RB(.5,.06,.3,.02),0,1.5,-L/2-.28,0,0,0,1,1,1,C.plastic); // outboard top vent
     for(let i=0;i<3;i++)p.add('plastic',BX(.4,.015,.04),0,1.53,-L/2-.38+i*.1,0,0,0,1,1,1,'#101214');
     for(const sx of[-1,1])p.tube('metal',[sx*.18,.75,-L/2-.05],[sx*.18,.15,-L/2-.18],.014,C.steel,8);
     for(let i=0;i<3;i++)p.tube('metal',[-.18,.62-i*.2,-L/2-.09-i*.04],[.18,.62-i*.2,-L/2-.09-i*.04],.012,C.steel,8);
-    this.plateMesh(0,.72,-L/2-.06,true,.5);
+    this.plateMesh(-.62,.72,-L/2-.06,true,.5); // offset on transom: centred plate sat inside the outboard cowling, invisible
     this.spot(0,1.5,1.2);
     this.finish(p);
   }
 
   // --------------------------------------------------------------------- API
+  /** Retint the two paint materials in place. Colour never reaches the
+   *  geometry (paint buckets have no vertex colours), so the old full
+   *  rebuild per recolour — re-merge paint shell, recreate every mesh/
+   *  material/wheel/plate, re-upload to GPU, ~3.6ms for a sedan on this
+   *  VM and more on the weak target machine — bought nothing. It also
+   *  reset dynamic visual state, which r23 then had to save/restore
+   *  around the rebuild; a retint cannot blink by construction. */
+  private retint(color:string){
+    this.color=color;
+    const c=muted(color);
+    (this.mats.paint as THREE.MeshPhysicalMaterial).color.copy(c);
+    (this.mats.paintDark as THREE.MeshPhysicalMaterial).color.copy(c).multiplyScalar(.55);
+  }
   setColor(color:string,force=false){
-    // Full rebuild per call: re-applying the same colour (every summon,
-    // every snapshot sync) rebuilt the whole vehicle for nothing.
-    if(!force&&color===this.color)return;
+    if(!force){ if(color!==this.color)this.retint(color); return; }
+    // force = explicit full rebuild (e.g. wheelStyle changed): state
+    // save/restore below keeps it from blinking (r23).
     this.color=color;
     const pos=this.group.position.clone(), rotY=this.group.rotation.y, rotZ=this.group.rotation.z;
+    // Rebuild used to reset all dynamic visual state: wheels snapped
+    // to angle 0, steered front wheels straightened, body pitch/roll
+    // zeroed and lit headlights/brake lenses went dark until the next
+    // updateVisual — a remote appearance sync on a moving car at night
+    // visibly blinked. LOD state reset too, so a far car regained its
+    // interior/trim/hi-rims for the frames before the hook refired.
+    // Same kind rebuilds the same counts, so index restore is exact.
+    const wheelRot=this.wheels.map(w=>w.rotation.x);
+    const frontQuat=this.frontWheels.map(f=>f.quaternion.clone());
+    const steerWheelQuat=this.steerWheel?.quaternion.clone();
+    const bodyRotX=this.body.rotation.x, bodyRotZ=this.body.rotation.z,
+      bodyY=this.body.position.y;
+    const lightState=this.headlights.map(l=>({visible:l.visible,
+      intensity:l.intensity,angle:l.angle}));
+    const brakeGlow=(this.mats.lensBrake as THREE.MeshStandardMaterial).emissiveIntensity;
+    const headGlow=(this.mats.lensHead as THREE.MeshStandardMaterial).emissiveIntensity;
+    const amberGlow=[(this.mats.lensAmberL as THREE.MeshStandardMaterial).emissiveIntensity,
+      (this.mats.lensAmberR as THREE.MeshStandardMaterial).emissiveIntensity];
+    const reverseGlow=(this.mats.lensReverse as THREE.MeshStandardMaterial).emissiveIntensity;
+    const lod={detailOn:this.detailOn,rimFar:this.rimFar,
+      castTier:this.castTier,trimOn:this.trimOn};
     this.teardown(); this.group.clear();
     this.wheels=[]; this.frontWheels=[]; this.brakeLights=[]; this.headlights=[];
     this.build();
     this.group.position.copy(pos); this.group.rotation.y=rotY; this.group.rotation.z=rotZ;
+    this.wheels.forEach((w,i)=>{if(wheelRot[i]!==undefined)w.rotation.x=wheelRot[i];});
+    this.frontWheels.forEach((f,i)=>{if(frontQuat[i])f.quaternion.copy(frontQuat[i]);});
+    if(this.steerWheel&&steerWheelQuat)this.steerWheel.quaternion.copy(steerWheelQuat);
+    this.body.rotation.x=bodyRotX; this.body.rotation.z=bodyRotZ;
+    this.body.position.y=bodyY;
+    this.headlights.forEach((l,i)=>{const s=lightState[i]; if(!s)return;
+      l.visible=s.visible; l.intensity=s.intensity; l.angle=s.angle;});
+    (this.mats.lensBrake as THREE.MeshStandardMaterial).emissiveIntensity=brakeGlow;
+    (this.mats.lensHead as THREE.MeshStandardMaterial).emissiveIntensity=headGlow;
+    (this.mats.lensAmberL as THREE.MeshStandardMaterial).emissiveIntensity=amberGlow[0];
+    (this.mats.lensAmberR as THREE.MeshStandardMaterial).emissiveIntensity=amberGlow[1];
+    (this.mats.lensReverse as THREE.MeshStandardMaterial).emissiveIntensity=reverseGlow;
+    this.detailOn=lod.detailOn; this.rimFar=lod.rimFar;
+    this.castTier=lod.castTier; this.trimOn=lod.trimOn;
+    for(const m of this.detailMeshes)m.visible=lod.detailOn;
+    for(const p of this.rimPairs){p.hi.visible=!lod.rimFar;p.lo.visible=lod.rimFar;}
+    for(const m of this.trimMeshes)m.visible=lod.trimOn;
+    for(const m of this.detailCasters)m.castShadow=lod.castTier===0;
+    for(const m of this.shellCasters)m.castShadow=lod.castTier<2;
   }
   setPlate(plate:string){const p=normalizePlate(plate)||'VD-2026';
-    if(p===this.plate)return;this.plate=p;this.setColor(this.color,true);}
-  /** Colour+plate in ONE rebuild (setColor then setPlate rebuilt twice);
-   *  no rebuild at all when neither changed. */
+    if(p===this.plate)return;this.plate=p;
+    // Swap the shared plate material on the existing plate meshes —
+    // a plate change used to force the same full rebuild as a recolour.
+    const mat=this.plateMaterial(p);
+    for(const m of this.plateMeshes)m.material=mat;}
+  /** Colour+plate applied in place (retint + plate-material swap);
+   *  nothing at all when neither changed. */
   setAppearance(color?:string,plate?:string){
     const c=color||this.color,p=plate===undefined?this.plate:(normalizePlate(plate)||'VD-2026');
-    if(c===this.color&&p===this.plate)return;
-    this.plate=p;this.setColor(c,true);}
+    if(c!==this.color)this.retint(c);
+    if(p!==this.plate)this.setPlate(p);}
   /** realLights caps how many headlamps are actual SpotLights (the rest
    *  stay emissive lenses only). Every visible SpotLight joins the
    *  fragment loop of EVERY standard material in the scene, so a night
@@ -1536,37 +1747,116 @@ export class Vehicle {
    *  own car keeps both beams; AI cars get one wider, brighter beam —
    *  indistinguishable past a few metres, half the light-loop cost. */
   updateVisual(dt:number,braking:boolean,lightsOn:boolean,realLights=2){
+    // One NaN dt/speed/steer (bad rAF diff, physics hiccup) poisoned
+    // clock + wheel/body rotation permanently: every later += kept
+    // NaN and the vehicle rendered with a NaN matrix (invisible).
+    if(!Number.isFinite(dt)||dt<0)dt=0;
+    // Bound the finite-but-absurd too: one huge dt (tab-resume diff
+    // reaching a caller that forgot its cap) spun wheels/clock to
+    // Infinity, and sin(Infinity) then NaN-poisoned body.position.y
+    // for good. 0.5s is the largest animDt any caller legitimately
+    // passes (Game's cap), so real motion is untouched.
+    dt=Math.min(dt,.5);
+    // Steer is normalized [-1,1] at every input path, but a garbage
+    // remote/traffic value of 3 leaned a bike 82 degrees (near flip)
+    // and yawed car front wheels 245 degrees. Speed likewise: visual
+    // spin/roll only ever need a margin over the spec top speed
+    // (upgrades/downhill), not an unbounded network number.
+    const speedCap=this.spec.maxSpeed*1.6+5;
+    const speed=Number.isFinite(this.speed)
+      ?THREE.MathUtils.clamp(this.speed,-speedCap,speedCap):0;
+    const steer=Number.isFinite(this.steer)
+      ?THREE.MathUtils.clamp(this.steer,-1,1):0;
+    realLights=Number.isFinite(realLights)
+      ?Math.max(0,Math.floor(realLights)):2;
     this.clock+=dt;
-    const spin=this.speed*dt/Math.max(.12,this.wheelRadius);
-    for(const w of this.wheels)w.rotation.x+=spin*(w.userData.spin??1);
-    const steerAngle=this.spec.wheels===2?.5:.42;
-    for(const f of this.frontWheels)f.rotation.y=(f.userData.baseYaw??0)+this.steer*steerAngle;
+    const spin=speed*dt/Math.max(.12,this.wheelRadius);
+    // Wrap the angle: unbounded rotation.x grows ~100rad/s at speed, so
+    // a long session carried a huge float into every wheel matrix.
+    for(const w of this.wheels)
+      w.rotation.x=(w.rotation.x+spin*(w.userData.spin??1))%(Math.PI*2);
+    // Car lock .38 (was .42): with the tyre face now flush with the arch
+    // lip, the steered front corner still swings ~11cm past the body side
+    // (mirror plane) — .42 put it 13cm+ out, clipping walls/other cars
+    // the spec-width collision said were clear while parking at full lock.
+    const steerAngle=this.spec.wheels===2?.5:.38;
+    for(const f of this.frontWheels){
+      const rake=f.userData.rake??0, yaw=(f.userData.baseYaw??0)+steer*steerAngle;
+      if(rake){ // rotate about the raked fork axis (0,cos,-sin), not vertical
+        _q.setFromAxisAngle(_p.set(0,Math.cos(rake),-Math.sin(rake)),yaw);
+        f.quaternion.copy(_q);
+      }else f.rotation.y=yaw;
+    }
+    // Steering wheel follows the same steer input (~2.3 rad at full
+    // lock, clockwise for a right turn as seen by the driver).
+    if(this.steerWheel)this.steerWheel.quaternion
+      .setFromAxisAngle(Vehicle.steerWheelAxis,steer*2.3);
+    const boat=this.spec.kind==='boat';
     const brakeMat=this.mats.lensBrake as THREE.MeshStandardMaterial;
-    brakeMat.emissiveIntensity=braking?2.4:.1;
+    // r37 boat: lensBrake is the port nav lamp — steady with the lights,
+    // not a brake lamp (braking lit it, cruising left it at .1).
+    brakeMat.emissiveIntensity=boat?(lightsOn?2.2:.12):braking?2.4:.1;
+    (this.mats.lensNav as THREE.MeshStandardMaterial).emissiveIntensity=
+      boat&&lightsOn?2.2:.12;
     const headMat=this.mats.lensHead as THREE.MeshStandardMaterial;
     headMat.emissiveIntensity=lightsOn?2.1:.08;
-    this.headlights.forEach((l,i)=>{
+    // r34 indicators: blink the turning side only (steer>0 = left, the
+    // A-key convention; driver seat x<0). Rolling turns and lane changes
+    // trigger at |steer|>.32, a held full lock at a junction also blinks
+    // standing still. 0.9s period, ~55% duty like a real flasher relay.
+    this.indicator=!boat&&((Math.abs(steer)>.32&&Math.abs(speed)>.4)||Math.abs(steer)>.62)
+      ?Math.sign(steer):0; // boats have no indicators: nav lamps stay steady
+    const blinkOn=(this.clock%.9)<.5;
+    (this.mats.lensAmberL as THREE.MeshStandardMaterial).emissiveIntensity=
+      this.indicator>0&&blinkOn?2.8:.16;
+    (this.mats.lensAmberR as THREE.MeshStandardMaterial).emissiveIntensity=
+      this.indicator<0&&blinkOn?2.8:.16;
+    this.reversing=speed<-.25;
+    (this.mats.lensReverse as THREE.MeshStandardMaterial).emissiveIntensity=
+      this.reversing?2.4:.05;
+    for(let i=0;i<this.headlights.length;i++){const l=this.headlights[i];
       const on=lightsOn&&i<realLights;
       // Single-beam mode compensates with a wider cone + more intensity
       // so the road pool keeps its size/brightness.
       const single=realLights===1&&this.headlights.length>1;
       l.intensity=on?(single?50:36):0;
       l.angle=single?.58:.47;
-      l.visible=on;});
+      l.visible=on;}
     // suspension: pitch under accel/brake, roll in corners, small road bob
-    const accel=dt>0?THREE.MathUtils.clamp((this.speed-this.prevSpeed)/dt,-16,16):0;
-    this.prevSpeed=this.speed;
+    const accel=dt>0?THREE.MathUtils.clamp((speed-this.prevSpeed)/dt,-16,16):0;
+    this.prevSpeed=speed;
     const bike=this.spec.wheels===2;
-    const targetPitch=THREE.MathUtils.clamp(-accel*.0032,-.04,.04);
-    const targetRoll=bike?0:this.steer*THREE.MathUtils.clamp(this.speed/22,-1,1)*.032;
+    // r37 bike brake dive: forks compress far more than car suspension
+    // (shared .04 cap read as a rigid plank under hard braking).
+    const targetPitch=boat?0
+      :THREE.MathUtils.clamp(-accel*(bike?.0052:.0032),bike?-.07:-.04,bike?.07:.04);
+    const targetRoll=bike||boat?0:steer*THREE.MathUtils.clamp(speed/22,-1,1)*.032;
     const ease=1-Math.exp(-dt*6);
-    this.body.rotation.x+=(targetPitch-this.body.rotation.x)*ease;
-    this.body.rotation.z+=(targetRoll-this.body.rotation.z)*ease;
-    const road=Math.sin(this.clock*(7+Math.abs(this.speed)*1.1))*Math.min(.011,Math.abs(this.speed)*.00055);
-    const idle=bike&&Math.abs(this.speed)<.6?Math.sin(this.clock*43)*.0016:0;
-    this.body.position.y=road+idle;
+    if(boat){
+      // r37 wave field: a moored boat sat dead still (heave/pitch/roll
+      // all 0 at rest, 13mm road-bob at cruise). Spatial phase so a
+      // row of moored boats does not bob in sync; amplitude fades as
+      // the hull planes, bow rises with speed, heel in a turn.
+      const ph=this.clock*1.05+this.group.position.x*.16+this.group.position.z*.11;
+      const k=THREE.MathUtils.clamp(Math.abs(speed)/14,0,1);
+      const pitchT=Math.cos(ph)*.016*(1-.5*k)
+        -(speed>0?.03*k:-.012*k)-accel*.0012;
+      const rollT=Math.sin(ph*.83+2.1)*.022*(1-.45*k)+steer*k*.07;
+      this.body.rotation.x+=(pitchT-this.body.rotation.x)*ease;
+      this.body.rotation.z+=(rollT-this.body.rotation.z)*ease;
+      this.body.position.y=Math.sin(ph)*.042*(1-.55*k)
+        +Math.sin(ph*2.7+1.3)*.008*(.4+k); // chop on the swell
+    }else{
+      this.body.rotation.x+=(targetPitch-this.body.rotation.x)*ease;
+      this.body.rotation.z+=(targetRoll-this.body.rotation.z)*ease;
+      const road=Math.sin(this.clock*(7+Math.abs(speed)*1.1))*Math.min(.011,Math.abs(speed)*.00055);
+      const idle=bike&&Math.abs(speed)<.6?Math.sin(this.clock*43)*.0016:0;
+      this.body.position.y=road+idle;
+    }
     this.group.rotation.z=bike
-      ?THREE.MathUtils.lerp(this.group.rotation.z,-this.steer*Math.min(1,Math.abs(this.speed)/18)*.48,dt*5)
+      // signed speed: reversing leans a touch the other way, not into
+      // the steer like forward cornering (r37)
+      ?THREE.MathUtils.lerp(this.group.rotation.z,-steer*THREE.MathUtils.clamp(speed/18,-.3,1)*.48,Math.min(1,dt*5)) // dt up to .5 (animDt cap): factor 2.5 overshot lean past target to the other side
       :0;
   }
   /**
@@ -1579,22 +1869,36 @@ export class Vehicle {
   seatPosition(seat:number,out=new THREE.Vector3()){
     const driver=seat===0;
     switch(this.spec.kind){
-      case 'bicycle': return out.set(0,.61,-.3);
-      case 'motorbike': return out.set(0,driver?.485:.555,driver?-.08:-.62);
-      case 'scooter': return out.set(0,driver?.44:.51,driver?-.05:-.6);
-      case 'sportbike': return out.set(0,driver?.52:.6,driver?-.18:-.68);
-      case 'dirtbike': return out.set(0,driver?.59:.65,driver?-.12:-.62);
-      case 'boat': return out.set(driver?-.42:.42,.9,-.55);
-      case 'sedan': return out.set(driver?-.42:.42,.0,.02);
-      case 'hatchback': return out.set(driver?-.42:.42,.05,.02);
-      case 'suv': return out.set(driver?-.44:.44,.26,.19);
-      case 'pickup': return out.set(driver?-.44:.44,.3,.42);
-      case 'sportscar': return out.set(driver?-.42:.42,-.12,-.14);
-      case 'supercar': return out.set(driver?-.42:.42,-.2,-.14);
-      case 'truck': return out.set(driver?-.46:.46,.68,1.15);
-      case 'delivery': return out.set(driver?-.46:.46,.58,.64);
+      case 'bicycle': out.set(0,.61,-.3); break;
+      case 'motorbike': out.set(0,driver?.485:.555,driver?-.08:-.62); break;
+      case 'scooter': out.set(0,driver?.44:.51,driver?-.05:-.6); break;
+      case 'sportbike': out.set(0,driver?.52:.6,driver?-.18:-.68); break;
+      case 'dirtbike': out.set(0,driver?.59:.65,driver?-.12:-.62); break;
+      case 'boat': out.set(driver?-.42:.42,.9,-.55); break;
+      case 'sedan': out.set(driver?-.42:.42,.0,.02); break;
+      case 'hatchback': out.set(driver?-.42:.42,.05,.02); break;
+      case 'suv': out.set(driver?-.44:.44,.26,.19); break;
+      case 'pickup': out.set(driver?-.44:.44,.3,.42); break;
+      case 'sportscar': out.set(driver?-.42:.42,-.12,-.14); break;
+      case 'supercar': out.set(driver?-.42:.42,-.2,-.14); break;
+      case 'truck': out.set(driver?-.46:.46,.68,1.15); break;
+      case 'delivery': out.set(driver?-.46:.46,.58,.64); break;
+      default: out.set(0,0,0);
     }
-    return out.set(0,0,0);
+    // r37: the rider anchor must ride the visual body. A leaning bike
+    // left the pelvis up to 25 cm sideways off the saddle (seat offset
+    // was yaw-only while the group rolls); a bobbing boat heaved the
+    // cushion through the sitter. Rotate/offset the anchor with the
+    // same lean/heave the meshes get. At rest both are 0: unchanged.
+    if(this.spec.wheels===2&&this.group.rotation.z){
+      const lz=this.group.rotation.z,c=Math.cos(lz),sn=Math.sin(lz);
+      const x=out.x*c-out.y*sn; out.y=out.x*sn+out.y*c; out.x=x;
+    }else if(this.spec.kind==='boat'){
+      out.y+=this.body.position.y
+        +Math.sin(this.body.rotation.z)*out.x
+        -Math.sin(this.body.rotation.x)*out.z;
+    }
+    return out;
   }
   private teardown(){
     this.ownGeos.forEach(g=>g.dispose()); this.ownGeos=[];
