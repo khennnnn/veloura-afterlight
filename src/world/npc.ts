@@ -67,6 +67,136 @@ const tor = (r: number, t: number, rad: number, tub: number, arc = Math.PI * 2) 
 const lathe = (pts: [number, number][], seg: number) =>
   cached(`l${seg}|${pts.flat().join(',')}`, () => new THREE.LatheGeometry(pts.map(p => new THREE.Vector2(p[0], p[1])), seg));
 
+// r38 baked vertex-colour shading on a cloned shared template (merge
+// keeps baked colours when Part.c is ''): strand stripes / cloth
+// folds with zero extra triangles or draw calls — the flat one-colour
+// hair back and smooth lathe sleeve were the remaining clay reads.
+// Cached per (template, colour, pattern); patterns are pure functions
+// of template-local coords, so LODs agree.
+const bakedCache = new WeakMap<THREE.BufferGeometry, Map<string, THREE.BufferGeometry>>();
+function baked(base: THREE.BufferGeometry, hex: string, key: string,
+  fn: (x: number, y: number, z: number) => number): THREE.BufferGeometry {
+  let byKey = bakedCache.get(base);
+  if (!byKey) { byKey = new Map(); bakedCache.set(base, byKey); }
+  const ck = hex + '|' + key;
+  let g = byKey.get(ck); if (g) return g;
+  g = base.clone();
+  const pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+  const c = new THREE.Color(hex);
+  for (let i = 0; i < pos.count; i++) {
+    const f = fn(pos.getX(i), pos.getY(i), pos.getZ(i));
+    col.set([c.r * f, c.g * f, c.b * f], i * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  byKey.set(ck, g); return g;
+}
+// Hair strands on unit-sphere templates: vertical stripe columns
+// (x-frequency, no atan2 seam), a sheen band on the back, tips a
+// shade darker than the crown.
+const hairStrand = (x: number, y: number, z: number): number => {
+  const stripe = Math.pow(0.5 + 0.5 * Math.sin(x * 13 - y * 2.5), 1.5);
+  const sheen = z < 0 ? 0.36 * Math.exp(-((y - 0.28) ** 2) / 0.07) : 0;
+  return 0.72 + 0.50 * stripe + sheen + 0.10 * y; // strong enough to read on near-black hair
+};
+// r55 shaped hair templates: the crown/fall sphere segments ended on
+// one straight horizontal hairline and the long-hair strands on
+// ellipsoid points (visual-r55c/before npc-longhair/npc-back: helmet
+// fringe ruler, black pointed curtain). Clone + displace the edge
+// rows only, bake strand colours, cache per (template, colour, mode):
+// 0 draw, 0 tri. mode 'line': front hairline arches + sweeps diagonal
+// with scallops, sides lift; mode 'hem': strand tip flattened blunt
+// with a staggered edge and fuller lower third; mode 'fall': side
+// fall tip blunted and tucked.
+export const NPC_R55_FIT = {
+  hairlineArch: 0.075, hairlineSweep: 0.085, hairlineScallop: 0.020,
+  hemFlatY: -0.80, capPhi: 1.26, capBrimRx: 0.084, capBrimRz: 0.074,
+  capBrimShade: 0.60, glassesRx: 1.12, glassesRy: 0.78, glassesTube: 0.0016,
+  strapLen: 0.36, strapY: 0.355, strapTiltZ: 0.10,
+} as const;
+const shapedCache = new WeakMap<THREE.BufferGeometry, Map<string, THREE.BufferGeometry>>();
+export function shapedHair(base: THREE.BufferGeometry, hex: string,
+  mode: 'line' | 'hem' | 'fall', sweep = 1): THREE.BufferGeometry {
+  let byKey = shapedCache.get(base);
+  if (!byKey) { byKey = new Map(); shapedCache.set(base, byKey); }
+  const ck = `${hex}|${mode}|${sweep}`;
+  let g = byKey.get(ck); if (g) return g;
+  g = base.clone();
+  const pos = g.attributes.position, col = new Float32Array(pos.count * 3);
+  const c = new THREE.Color(hex);
+  // Edge row = lowest y present in the template (crown/fall segment).
+  let yMin = 1; for (let i = 0; i < pos.count; i++) yMin = Math.min(yMin, pos.getY(i));
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    if (mode === 'line') {
+      const a = Math.atan2(x, z); // 0 = front
+      const w = Math.max(0, Math.min(1, (yMin + 0.42 - y) / 0.42)) ** 1.5;
+      const front = Math.max(0, Math.cos(a)) ** 1.5;
+      y += w * (front * (NPC_R55_FIT.hairlineArch * Math.cos(a * 1.35)
+        + NPC_R55_FIT.hairlineSweep * Math.sin(a) * sweep
+        + NPC_R55_FIT.hairlineScallop * Math.sin(a * 9 + 1.7))
+        + 0.055 * Math.abs(Math.sin(a))); // sides lift off the ears
+      const tuck = 1 - 0.05 * w * front; x *= tuck; z *= tuck;
+    } else if (mode === 'hem') {
+      const low = Math.max(0, Math.min(1, (-y - 0.25) / 0.75));
+      x *= 1 + 0.22 * low * low; // fuller lower third, no ellipsoid point
+      const floor = NPC_R55_FIT.hemFlatY + 0.10 * x * x + 0.035 * Math.sin(x * 14 + 0.8);
+      if (y < floor) y = floor + (y - floor) * 0.18; // blunt staggered hem
+    } else {
+      const low = Math.max(0, Math.min(1, (-y - 0.2) / 0.8));
+      x *= 1 - 0.18 * low; // taper to the jaw
+      const floor = -0.86 + 0.16 * x * x;
+      if (y < floor) y = floor + (y - floor) * 0.25;
+    }
+    pos.setXYZ(i, x, y, z);
+    const f = hairStrand(x, y, z) * (mode === 'hem' ? 1.20 : 1); // r55b back strands separated in backlight, not one black slab
+    col.set([c.r * f, c.g * f, c.b * f], i * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  byKey.set(ck, g); return g;
+}
+// r55 cap panel seams baked into the dome (one flat colour read as a
+// plastic bowl, npc-face): 6 panels, seam lines + lighter front panel.
+const capPanel = (x: number, y: number, z: number): number => {
+  const a = Math.atan2(x, z);
+  const seam = Math.abs(Math.cos(a * 3)) ** 18;
+  return 1.02 - 0.30 * seam + 0.07 * Math.max(0, Math.cos(a)) * Math.max(0, y);
+};
+// r55 glasses frame squarish-oval: perfect torus circles read googly
+// even at the right height (npc-longhair). Push diagonal corners out.
+const glassesCache = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+function shapedGlasses(base: THREE.BufferGeometry): THREE.BufferGeometry {
+  let g = glassesCache.get(base); if (g) return g;
+  g = base.clone();
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i);
+    const a = Math.atan2(y, x);
+    const k = 1 + 0.15 * Math.abs(Math.sin(2 * a)) ** 3;
+    pos.setXY(i, x * k, y * (2 - k) * 0.96 + y * 0.04);
+  }
+  g.computeVertexNormals();
+  glassesCache.set(base, g); return g;
+}
+// Sleeve folds on lathe templates (metre coords): 4 soft vertical
+// folds twisting slightly down the arm + two crease bands above the
+// hem/elbow. Integer fold count keeps the atan2 seam continuous.
+const sleeveFold = (x: number, y: number, z: number): number => {
+  const fold = 0.5 + 0.5 * Math.sin(Math.atan2(z, x) * 4 + y * 14);
+  const crease = Math.exp(-((y + 0.145) ** 2) / 0.00035)
+    + 0.7 * Math.exp(-((y + 0.10) ** 2) / 0.0005);
+  return 0.88 + 0.18 * fold - 0.08 * Math.min(1, crease);
+};
+
+// r44 apron cloth folds on cylinder-arc templates (local x/z on the
+// shell radius): soft vertical folds + hem shading, so the apron
+// stops reading as one flat pale board. Zero extra triangles.
+const apronFold = (x: number, y: number, z: number): number => {
+  const th = Math.atan2(x, z);
+  const fold = 0.5 + 0.5 * Math.sin(th * 9 + 1.3 + y * 2.0);
+  return 0.76 + 0.36 * fold + 0.06 * Math.min(1, Math.max(-1, y * 6));
+};
+
 // Merge transformed, vertex-coloured parts into one geometry (one draw call).
 const flatCache = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
 function mergeParts(parts: Part[]): THREE.BufferGeometry {
@@ -120,18 +250,24 @@ const clothTex = (() => { // original procedural weave: grain + seams, multiplie
   for (let i = 0; i < 14; i++) { c.fillStyle = `rgba(96,88,76,${0.008 + rnd() * 0.014})`;
     c.beginPath(); c.ellipse(rnd() * 256, rnd() * 256, 14 + rnd() * 42, 8 + rnd() * 22, rnd() * 3, 0, 7); c.fill(); }
   const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(3, 3); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
-const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, bumpMap: clothTex ?? null, bumpScale: 0.35, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+  t.repeat.set(5, 5); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })();
+const clothMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, bumpMap: clothTex ?? null, bumpScale: 0.12, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
+// Limb segments are closed lathes/spheres with outward normals (verified
+// radial dot ~0.93); only torso shells (apron/vest/skirt arcs) and hair
+// caps are open surfaces that need DoubleSide. Rendering every arm/leg
+// double-sided rasterised the far side of ~8 of 11 meshes per near NPC
+// for nothing — on a weak GPU that is pure fragment cost in a crowd.
+const clothSolidMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: clothTex ?? null, bumpMap: clothTex ?? null, bumpScale: 0.12, roughness: 0.95, metalness: 0 });
 const paintMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.22 });
 const wheelMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.3 });
 const glassMat = new THREE.MeshStandardMaterial({ color: '#243845', roughness: 0.14, metalness: 0.3 });
-const headlightMat = new THREE.MeshStandardMaterial({ color: '#e8e2c8', roughness: 0.25, emissive: '#ffedb8', emissiveIntensity: 0.12 });
+const headlightMat = new THREE.MeshStandardMaterial({ color: '#c9d2d0', roughness: 0.25, emissive: '#ffedb8', emissiveIntensity: 0.12 }); // r56 cooler/duller lens (warm white oval read as an egg in daylight)
 
 // Face texture per (skin tone, gender), shared by every near-LOD NPC.
 // SphereGeometry puts +Z (character forward) at u=0.25, canvas top at crown.
 const faceMatCache = new Map<string, THREE.MeshStandardMaterial>();
-function faceMaterial(skin: string, female: boolean, variant = 0): THREE.MeshStandardMaterial {
-  const key = skin + (female ? 'f' : 'm') + variant;
+function faceMaterial(skin: string, female: boolean, variant = 0, elder = false): THREE.MeshStandardMaterial {
+  const key = skin + (female ? 'f' : 'm') + variant + (elder ? 'e' : ''); // r55 age lines elder-only: variant-2 forehead wrinkles aged young NPCs (npc-longhair)
   let mat = faceMatCache.get(key); if (mat) return mat;
   const cv = document.createElement('canvas'); cv.width = 512; cv.height = 256;
   const c = cv.getContext('2d')!;
@@ -144,8 +280,8 @@ function faceMaterial(skin: string, female: boolean, variant = 0): THREE.MeshSta
   const eyeDx = [28, 25, 31][variant];
   const browLift = [0, 3, -2][variant];
   const noseW = [6, 7.5, 5][variant];
-  const mouthW = [14, 16, 12][variant];
-  const aged = variant === 2;
+  const mouthW = [17, 19, 15][variant] + NPC_FACE_FIT.mouthWBoost; // r47 wider still: dot mouth at 2-3m
+  const aged = elder; // r55 variant is a proportion family, not an age
   const grad = c.createLinearGradient(0, 60, 0, 256);
   grad.addColorStop(0, 'rgba(255,255,255,0.10)'); grad.addColorStop(0.55, 'rgba(0,0,0,0)');
   grad.addColorStop(1, 'rgba(60,30,15,0.20)'); // jaw/neck shading
@@ -169,7 +305,7 @@ function faceMaterial(skin: string, female: boolean, variant = 0): THREE.MeshSta
     sh(cx + sd * 52, 102, 26, 34, 0.20);   // temple hollow
     sh(cx + sd * 40, 144, 24, 20, aged ? 0.22 : 0.16);  // cheek hollow
     sh(cx + sd * 34, 184, 30, 26, 0.12);  // jaw shadow
-    sh(cx + sd * eyeDx, 110, 20, 12, 0.18);  // eye socket
+    sh(cx + sd * eyeDx, 110, 20, 12, 0.26);  // r53 deeper socket: features floated on one flat tone (painted mask, npc-face)
   }
   // Male stubble / female lip tint variant; age lines on variant 2.
   if (!female && variant === 1) {
@@ -190,44 +326,92 @@ function faceMaterial(skin: string, female: boolean, variant = 0): THREE.MeshSta
   for (const s of [-1, 1]) {
     const ex = cx + s * eyeDx;
     // brow: straight, slightly angled — adult, not arched-cartoon
-    c.strokeStyle = dark; c.lineWidth = female ? 4.5 : aged ? 5 : 6; c.lineCap = 'round';
+    c.strokeStyle = dark; c.lineWidth = female ? NPC_FACE_FIT.browW : aged ? 4.2 : 4.8; c.lineCap = 'round'; // r47 thinner: 6px brow = painted stripe
     c.beginPath(); c.moveTo(ex - s * 15, 104 - browLift);
     c.quadraticCurveTo(ex, 98 - browLift - (variant === 1 ? 2 : 0), ex + s * 15, 102 - browLift); c.stroke();
     // eye: small almond, iris partly under the upper lid (a full round
     // iris + white ring is the painted-doll stare), lid shadow on top
-    c.fillStyle = 'rgba(214,202,188,0.92)';
-    c.beginPath(); c.ellipse(ex, 119, 10, 4.0, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = NPC_FACE_FIT.eyeWhite; // r47 dimmer/smaller white: bright disc = googly doll eye
+    c.beginPath(); c.ellipse(ex, 119, NPC_FACE_FIT.eyeRx, NPC_FACE_FIT.eyeRy, 0, 0, Math.PI * 2); c.fill();
     c.fillStyle = variant === 1 ? '#241408' : '#33200f';
-    c.beginPath(); c.arc(ex, 119.6, 4.4, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.arc(ex, 119.6, NPC_FACE_FIT.irisR, 0, Math.PI * 2); c.fill(); // r47 iris fills more of the almond, less white ring
     c.fillStyle = '#120b06'; c.beginPath(); c.arc(ex, 119.6, 2.1, 0, Math.PI * 2); c.fill();
     c.fillStyle = 'rgba(255,255,255,0.8)'; c.beginPath(); c.arc(ex + 1.4, 118.4, 1.1, 0, Math.PI * 2); c.fill();
-    c.fillStyle = 'rgba(90,58,40,0.35)';
-    c.beginPath(); c.ellipse(ex, 115.5, 11, 3.2, 0, Math.PI, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(90,58,40,0.5)'; // r47 lid shadow covers iris top, no stare
+    c.beginPath(); c.ellipse(ex, 115.5, 11, 3.6, 0, Math.PI, Math.PI * 2); c.fill();
     c.strokeStyle = dark; c.lineWidth = 2.6;
     c.beginPath(); c.ellipse(ex, 119, 11.5, 5, 0, Math.PI * 1.08, Math.PI * 1.92); c.stroke();
     if (female) { c.lineWidth = 1.6; c.beginPath(); c.moveTo(ex + s * 11, 117); c.lineTo(ex + s * 15, 114); c.stroke(); }
-    // cheek shading / faint blush
-    c.fillStyle = female ? `rgba(190,110,90,${variant === 1 ? 0.22 : 0.16})` : 'rgba(120,70,45,0.10)';
-    c.beginPath(); c.ellipse(cx + s * 36, 141, 15, 9, 0, 0, Math.PI * 2); c.fill();
+    // cheek shading / faint blush: r38 radial falloff — the flat
+    // ellipse was a hard-edged sticker circle on every close-up.
+    const cg = c.createRadialGradient(cx + s * 36, 141, 2, cx + s * 36, 141, 18);
+    cg.addColorStop(0, female ? `rgba(190,110,90,${variant === 1 ? 0.20 : 0.15})` : 'rgba(120,70,45,0.11)');
+    cg.addColorStop(1, 'rgba(190,110,90,0)');
+    c.fillStyle = cg;
+    c.beginPath(); c.ellipse(cx + s * 36, 141, 18, 11, 0, 0, Math.PI * 2); c.fill();
   }
-  // nose: soft bridge shadow + nostrils, no outline cartoon
-  c.strokeStyle = soft; c.lineWidth = 3;
-  c.beginPath(); c.moveTo(cx - 4, 126); c.quadraticCurveTo(cx - 6, 140, cx - 5, 146); c.stroke();
-  c.strokeStyle = 'rgba(255,230,205,0.35)'; c.lineWidth = 4;
-  c.beginPath(); c.moveTo(cx + 1, 124); c.quadraticCurveTo(cx + 1, 138, cx, 145); c.stroke();
+  // nose: soft bridge shadow + nostrils, no outline cartoon.
+  // r29: the 0.35-alpha highlight stroke read as a straight white stick
+  // down the face in every close-up; keep it a faint plane change.
+  c.strokeStyle = 'rgba(70,42,28,0.38)'; c.lineWidth = 2.4;
+  c.beginPath(); c.moveTo(cx - 4, 128); c.quadraticCurveTo(cx - 6, 140, cx - 5, 146); c.stroke();
+  // r38 mirrored fainter bridge shadow: one-sided shading read as a
+  // scratch beside the nose, not a plane change.
+  c.strokeStyle = 'rgba(70,42,28,0.20)'; c.lineWidth = 2.0;
+  c.beginPath(); c.moveTo(cx + 5, 128); c.quadraticCurveTo(cx + 7, 140, cx + 6, 146); c.stroke();
+  c.strokeStyle = `rgba(255,230,205,${NPC_FACE_FIT.noseHiAlpha})`; c.lineWidth = 2.2; // r47 nose highlight was a white stick
+  c.beginPath(); c.moveTo(cx + 1, 128); c.quadraticCurveTo(cx + 1, 138, cx, 143); c.stroke();
   c.fillStyle = 'rgba(90,50,32,0.28)';
   c.beginPath(); c.ellipse(cx, 152, noseW + 4, 4, 0, 0, Math.PI * 2); c.fill(); // under-nose shadow
   c.fillStyle = soft;
   for (const s of [-1, 1]) { c.beginPath(); c.ellipse(cx + s * noseW, 149, 3.4, 2.2, 0, 0, Math.PI * 2); c.fill(); }
+  // r38 nose-wing shadow + soft tip highlight (radial falloff, no
+  // hard shapes): the painted nose was two nostril dots on a flat
+  // plane; the geometry ridge in headGeometry carries the profile.
+  for (const s of [-1, 1]) {
+    const wg = c.createRadialGradient(cx + s * (noseW + 4), 147, 1, cx + s * (noseW + 4), 147, 8);
+    wg.addColorStop(0, 'rgba(90,50,32,0.20)'); wg.addColorStop(1, 'rgba(90,50,32,0)');
+    c.fillStyle = wg;
+    c.beginPath(); c.ellipse(cx + s * (noseW + 4), 147, 8, 6, 0, 0, Math.PI * 2); c.fill();
+  }
+  const tg = c.createRadialGradient(cx, 144, 1, cx, 144, 7);
+  tg.addColorStop(0, 'rgba(255,232,208,0.20)'); tg.addColorStop(1, 'rgba(255,232,208,0)');
+  c.fillStyle = tg;
+  c.beginPath(); c.ellipse(cx, 144, 7, 6, 0, 0, Math.PI * 2); c.fill();
   // mouth: muted lips, closed, slight width
-  c.fillStyle = female ? `rgba(158,84,78,${variant === 1 ? 0.95 : 0.9})` : 'rgba(140,88,76,0.85)';
-  c.beginPath(); c.ellipse(cx, 165, mouthW + (female ? 1 : 0), female ? 4.6 : aged ? 3.2 : 3.8, 0, 0, Math.PI * 2); c.fill();
+  c.fillStyle = female ? `rgba(158,84,78,${variant === 1 ? 0.82 : 0.78})` : 'rgba(140,88,76,0.76)'; // r55 softer lip fill: hard ellipse read painted-on
+  c.beginPath(); c.ellipse(cx, 165, mouthW + (female ? 1 : 0), female ? 4.0 : aged ? 3.2 : 3.5, 0, 0, Math.PI * 2); c.fill();
   c.strokeStyle = 'rgba(90,45,40,0.7)'; c.lineWidth = 1.8;
   c.beginPath(); c.moveTo(cx - mouthW, 165); c.quadraticCurveTo(cx, 167, cx + mouthW, 165); c.stroke();
+  // r50 face planes: philtrum + under-lip shadow + chin highlight +
+  // lower-lid line. The feature set floated on one flat tone at
+  // conversational distance (painted-mask read, npc-face 1920).
+  c.strokeStyle = 'rgba(90,50,32,0.22)'; c.lineWidth = 2;
+  for (const s of [-1, 1]) {
+    c.beginPath(); c.moveTo(cx + s * 3, 154); c.lineTo(cx + s * 3.5, 161); c.stroke();
+    c.strokeStyle = 'rgba(90,50,32,0.30)';
+    c.beginPath(); c.ellipse(cx + s * eyeDx, 121, 10, 4.6, 0, Math.PI * 0.15, Math.PI * 0.85); c.stroke();
+    c.strokeStyle = 'rgba(90,50,32,0.22)';
+  }
+  const ulg = c.createRadialGradient(cx, 174, 1, cx, 174, 16);
+  ulg.addColorStop(0, 'rgba(90,50,32,0.20)'); ulg.addColorStop(1, 'rgba(90,50,32,0)');
+  c.fillStyle = ulg; c.beginPath(); c.ellipse(cx, 174, 16, 7, 0, 0, Math.PI * 2); c.fill();
+  // r53 cheekbone highlight + mouth-corner shadow: the mid-face was
+  // one uninterrupted tone temple->jaw at conversational distance.
+  for (const s of [-1, 1]) {
+    const cbg = c.createRadialGradient(cx + s * 38, 132, 1, cx + s * 38, 132, 16);
+    cbg.addColorStop(0, 'rgba(255,232,208,0.14)'); cbg.addColorStop(1, 'rgba(255,232,208,0)');
+    c.fillStyle = cbg; c.beginPath(); c.ellipse(cx + s * 38, 132, 16, 8, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(90,50,32,0.30)';
+    c.beginPath(); c.ellipse(cx + s * (mouthW + 2), 166, 2.6, 1.8, 0, 0, Math.PI * 2); c.fill();
+  }
+  const chg = c.createRadialGradient(cx, 188, 1, cx, 188, 18);
+  chg.addColorStop(0, 'rgba(255,232,208,0.16)'); chg.addColorStop(1, 'rgba(255,232,208,0)');
+  c.fillStyle = chg; c.beginPath(); c.ellipse(cx, 188, 18, 10, 0, 0, Math.PI * 2); c.fill();
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-  mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.58, metalness: 0 });
-  mat.envMapIntensity = 0.35;
+  mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.74, metalness: 0 }); // r13: 0.58/env0.35 = glossy painted doll face at 2-4m
+  mat.envMapIntensity = 0.16;
   faceMatCache.set(key, mat);
   return mat;
 }
@@ -244,6 +428,14 @@ function headGeometry(w: number, h: number, jawK = 0.30): THREE.BufferGeometry {
       const jaw = Math.max(0, Math.min(1, (-y - 0.08) / 0.72)); // 0 cheek -> 1 chin
       x *= 1 - jawK * jaw * jaw;
       z *= 1 - 0.16 * jaw * jaw;
+      // r38 cheekbone plane + nose ridge: the painted face sat on a
+      // smooth ellipsoid, so profile/3-4 views had no nose at all
+      // and cheeks were one uninterrupted curve temple->jaw. UVs
+      // untouched, so the painted features stay registered and now
+      // wrap the ridge they depict. +~5mm nose at head z-scale.
+      x *= 1 + 0.018 * Math.exp(-((y + 0.02) ** 2) / 0.05); // 0.03 pushed the cheek through the ear/hair fall
+      if (z > 0) z += 0.055 * Math.exp(-((y + 0.16) ** 2) / 0.028)
+        * Math.exp(-(x * x) / 0.018);
       if (z > 0) z += 0.05 * Math.exp(-((y + 0.86) ** 2) / 0.02) * Math.exp(-(x * x) / 0.08); // chin
       if (z > 0) z -= 0.035 * Math.exp(-((y - 0.30) ** 2) / 0.03); // brow plane settle
       if (y > 0.55) y = 0.55 + (y - 0.55) * 0.94; // crown not a dome
@@ -266,6 +458,64 @@ function nameTag(name: string): THREE.Sprite {
 }
 
 // ---------------------------------------------------------------- NPC model
+/** r44 apron fit: shell bands hug the torso profile (front offset in
+ * metres, arc half-angle in radians). The old fixed-radius bib
+ * (arc ±0.46, R 0.148-0.160) was a pale board narrower than the
+ * chest, and on broad/chesty builds the torso lathe poked through
+ * its middle, splitting it into two floating scallop pieces
+ * (screenshots/visual-r44b/before/npc-apron.png). */
+export const APRON_FIT = {
+  bibOffset: 0.015, skirtOffset: 0.011,
+  bibArc: 0.70, skirtArc: 1.08, tieArc: 1.15,
+  palette: ['#cdbb9c', '#a8b39a', '#93a7b8', '#c49a7c', '#b3a284', '#d8c8ab'],
+  // r47: the 5 tiled bands stepped in arc/offset/shade at every seam
+  // and read as stacked armour tiers (1920 npc-apron). One continuous
+  // shell: arc/offset ease bib->skirt over the rows, one base colour,
+  // fold shading only. shellRows x 14 cols = 252 tri vs 140 band tri.
+  shellRows: 9, shellTopY: 0.52, shellBotY: -0.11,
+} as const;
+/** r47 NPC face/sit fit constants (pinned by character-r47 test):
+ * painted eyes were white googly discs + a white nose stick; sit
+ * knee gap showed background through the joint. */
+export const NPC_FACE_FIT = {
+  eyeWhite: 'rgba(196,180,164,0.92)', eyeRx: 9.5, eyeRy: 3.2, irisR: 4.6, // r55 wider almond: near-round eye + circle frame = googly
+  browW: 3.2, noseHiAlpha: 0.08, mouthWBoost: 3,
+} as const;
+export const NPC_SIT_FIT = {
+  kneeFillR: 0.053, kneeFillY: 0.050, // r50 flatter fill: 0.060 ringed the standing knee
+  sitShoulder: 0.32, sitElbow: 0.48, // r47b fill 0.058 scalloped standing knees; forearm 73deg was palm-up tray
+} as const;
+/** r48 leg profile fit: trouser shin was a near-uniform tube
+ *  (r .061 knee -> .053 hem) under a straight-taper thigh, so the
+ *  leg read as two stacked pipes with a ring at the knee. Calf
+ *  bulge + hem taper + narrower knee, same lathe point counts. */
+export const NPC_LEG_FIT = {
+  pantsThighKneeR: 0.058, pantsCalfR: 0.056, pantsHemR: 0.045, pantsShinTopR: 0.058, // r51 shin top = thigh knee radius: mismatched lathes intersected in a scalloped ring
+} as const;
+/** r50 NPC fit (visual-r50b/before 1920): cap dome was swallowed by
+ * the hair crown (same top height) leaving a red visor band on a
+ * black bob; work hands hung at thigh height palm-up; dress leg
+ * swung through the skirt front (skirt front z .168 < leg .228);
+ * knee fill sphere ringed the joint like a boot top. */
+export const NPC_R50_FIT = {
+  capDomeRx: 0.100, capDomeRy: 0.090, capDomeY: 0.174, // r55 narrower/flatter/higher: r53 dome still a bowl over the brows (npc-face); top dy+.264 kept
+  workShoulderBase: 0.44, workShoulderReach: 0.20,
+  workElbowBase: 0.44, workElbowReach: 0.14,
+  skirtHemLongR: 0.216, skirtHemShortR: 0.232, skirtZ: 0.92,
+  kneeFillY: 0.050, kneeFillZ: 0.010,
+} as const;
+/** r53 NPC fit (visual-r53a/before 1920): cap brim merged into the
+ * dome as one red bowl and black fringe patches poked through it;
+ * apron neck straps buried in the torso showed only pale end-cap
+ * ellipses on the chest (same for the collar gap crescents);
+ * glasses sat 15mm above the eye line; sleep hands hung at the
+ * thighs. All reshapes/pose params: 0 draw, 0 tri (LOD0 pins). */
+export const NPC_R53_FIT = {
+  capBrimY: 0.196, capBrimTilt: 0.36, capBrimShade: 0.60, // r55 longer/darker peak, seated at the dome edge
+  apronStrapY: 0.498, apronStrapZ: 0.096, apronStrapTilt: -0.62,
+  collarTopR: 0.056, collarBotR: 0.092, collarY: 0.558,
+  glassesY: 0.140, sleepElbow: 0.88, sleepShoulder: 0.10, sleepYaw: 0.48, // r56 hands hovered z .30-.40: upper arm hangs, forearm folds up to the belly (hand y rel hips >= .02, z ~.26)
+} as const;
 type HairStyle = 'short' | 'sidepart' | 'bun' | 'ponytail' | 'long' | 'buzz' | 'bob' | 'fringe';
 type Look = { female?: boolean; hair: HairStyle; hairColor: string; pants: string; hat?: 'conical' | 'cap' | 'bucket'; hatColor?: string;
   dress?: boolean; shorts?: boolean; apron?: boolean; vest?: boolean; backpack?: string; longSleeve?: boolean;
@@ -379,6 +629,7 @@ class LightNPC {
   private detail: 'full' | 'ambient';
   private t: number; private phase: number;
   private walkAmt = 0; private sitAmt = 0; private exAmt = 0; private sleepAmt = 0; private workAmt = 0;
+  private eatAmt = 0; private vendor = false; // r37 lunch-eat pose / stall-serve pose
   private waveAmt = 0; private smoothSpeed = 1.3;
   private sitSpread = 0.1; private sitLean = 0; private sitArmAsym = 0;
   private sitKneeAsym = 0; private tapSide = 0; private tapAmp = 0;
@@ -390,9 +641,12 @@ class LightNPC {
   private bellyK = 1; private chestK = 1; private stanceK = 1;
   seatY = 0.5; // world seat-top height when sitting (set by NPCSystem)
   private heroHidden = false;
+  umbrella: THREE.Mesh | null = null; // r34 rain umbrella (near/mid LOD)
+  private umbrellaAmt = 0;
 
   constructor(def: NPCDef, idx: number, opts: { detail?: 'full' | 'ambient'; seed?: number } = {}) {
     this.detail = opts.detail ?? 'full';
+    this.vendor = /bán|tiểu thương|chủ sạp|chủ quán|thợ may/i.test(def.job); // i: jobs are capitalised ('Tiểu thương', 'Chủ quán')
     const seedRng = rngFrom(hashSeed(opts.seed ?? 20261217, def.id, idx));
     this.t = seedRng() * 20; this.phase = seedRng() * 6;
     this.idleStance = 0.01 + seedRng() * 0.10;
@@ -433,11 +687,17 @@ class LightNPC {
       const female = r() < 0.48;
       const hairs: HairStyle[] = female ? ['bun', 'ponytail', 'long', 'bob', 'bob'] : ['short', 'sidepart', 'buzz', 'fringe', 'fringe'];
       const job = def.job;
-      const port = /cảng|kiểm hàng|bốc xếp|container/.test(job);
-      const vendor = /bán|tiểu thương|chủ sạp|chủ quán|thợ may/.test(job);
-      const beach = /biển|ngư dân|câu cá|tắm biển/.test(job);
-      const farmer = /nông dân|làm vườn|chăn nuôi/.test(job);
-      const retiree = /hưu trí|bà |ông /.test(job);
+      // r42 i on all four (r38 fixed only vendor): capitalised jobs
+      // 'Kiểm hàng'/'Bốc xếp' got no port vest, 'Ngư dân' no beach
+      // shorts/hat, 'Nông dân' no conical hat, 'Hưu trí' no elder
+      // look — the lowercase alternatives only matched mid-string.
+      const port = /cảng|kiểm hàng|bốc xếp|container/i.test(job);
+      const vendor = /bán|tiểu thương|chủ sạp|chủ quán|thợ may/i.test(job); // r38 i: capitalised jobs ('Tiểu thương', 'Chủ sạp báo') never matched, so ambient vendors got no apron (1/16, via 'bánh'); r37 fixed only the serve-pose regex
+      const beach = /biển|ngư dân|câu cá|tắm biển/i.test(job);
+      const farmer = /nông dân|làm vườn|chăn nuôi/i.test(job);
+      // Word-boundary: bare /ông / also matches inside 'Nông dân'
+      // and 'Công nhân cảng', ageing every farmer/port worker.
+      const retiree = /hưu trí|(^|\s)(bà|ông)\s/i.test(job);
       return {
         female, hair: pick(hairs),
         hairColor: retiree && r() < 0.6 ? pick(['#8a8378', '#9a938a', '#6e6258'])
@@ -494,7 +754,10 @@ class LightNPC {
     this.group.add(this.hips);
     this.headPivot.position.set(0, 0.585, 0); this.hips.add(this.headPivot);
     for (const s of [-1, 1]) {
-      const sh = new THREE.Group(); sh.position.set(s * 0.188 * (look.broad ?? 1), 0.498 + (s > 0 ? 1 : -1) * (this.armAsym - 1) * 0.02, 0); this.hips.add(sh);
+      // r35 female pivot inset to 0.144: at 0.154 it sat on the narrower
+      // female torso surface edge (male torso is ~15mm wider), so the
+      // whole sleeve hung outside the shoulder slope as a column.
+      const sh = new THREE.Group(); sh.position.set(s * (f ? 0.144 : 0.154) * (look.broad ?? 1), 0.488 + (s > 0 ? 1 : -1) * (this.armAsym - 1) * 0.02, 0); this.hips.add(sh); // r21 pivot in/down: cap dome merged into torso slope, not a puff column at collar height
       const el = new THREE.Group(); el.position.y = -0.30; sh.add(el);
       const lh = new THREE.Group(); lh.position.set(s * 0.095 * this.stanceK, -0.02, 0); this.hips.add(lh);
       const kn = new THREE.Group(); kn.position.y = -0.42; lh.add(kn);
@@ -507,37 +770,74 @@ class LightNPC {
 
     const broad = look.broad ?? 1;
     const torsoParts = (level: number): Part[] => {
-      const seg = [15, 11, 8][level], rad = [8, 6, 6][level];
+      const seg = [19, 12, 8][level], rad = [8, 6, 6][level]; // r13 15-seg hem scalloped against pelvis sphere
       // Hem below the pelvis top (untucked lower still): the old hem ended
       // at the belt and left a dark pelvis sphere reading as underwear.
       const hemY = look.dress ? 0.02 : look.untucked || look.shorts ? -0.105 : -0.018;
-      const hemR = look.untucked || look.shorts ? 0.170 : 0.154;
+      const hemR = look.untucked || look.shorts ? 0.186 : 0.154; // r24 A-line hem clears thigh tops
       const bk = this.bellyK, ck = this.chestK;
+      // r21 shoulder slope: outer top points raised/widened so the torso
+      // silhouette reaches the sleeve centre at cap height (~0.53) and
+      // falls in one trap line to the collar — the old profile narrowed
+      // away under the cap, leaving a notch + separate puff column.
+      const loose = look.untucked || look.shorts; // r24 hip point stays wide, else thigh tops notch through the shirt front-side
       const prof: [number, number][] = f
-        ? [[hemR * bk, hemY], [0.156 * bk, 0.06], [0.122 * (0.6 + bk * 0.4), 0.20], [0.136 * ck, 0.30], [0.154 * ck, 0.40], [0.152 * ck, 0.47], [0.118, 0.54], [0.064, 0.585]]
-        : [[(hemR - 0.004) * bk, hemY], [0.150 * bk, 0.06], [0.136 * (0.6 + bk * 0.4), 0.20], [0.152 * ck, 0.31], [0.172 * ck, 0.42], [0.166 * ck, 0.48], [0.130, 0.54], [0.066, 0.585]];
+        ? [[hemR * bk, hemY], loose ? [0.174 * bk, -0.01] : [0.152 * bk, 0.06], [0.117 * (0.6 + bk * 0.4), 0.20], [0.131 * ck, 0.30], [0.150 * ck, 0.40], [0.152 * ck, 0.47], [0.152, 0.518], [0.122, 0.552], [0.034, 0.590]] // r53 top ring buried in neck (annulus gap showed skin crescents); r35 shoulder point reaches sleeve cap
+        : [[(hemR - 0.004) * bk, hemY], loose ? [0.170 * bk, -0.01] : [0.147 * bk, 0.06], [0.131 * (0.6 + bk * 0.4), 0.20], [0.149 * ck, 0.31], [0.168 * ck, 0.42], [0.166 * ck, 0.48], [0.154, 0.525], [0.120, 0.558], [0.034, 0.590]]; // r53 top ring buried in neck, as female profile
       const parts: Part[] = [
         P(lathe(prof, seg), shirt, M(0, 0, 0, 0, 0, 0, (f ? 1.02 : 1.08) * broad, 1, 0.72)),
-        P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, look.shorts ? -0.05 : -0.02, 0, 0, 0, 0, f ? 0.166 : 0.162, look.shorts ? 0.11 : 0.085, 0.105)),
-        P(cyl(0.050, 0.060, 0.11, rad), skin, M(0, 0.60, 0, 0, 0, 0, 1, 1, 0.92)), // neck + traps below
+        P(sph(rad + 2, rad - 1), look.dress ? shirt : pants, M(0, look.shorts ? -0.045 : -0.012, look.shorts ? -0.008 : -0.012, 0, 0, 0, f ? 0.158 : 0.154, look.shorts ? 0.105 : 0.090, look.shorts ? 0.098 : 0.092)), // r26 flatter/raised: sphere front bulged below belt as dark underwear triangle
+        // crotch bridge: pelvis sphere bottom left a black triangular hole
+        // between the thigh tops in every front lineup
+        P(sph(7, 5), look.dress ? shirt : pants, M(0, -0.035, -0.028, 0, 0, 0, 0.052, 0.050, 0.045)), // r26 tucked back between thighs
+        P(cyl(0.052, 0.070, 0.09, rad * 2, true), shade(skin, 0.72), M(0, 0.588, 0, 0, 0, 0, 1, 1, 0.92)), // neck r50 wider; r53 open-ended 2x segs = same tri, no cap disc
+        // trapezius slope shirt->neck: bare cylinder neck on a tube torso
+        // was the mannequin read; this fills the collar gap
+        P(sph(7, 5), shirt, M(0, 0.552, -0.004, 0, 0, 0, (f ? 0.124 : 0.118) * broad, 0.038, 0.082)), // r35 female trap reaches inset sleeve dome; r21 wider: trap fill reaches sleeve cap, no collar notch
       ];
       // Sloped shoulder caps, elongated down the arm — the old 0.074 balls
       // read as balloon sleeves / doll deltoids in every lineup shot.
       // Deltoid cap must bridge torso->arm pivot (0.208*broad) and cover
       // the top of the upper arm: the old small cap left a bare skin ball
       // (cold-shoulder) in every lineup shot.
-      for (const sd of [-1, 1]) parts.push(P(sph(rad, rad - 2), shirt,
-        M(sd * 0.168 * broad, 0.470, 0, 0, 0, sd * -0.38, 0.062, 0.074, 0.056))); // deltoid mass over the arm pivot, not a pointed wing
+      // r21: no additive shoulder part. Ellipsoid/capsule yokes were
+      // tried this round and both read as epaulette pads/knobs in the
+      // gate close-up (intersection seam on a flat-lit lathe). The fix
+      // that survived visual review is in the profiles themselves:
+      // broader torso shoulder line above + sleeve/arm caps lowered and
+      // slimmed + pivot pulled in/down, so the sleeve meets the torso
+      // slope instead of standing as a puff column to collar height.
+      // (Cloth fold ribs also tried/removed: scratch-slit read.)
       if (look.dress) {
         const hem = look.longSkirt ? -0.52 : -0.32;
-        const skirt: [number, number][] = [[look.longSkirt ? 0.205 : 0.222, hem],
-          [0.196, hem + 0.18], [0.172, -0.02], [0.148, 0.10]];
-        parts.push(P(lathe(skirt, seg), skirtC, M(0, 0, 0, 0, 0, 0, 1, 1, 0.82)));
-        parts.push(P(cyl(0.146, 0.150, 0.035, seg, true), shirtDark, M(0, 0.10, 0, 0, 0, 0, 1, 1, 0.78))); // waist seam
-        if (level < 2) parts.push(P(cyl(look.longSkirt ? 0.207 : 0.224, look.longSkirt ? 0.209 : 0.226, 0.028, seg, true),
-          shade(skirtC, 0.82), M(0, hem + 0.02, 0, 0, 0, 0, 1, 1, 0.82))); // hem band
-      } else if (level < 2 && !look.untucked && !look.shorts) {
-        parts.push(P(cyl(0.160, 0.163, 0.042, seg, true), '#3a2e24', M(0, -0.005, 0, 0, 0, 0, broad, 1, 0.76))); // belt
+        const skirt: [number, number][] = [[look.longSkirt ? NPC_R50_FIT.skirtHemLongR : NPC_R50_FIT.skirtHemShortR, hem],
+          [0.208, hem + 0.18], [0.190, -0.02], [0.152, 0.10]]; // r50 hem/z widened: swinging leg front z .228 pierced the .168 skirt front in walk shot
+        parts.push(P(lathe(skirt, seg), skirtC, M(0, 0, 0, 0, 0, 0, 1, 1, NPC_R50_FIT.skirtZ)));
+        parts.push(P(cyl(0.146, 0.150, 0.032, seg, true), shirtDark, M(0, 0.10, 0, 0, 0, 0, 1, 1, 0.78))); // waist seam
+        if (level < 2) {
+          parts.push(P(cyl(look.longSkirt ? 0.218 : 0.234, look.longSkirt ? 0.220 : 0.236, 0.028, seg, true),
+            shade(skirtC, 0.82), M(0, hem + 0.02, 0, 0, 0, 0, 1, 1, NPC_R50_FIT.skirtZ))); // hem band
+          // r13 pleat folds: the lathe skirt was one smooth cone (traffic-
+          // cone dress in the plaza crop). Eight slim fold ribs following
+          // the skirt slope, alternating shade, merged into the torso mesh
+          // (no new draw call) so light breaks down the skirt like cloth.
+          const hemR = look.longSkirt ? NPC_R50_FIT.skirtHemLongR : NPC_R50_FIT.skirtHemShortR;
+          const tilt = Math.atan2(hemR - 0.148, 0.10 - hem);
+          for (let k = 0; k < 8; k++) {
+            const ang = (k / 8) * Math.PI * 2 + 0.39;
+            const rMid = (hemR + 0.148) / 2 - 0.002;
+            parts.push(P(cap(0.0075, 0.10 - hem - 0.07, 5),
+              shade(skirtC, k % 2 ? 0.83 : 0.92), // r26 softer: 0.72 ribs read as scratch slits
+              M(Math.sin(ang) * rMid, (hem + 0.10) / 2, Math.cos(ang) * rMid * NPC_R50_FIT.skirtZ,
+                -Math.cos(ang) * tilt, 0, Math.sin(ang) * tilt)));
+          }
+        }
+      }
+      if (level < 2 && (look.untucked || look.shorts) && !look.dress)
+        parts.push(P(cyl(hemR * bk * 1.016, hemR * bk * 1.022, 0.026, seg, true), shade(shirt, 0.92), // r26 slim hem band: 42mm roll read as dress bell
+          M(0, hemY + 0.013, 0, 0, 0, 0, (f ? 1.02 : 1.08) * broad, 1, 0.72))); // hem band covers scalloped lathe/thigh intersection
+      if (!look.dress && level < 2 && !look.untucked && !look.shorts) {
+        parts.push(P(cyl(0.152, 0.155, 0.034, seg, true), '#3a2e24', M(0, -0.005, 0, 0, 0, 0, broad, 1, 0.74))); // r26 belt hugs waist, was a barrel ring
       }
       if (look.backpack) {
         parts.push(P(sph(rad + 2, rad), look.backpack, M(0, 0.28, -0.160, 0.05, 0, 0, 0.140, 0.195, 0.082))); // rounded pack body
@@ -547,26 +847,121 @@ class LightNPC {
           // Straps hug the chest and roll over the shoulder (the old flat
           // slabs floated 3cm in front of the shirt like ribbons).
           for (const sd of [-1, 1]) {
-            parts.push(P(cap(0.020, 0.21, 6), shade(look.backpack, 0.82), M(sd * 0.102 * broad, 0.33, 0.104, 0.07, -sd * 0.08, sd * 0.04, 1, 1, 0.5)));
-            parts.push(P(cap(0.019, 0.09, 6), shade(look.backpack, 0.82), M(sd * 0.120 * broad, 0.505, 0.006, 1.30, 0, sd * 0.06, 1, 1, 0.55)));
+            parts.push(P(cap(0.017, NPC_R55_FIT.strapLen, 6), shade(look.backpack, 0.90), M(sd * 0.103 * broad, NPC_R55_FIT.strapY, 0.102, -0.08, -sd * 0.10, sd * NPC_R55_FIT.strapTiltZ, 0.95, 1, 0.30))); // r55 top buried in shoulder slope + diagonal run: rounded knob above shoulder, vertical ribbon (npc-longhair)
+            // r29 lower webbing: the chest strap used to end mid-belly as
+            // a free rounded ribbon tip floating off the shirt. Real
+            // straps run from the adjuster back around the waist side
+            // into the pack; this segment wraps back and its tip buries
+            // in the waist ellipse (merged part, no new draw call).
+            // r32 shorter/lateral route + adjuster buckle at the junction:
+            // the r29 segment slashed diagonally across the shirt front
+            // and entered it at hem height as a pointed dagger tip.
+            parts.push(P(cap(0.014, 0.13, 6), shade(look.backpack, 0.84), M(sd * 0.142 * broad, 0.100, 0.020, 0.85, 0, sd * 0.08, 0.95, 1, 0.35)));
+            parts.push(P(box(), '#33302c', M(sd * 0.117 * broad, 0.168, 0.0945, -0.06, 0, sd * NPC_R55_FIT.strapTiltZ, 0.026, 0.020, 0.009))); // r55 buckle on the strap axis at its lower end: black tag floated beside the pointed tip
           } // padded straps: rounded, narrower, ends tucked — never flat plates
         }
       }
       if (look.tote && level < 2) { // shoulder tote at the hip, strap to shoulder
-        parts.push(P(sph(rad + 1, rad - 1), look.tote, M(0.222, -0.06, 0.01, 0, 0, -0.05, 0.048, 0.125, 0.135))); // soft bag body, not a box
-        parts.push(P(cap(0.013, 0.46, 5), shade(look.tote, 0.82), M(0.158, 0.29, 0.068, 0.04, 0, 0.40, 1, 1, 0.5)));
+        parts.push(P(sph(rad + 1, rad - 1), look.tote, M(0.208, -0.055, 0.01, 0, 0, -0.06, 0.050, 0.078, 0.094))); // r29 shorter/less egg, seated on the hip; r26 flatter tote
+        // r32 lid + zip line + clasp on the outer face: the plain oval
+        // read as a smooth egg with no opening or hardware.
+        // r35 lid inset inside the body silhouette (was wider than the
+        // body at lid height: a mushroom-cap overhang), zip/clasp flush
+        // on the outer face instead of floating proud of it.
+        parts.push(P(sph(8, 6), shade(look.tote, 0.88), M(0.208, 0.013, 0.01, 0, 0, -0.06, 0.040, 0.013, 0.076))); // lid band
+        parts.push(P(box(), shade(look.tote, 0.70), M(0.247, 0.012, 0.01, 0, 0, -0.06, 0.005, 0.006, 0.118))); // zip line
+        parts.push(P(box(), '#4a4038', M(0.250, -0.010, 0.01, 0, 0, -0.06, 0.006, 0.021, 0.025))); // clasp
+        // r29 strap tip buried in the bag top and top end at the shoulder
+        // pivot: the r26 strap stopped ~11mm short of the bag surface, a
+        // rod ending in mid-air beside the skirt in the close-up.
+        parts.push(P(cap(0.008, 0.52, 5), shade(look.tote, 0.80), M(0.192, 0.245, 0.015, 0.04, 0, 0.14, 1.35, 1, 0.42))); // top buried at shoulder slope, no tab poking above it
       }
       if (look.scarf && level < 2)
         parts.push(P(cyl(0.080, 0.090, 0.075, 10, true), look.scarf, M(0, 0.545, 0, 0.06, 0, 0, 1, 1, 0.86)));
       if (look.stripe && level < 2 && !look.apron && !look.vest)
-        parts.push(P(cyl(0.166, 0.170, 0.05, seg, true), look.stripe, M(0, 0.37, 0, 0, 0, 0, (f ? 1.0 : 1.06) * broad, 1, 0.74)));
+        parts.push(P(cyl(f ? 0.156 : 0.164, f ? 0.160 : 0.168, 0.046, seg, true), look.stripe, M(0, 0.37, 0, 0, 0, 0, (f ? 1.0 : 1.06) * broad, 1, 0.72))); // r26 stripe hugs torso, was a barrel band on female builds
       if (look.apron && level < 2) {
-        // Curved front shell (cylinder arc, theta 0 = +z front) hugging the
-        // torso ellipse — flat boxes read as a board strapped to the chest.
-        parts.push(P(cyl(0.152, 0.176, 0.48, 10, true, -0.82, 1.64), '#e2d6be', M(0, 0.10, 0, 0, 0, 0, broad, 1, 0.76)));
-        parts.push(P(cyl(0.148, 0.156, 0.22, 10, true, -0.60, 1.20), '#ece1ca', M(0, 0.42, 0, 0, 0, 0, broad, 1, 0.76)));
-        parts.push(P(cyl(0.158, 0.160, 0.035, seg, true), '#d0bf9e', M(0, 0.16, 0, 0, 0, 0, broad, 1, 0.76))); // waist tie
-        if (level === 0) parts.push(P(cyl(0.178, 0.182, 0.10, 8, true, -0.48, 0.96), '#d0bf9e', M(0, -0.02, 0, 0, 0, 0, broad, 1, 0.76))); // pocket arc
+        // r44 apron rebuilt as profile-hugging bands: each band's
+        // radius derives from the torso lathe profile at its height
+        // (+offset), so chesty/broad builds no longer poke through
+        // the bib middle (the two floating scallop pieces in the
+        // before shot) and the skirt follows belly->hip->thigh
+        // instead of hanging as a straight board. Bib widened
+        // (±0.46 -> ±0.62) with neck straps to the collar, skirt
+        // wraps the sides (±1.08), waist tie wraps to a side knot
+        // with hanging tails, colour varies per vendor (one pale
+        // cream board on everyone read as a placard). Fold shading
+        // baked, all merged: +~70 tri, no new draw call.
+        const apronC = APRON_FIT.palette[hashSeed(def.id, 'apron') % APRON_FIT.palette.length];
+        const rAt = (y: number): number => {
+          if (y <= prof[0][1]) return prof[0][0];
+          for (let i = 1; i < prof.length; i++) {
+            if (y <= prof[i][1]) {
+              const [r0, y0] = prof[i - 1], [r1, y1] = prof[i];
+              return r0 + (r1 - r0) * ((y - y0) / Math.max(1e-6, y1 - y0));
+            }
+          }
+          return prof[prof.length - 1][0];
+        };
+        const shellR = (y: number, off: number) => (rAt(y) * 0.72 + off) / 0.78;
+        const aseg = level === 0 ? 14 : 10;
+        // r47 one continuous shell (was 5 tiled bands stepping in
+        // arc/offset/shade at each seam = stacked armour tiers).
+        // Arc eases bib->skirt and offset bib->skirt over the rows;
+        // one base colour, apronFold vertex shading only. Bib top
+        // ends at y 0.52: higher and the trapezius sphere pokes
+        // through the shell centre as a scalloped collar.
+        {
+          const rows = APRON_FIT.shellRows, cols = aseg;
+          const pos: number[] = [], col: number[] = [], uv: number[] = [], idx: number[] = [];
+          const base = new THREE.Color(apronC);
+          for (let r = 0; r <= rows; r++) {
+            const t = r / rows; // 0 top -> 1 hem
+            const y = APRON_FIT.shellTopY + (APRON_FIT.shellBotY - APRON_FIT.shellTopY) * t;
+            const ease = t * t * (3 - 2 * t);
+            const arc = APRON_FIT.bibArc + (APRON_FIT.skirtArc - APRON_FIT.bibArc) * ease;
+            const off = APRON_FIT.bibOffset + (APRON_FIT.skirtOffset - APRON_FIT.bibOffset) * ease;
+            const R = shellR(y, off);
+            for (let cIdx = 0; cIdx <= cols; cIdx++) {
+              const th = -arc + (cIdx / cols) * arc * 2;
+              const x = Math.sin(th) * R, z = Math.cos(th) * R;
+              pos.push(x, y, z); uv.push(cIdx / cols, t);
+              const f = (0.94 + (apronFold(x, y, z) - 0.94) * 1.45) * (1 - 0.07 * t); // r47b stronger fold contrast: shell read as flat board
+              col.push(base.r * f, base.g * f, base.b * f);
+            }
+          }
+          for (let r = 0; r < rows; r++) for (let cIdx = 0; cIdx < cols; cIdx++) {
+            const a0 = r * (cols + 1) + cIdx, b0 = a0 + cols + 1;
+            idx.push(a0, b0, a0 + 1, a0 + 1, b0, b0 + 1);
+          }
+          const shell = new THREE.BufferGeometry();
+          shell.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+          shell.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+          shell.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+          shell.setIndex(idx); shell.computeVertexNormals();
+          parts.push(P(shell, '', M(0, 0, 0, 0, 0, 0, broad, 1, 0.78)));
+        }
+        // Neck straps: bib top corners up to the collar sides.
+        // r47 tucked in/back: ends poked out beside the neck as two
+        // coloured dashes in every face close-up.
+        for (const sd of [-1, 1])
+          parts.push(P(cap(0.0075, 0.075, 4), shade(apronC, 0.88), // r53b top end buried under the slope, strap shows on the bib only
+            M(sd * 0.042 * broad, NPC_R53_FIT.apronStrapY, NPC_R53_FIT.apronStrapZ, NPC_R53_FIT.apronStrapTilt, 0, sd * 0.16, 1, 1, 0.45))); // r53 strap runs bib-front (z~.11) up-back to the collar: z .058 buried it in the torso, only pale end-cap ellipses showed on the chest
+        // Waist tie wraps the sides to a knot + two hanging tails.
+        const tieR = shellR(0.16, APRON_FIT.skirtOffset + 0.004);
+        parts.push(P(cyl(tieR, tieR, 0.034, aseg, true, -APRON_FIT.tieArc, APRON_FIT.tieArc * 2),
+          shade(apronC, 0.82), M(0, 0.16, 0.002, 0, 0, 0, broad, 1, 0.78)));
+        const knotX = Math.sin(APRON_FIT.tieArc) * tieR * broad;
+        const knotZ = Math.cos(APRON_FIT.tieArc) * tieR * 0.78;
+        parts.push(P(sph(5, 4), shade(apronC, 0.8), M(knotX, 0.16, knotZ, 0, 0, 0, 0.02, 0.016, 0.016)));
+        for (const [dx, rz] of [[0.012, 0.25], [-0.014, -0.18]] as const)
+          parts.push(P(cap(0.008, 0.09, 4), shade(apronC, 0.85),
+            M(knotX + dx, 0.095, knotZ + 0.004, 0.1, 0, rz, 1, 1, 0.4)));
+        if (level === 0) { // pocket follows the skirt shell, stitched shade
+          const pkR = shellR(-0.02, APRON_FIT.skirtOffset + 0.008);
+          parts.push(P(baked(cyl(pkR, pkR * 1.01, 0.09, 10, true, -0.5, 1.0), shade(apronC, 0.9), 'apronfold', apronFold),
+            '', M(0, -0.02, 0, 0, 0, 0, broad, 1, 0.78)));
+        }
       }
       if (look.vest) {
         const vestC = '#b85f28';
@@ -574,21 +969,21 @@ class LightNPC {
         else {
           // Curved shells front+back with side gaps (armholes); flat panels
           // read as cardboard sandwich boards.
-          parts.push(P(cyl(0.164, 0.172, 0.44, 10, true, -0.98, 1.96), vestC, M(0, 0.30, 0, 0, 0, 0, broad, 1, 0.76)));
-          parts.push(P(cyl(0.164, 0.172, 0.44, 10, true, Math.PI - 0.98, 1.96), vestC, M(0, 0.30, 0, 0, 0, 0, broad, 1, 0.76)));
+          parts.push(P(cyl(0.156, 0.164, 0.44, 10, true, -0.88, 1.76), vestC, M(0, 0.30, 0, 0, 0, 0, broad, 1, 0.76))); // r26 vest wraps torso, was a flat sandwich board
+          parts.push(P(cyl(0.156, 0.164, 0.44, 10, true, Math.PI - 0.88, 1.76), vestC, M(0, 0.30, 0, 0, 0, 0, broad, 1, 0.76)));
           if (level === 0) for (const y of [0.20, 0.38]) {
-            parts.push(P(cyl(0.170, 0.172, 0.028, 10, true, -0.98, 1.96), '#c8ccd0', M(0, y, 0, 0, 0, 0, broad, 1, 0.76)));
-            parts.push(P(cyl(0.170, 0.172, 0.028, 10, true, Math.PI - 0.98, 1.96), '#c8ccd0', M(0, y, 0, 0, 0, 0, broad, 1, 0.76)));
+            parts.push(P(cyl(0.162, 0.164, 0.026, 10, true, -0.88, 1.76), '#c8ccd0', M(0, y, 0, 0, 0, 0, broad, 1, 0.76)));
+            parts.push(P(cyl(0.162, 0.164, 0.026, 10, true, Math.PI - 0.88, 1.76), '#c8ccd0', M(0, y, 0, 0, 0, 0, broad, 1, 0.76)));
           }
         }
       }
       if (level === 0 && !look.apron && !look.vest) {
-        parts.push(P(cyl(0.072, 0.088, 0.045, 14, true), shirtDark, M(0, 0.565, 0, 0, 0, 0, 1, 1, 0.85))); // collar
+        parts.push(P(cyl(NPC_R53_FIT.collarTopR, NPC_R53_FIT.collarBotR, 0.036, 14, true), shirtDark, M(0, NPC_R53_FIT.collarY, 0, 0, 0, 0, 1, 1, 0.80))); // r53 slope flange: narrow ring left two skin crescents where the shoulder slope fell away diagonal (npc-face); r26 low collar, was a turtleneck ring
         if (!look.dress) {
-          parts.push(P(box(), shade(shirt, 0.86), M(0, 0.40, 0.120, -0.05, 0, 0, 0.013, 0.27, 0.006))); // placket, tone-on-tone
-          for (const y of [0.31, 0.40, 0.49]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.128 - Math.abs(y - 0.40) * 0.05, 0, 0, 0, 0.0075, 0.0075, 0.004)));
-          if (idx % 2 === 0) parts.push(P(box(), shade(shirt, 0.88), M(-0.088 * broad, 0.415, 0.110, -0.06, 0.30, 0, 0.060, 0.068, 0.008))); // chest pocket
-          if (!look.untucked) parts.push(P(box(), '#8a8f94', M(0, -0.005, 0.122, 0, 0, 0, 0.046, 0.032, 0.010))); // buckle
+          parts.push(P(box(), shade(shirt, 0.96), M(0, 0.445, 0.118, -0.05, 0, 0, 0.008, 0.16, 0.004))); // r26 short placket: full-length strip read as a scratch slit
+          for (const y of [0.40, 0.49]) parts.push(P(sph(6, 5), '#2c2622', M(0, y, 0.124 - Math.abs(y - 0.40) * 0.05, 0, 0, 0, 0.0062, 0.0062, 0.0035)));
+          if (idx % 2 === 0) parts.push(P(box(), shade(shirt, 0.90), M(-0.084 * broad, 0.415, 0.104, -0.06, 0.34, 0, 0.046, 0.052, 0.005))); // chest pocket
+          if (!look.untucked) parts.push(P(box(), '#6d7276', M(0, -0.005, 0.112, 0, 0, 0, 0.034, 0.024, 0.007))) // r24 smaller/darker: was a bright plate at crotch height; // buckle
         }
       }
       return parts;
@@ -598,21 +993,40 @@ class LightNPC {
       const theta = { short: 1.80, sidepart: 1.86, bun: 2.0, ponytail: 1.96, long: 2.46, buzz: 1.54, bob: 2.14, fringe: 1.84 }[look.hair];
       // Hairline sits lower/forward than before: the old cap left a tall
       // bare forehead that read as a helmet on a mannequin head.
-      const hairM = M(0, dy + 0.139, -0.004, -0.16, 0, this.hairSweep * 0.03, 0.098 * this.hairVol, (look.hair === 'long' ? 0.130 : 0.117) * this.hairVol, 0.106);
+      const hairM = M(0, dy + 0.131, -0.002, -0.24, 0, this.hairSweep * 0.055, 0.098 * this.hairVol, (look.hair === 'long' ? 0.130 : 0.117) * this.hairVol, 0.106); // r53 diagonal hairline: sweep .03/tilt -.21 left one straight fringe ruler (npc-face)
       const parts: Part[] = [ // crown cap + back/side fall, leaving the face open
-        P(sph(w, 4, 0, Math.PI * 2, 0, 1.24), hairC, hairM),
-        P(sph(w, 5, Math.PI / 2 + 0.80, Math.PI * 2 - 1.60, 1.02, theta - 1.02), hairC, hairM),
+        // r50 under a cap the crown is omitted: hair top (dy+.248)
+        // matched the cap dome top (dy+.247) and swallowed it,
+        // leaving a red visor band on a black bob (npc-lineup).
+        ...(look.hat === 'cap' ? [] : [P(shapedHair(sph(w, 4, 0, Math.PI * 2, 0, 1.24), hairC, 'line', this.hairSweep), '', hairM)]), // r55 arched/swept hairline, was one straight ruler (npc-longhair)
+        // r38 strand stripes + sheen baked into the back fall: one
+        // flat dark shell was a solid helmet slab from behind.
+        P(shapedHair(sph(w, 5, Math.PI / 2 + 0.80, Math.PI * 2 - 1.60, 1.02, (look.hat === 'cap' ? Math.min(theta, 1.50) : theta) - 1.02), hairC, 'line', this.hairSweep), '', hairM), // r55 under a cap the fall stops higher (black side rectangles, npc-face); edge shaped like the crown
       ];
-      if (look.hair === 'bun') parts.push(P(sph(9, 7), hairC, M(0, dy + 0.242, -0.070, 0, 0, 0, 0.050, 0.045, 0.050)));
-      if (look.hair === 'ponytail') parts.push(P(cap(0.035, 0.24, 7), hairC, M(0, dy + 0.01, -0.116, 0.16, 0, 0)));
+      if (look.hair === 'bun') parts.push(P(baked(sph(9, 7), hairC, 'hair', hairStrand), '', M(0, dy + 0.236, -0.076, 0.15, 0, 0, 0.054, 0.040, 0.052))); // r55 flatter/wider bun seated back: round knob on the crown (npc-back)
+      if (look.hair === 'ponytail') parts.push(P(baked(cap(0.035, 0.24, 7), hairC, 'haircap', hairStrand), '', M(0, dy + 0.01, -0.116, 0.16, 0, 0)));
       if (look.hair === 'long') {
-        parts.push(P(cap(0.074, 0.26, 8), hairC, M(0, dy - 0.05, -0.090, 0.06, 0, 0, 1, 1, 0.55)));
-        if (level < 2) for (const sd of [-1, 1]) // side strands frame the face
-          parts.push(P(cap(0.019, 0.20, 6), hairC, M(sd * 0.088, dy + 0.01, 0.002, 0.05, 0, sd * 0.06, 1, 1, 0.7)));
+        // r35 back fall as three staggered strands (centre longest,
+        // sides a shade darker and ending higher): one flattened
+        // capsule was a flat curtain slab with parallel sides and a
+        // single pointed hem across the whole back. +86 tri, no draw.
+        // r38 each strand also carries baked strand stripes/sheen.
+        parts.push(P(shapedHair(sph(7, 6), shade(hairC, 1.10), 'hem'), '', M(0, dy - 0.055, -0.092, 0.07, 0, 0, 0.056, 0.195, 0.042))); // r55 blunt staggered hem + lighter centre: ellipsoid point was a black V slab (npc-back)
+        for (const sd of [-1, 1])
+          parts.push(P(shapedHair(sph(6, 5), shade(hairC, 0.94), 'hem'), '', M(sd * 0.054, dy - 0.018, -0.088, 0.05, 0, -sd * 0.09, 0.037, 0.148, 0.036))); // r55 side strands shorter/blunt: pointed spikes on the shoulders
+        // r32 two-segment S-curve fall (temple -> jaw -> neck, tips
+        // narrowing and stepping forward): one straight ellipsoid was a
+        // curtain slab hanging beside the face with a pointed hem.
+        if (level < 2) for (const sd of [-1, 1]) {
+          parts.push(P(shapedHair(sph(7, 6), hairC, 'fall'), '', M(sd * 0.079, dy + 0.048, -0.008, 0.04, 0, -sd * 0.10, 0.015, 0.068, 0.026)));
+          parts.push(P(shapedHair(sph(7, 6), shade(hairC, 0.92), 'fall'), '', M(sd * 0.071, dy - 0.048, -0.002, 0.10, 0, -sd * 0.14, 0.011, 0.058, 0.021))); // r55 tapered/blunt face-frame, was straight curtain edge
+        }
       }
+      if (look.hair === 'bun' && level < 2) for (const sd of [-1, 1])
+        parts.push(P(shapedHair(sph(7, 6), hairC, 'fall'), '', M(sd * 0.077, dy + 0.076, -0.024, 0.03, 0, -sd * 0.20, 0.013, 0.045, 0.024))); // r55 slimmer, behind the cheek plane, tip tucked: vertical slab framing the face (npc-face)
       if (look.hair === 'bob' && level < 2) for (const sd of [-1, 1])
-        parts.push(P(cap(0.027, 0.13, 6), hairC, M(sd * 0.089, dy + 0.045, -0.002, 0.03, 0, sd * 0.05, 1, 1, 0.75)));
-      if (level < 2) {
+        parts.push(P(shapedHair(sph(7, 6), hairC, 'fall'), '', M(sd * 0.080, dy + 0.045, -0.014, 0.03, 0, -sd * 0.10, 0.017, 0.082, 0.030))); // r55 blunt tapered bob fall
+      if (level < 2 && !look.hat) { // r26 clumps/sideburns poked through cap dome as cat-ear knobs
         // Swept top clumps in two shades + sideburns: one smooth cap in
         // one flat colour is the helmet. Deterministic per look (no rng
         // here: hairParts runs per LOD and must match across levels).
@@ -627,74 +1041,101 @@ class LightNPC {
       if (look.hair === 'sidepart' && level === 0) parts.push(P(sph(10, 7), hairC, M(0.022, dy + 0.216, 0.050, -0.25, 0, -0.14, 0.080, 0.040, 0.050)));
       if (look.hair === 'fringe' && level < 2) // swept fringe across the forehead
         parts.push(P(sph(11, 6, Math.PI / 2 - 0.85, 1.7, 0.72, 0.62), hairC,
-          M(0.008, dy + 0.142, -0.002, -0.10, 0, -0.08, 0.099, 0.118, 0.107)));
+          look.hat === 'cap' // r53 tuft shrinks inside the dome: full size poked black patches through the cap (npc-face)
+            ? M(0.008, dy + 0.150, -0.004, -0.10, 0, -0.08, 0.086, 0.098, 0.094)
+            : M(0.008, dy + 0.142, -0.002, -0.10, 0, -0.08, 0.099, 0.118, 0.107)));
       if (look.hat === 'conical') {
         parts.push(P(cone(0.205, 0.12, level === 0 ? 18 : 12), '#c9a86a', M(0, dy + 0.246, 0)));
         if (level === 0) parts.push(P(tor(0.202, 0.007, 5, 18), '#a98a52', M(0, dy + 0.188, 0, Math.PI / 2, 0, 0)));
       }
       if (look.hat === 'cap') {
-        parts.push(P(sph(w, 6, 0, Math.PI * 2, 0, 1.30), look.hatColor ?? '#444', M(0, dy + 0.147, -0.004, -0.07, 0, 0, 0.100, 0.100, 0.108)));
-        parts.push(P(sph(10, 5), shade(look.hatColor ?? '#444', 0.85), M(0, dy + 0.190, 0.082, 0.22, 0, 0, 0.082, 0.013, 0.068))); // curved brim
+        parts.push(P(baked(sph(w, 6, 0, Math.PI * 2, 0, NPC_R55_FIT.capPhi), look.hatColor ?? '#444', 'cappanel', capPanel), '', M(0, dy + NPC_R50_FIT.capDomeY, -0.004, -0.07, 0, 0, NPC_R50_FIT.capDomeRx, NPC_R50_FIT.capDomeRy, 0.108))); // r55 panel seams + edge above the brows: flat dome was a plastic bowl (npc-face)
+        parts.push(P(sph(10, 5), shade(look.hatColor ?? '#444', NPC_R53_FIT.capBrimShade), M(0, dy + NPC_R53_FIT.capBrimY, 0.090, NPC_R53_FIT.capBrimTilt, 0, 0, NPC_R55_FIT.capBrimRx, 0.010, NPC_R55_FIT.capBrimRz))); // r55 longer/wider/darker peak: r53 brim a small trapezoid flap on the bowl
       }
       if (look.hat === 'bucket') {
-        parts.push(P(cyl(0.094, 0.104, 0.095, level === 0 ? 14 : 10), look.hatColor ?? '#5d5546', M(0, dy + 0.205, -0.002, 0.04, 0, 0.03)));
-        parts.push(P(cyl(0.140, 0.152, 0.018, level === 0 ? 14 : 10), shade(look.hatColor ?? '#5d5546', 0.9), M(0, dy + 0.160, -0.002, 0.04, 0, 0.03)));
+        parts.push(P(cyl(0.090, 0.102, 0.072, level === 0 ? 14 : 10), look.hatColor ?? '#5d5546', M(0, dy + 0.194, -0.002, 0.04, 0, 0.03))); // r26 low bucket crown, was a top hat
+        parts.push(P(cyl(0.148, 0.158, 0.016, level === 0 ? 14 : 10), shade(look.hatColor ?? '#5d5546', 0.9), M(0, dy + 0.158, -0.002, 0.04, 0, 0.03)));
       }
-      if (level < 2) for (const sd of [-1, 1]) parts.push(P(sph(6, 5), skin, M(sd * 0.090, dy + 0.126, 0, 0, 0, 0, 0.014, 0.024, 0.019))); // ears
+      if (level < 2) for (const sd of [-1, 1]) parts.push(P(sph(6, 5), skin, M(sd * 0.086, dy + 0.124, 0, 0, 0, 0, 0.011, 0.022, 0.017))); // ears tucked to skull
       if (look.glasses && level < 2) {
-        for (const sd of [-1, 1]) parts.push(P(tor(0.024, 0.0038, 4, 10), '#2c2622', M(sd * 0.034, dy + 0.156, 0.094)));
-        parts.push(P(box(), '#2c2622', M(0, dy + 0.159, 0.096, 0, 0, 0, 0.028, 0.005, 0.005)));
+        // r26 oval thin frames + temples to the ears: thick perfect
+        // circles with no arms read as owl goggles glued to the face.
+        for (const sd of [-1, 1]) {
+          parts.push(P(shapedGlasses(tor(0.021, NPC_R55_FIT.glassesTube, 4, 10)), '#2c2622', M(sd * 0.033, dy + NPC_R53_FIT.glassesY, 0.095, 0, sd * 0.10, 0, NPC_R55_FIT.glassesRx, NPC_R55_FIT.glassesRy, 1))); // r55 squarish-oval thin frame: perfect circles read googly at eye height (npc-longhair)
+          parts.push(P(cap(0.0018, 0.075, 5), '#2c2622', M(sd * 0.059, dy + 0.146, 0.052, Math.PI / 2 - 0.06, 0, sd * 0.10)));
+        }
+        parts.push(P(box(), '#2c2622', M(0, dy + 0.145, 0.097, 0, 0, 0, 0.026, 0.0035, 0.0035)));
       }
       return parts;
     };
     // Tapered limb profiles (lathe): uniform capsules read as wooden
     // mannequin sticks with a pinch at every joint.
-    const armUpperProf: [number, number][] = [[0.036, -0.30], [0.045, -0.20], [0.053, -0.08], [0.055, -0.01], [0.050, 0.035], [0.034, 0.062], [0.001, 0.075]];
-    const armForeProf: [number, number][] = [[0.025, -0.26], [0.034, -0.16], [0.042, -0.05], [0.040, 0.01], [0.001, 0.03]];
+    // r21 cap: flattened, lowered dome (top ~0.53 world, below the trap
+    // line) with the widest point low on the deltoid — the old tall dome
+    // peaked at collar height as a separate puff column beside the neck.
+    // r32 slimmer tapered limbs + elliptical sections (z-scale in
+    // armParts): round uniform profiles read as a pill sleeve detached
+    // from the shoulder slope and a thick forearm column.
+    const armUpperProf: [number, number][] = [[0.031, -0.30], [0.038, -0.20], [0.044, -0.08], [0.045, -0.01], [0.041, 0.020], [0.028, 0.036], [0.001, 0.044]];
+    const armForeProf: [number, number][] = [[0.020, -0.26], [0.027, -0.16], [0.034, -0.05], [0.035, 0.012], [0.026, 0.034], [0.001, 0.046]]; // r26 elbow top buried in upper arm, no joint ring
     // Sleeve strictly outside the skin profile at every height (the old
     // sleeve was thinner than the arm at the top -> skin ball poked out).
-    const sleeveProf: [number, number][] = [[0.050, -0.175], [0.057, -0.09], [0.058, -0.02], [0.053, 0.03], [0.038, 0.062], [0.001, 0.082]]; // domed sleeve head, no flat tube top
+    const sleeveProf: [number, number][] = [[0.040, -0.175], [0.0425, -0.125], [0.047, -0.055], [0.050, 0], [0.0475, 0.026], [0.036, 0.044], [0.001, 0.054]]; // r35 dome raised into the shoulder slope + stronger hem taper (column read); r32 hem tapers in, cap follows deltoid
     const armParts = (level: number, whole: boolean): { upper: Part[]; fore: Part[] } => {
       const rad = [9, 7, 6][level];
       const sleeve = look.sleeve ?? (look.longSleeve ? 1 : 0);
       const hand = (dy: number): Part[] => [
-        // palm + merged finger block (tapered, slightly curled forward)
-        // instead of one mitten oval
-        P(sph(8, 6), skin, M(0, dy + 0.028, 0.002, 0.10, 0, 0, 0.033, 0.045, 0.018)),
-        P(sph(7, 5), skin, M(0, dy - 0.026, 0.010, 0.28, 0, 0, 0.029, 0.041, 0.014)),
-        ...(level < 2 ? [P(sph(6, 5), skin, M(0.030, dy + 0.030, 0.016, 0.2, 0, -0.55, 0.013, 0.034, 0.014))] : []), // thumb
+        // r32 narrower palm + two finger groups of different length/curl
+        // (near LODs): one wide finger block was a paddle silhouette.
+        P(sph(8, 6), skin, M(0, dy + 0.024, 0.002, 0.10, 0, 0, 0.0215, 0.038, 0.015)), // palm
+        ...(level < 2
+          ? [P(sph(6, 5), skin, M(-0.0105, dy - 0.016, 0.013, 0.42, 0, 0.06, 0.011, 0.031, 0.011)), // index+middle
+             P(sph(6, 5), skin, M(0.0105, dy - 0.013, 0.015, 0.58, 0, -0.06, 0.010, 0.027, 0.010)), // ring+pinky, more curled
+             P(sph(6, 5), skin, M(0.011, dy + 0.022, 0.016, 0.2, 0, -0.55, 0.0075, 0.018, 0.009))] // thumb frontal (geo shared L/R)
+          : [P(sph(7, 5), skin, M(0, dy - 0.016, 0.013, 0.48, 0, 0, 0.018, 0.032, 0.011))]), // far finger block
       ];
+      // Elliptical limb sections: sleeve wider than deep so it merges
+      // into the shoulder slope; skin slightly flattened front-to-back.
+      const sleeveM = M(0, 0, 0, 0, 0, 0, f ? 1.00 : 1.03, 1, 0.92); // r35 female sleeve slimmer, merges into slope instead of standing off it (0.98 let skin poke through the inner wall)
+      const upperM = M(0, 0, 0, 0, 0, 0, 1, 1, 0.90);
+      const foreM = M(0, 0, 0, 0, 0, 0, 1, 1, 0.88);
       if (whole) {
         // Far LOD arm is one merged mesh, but bake a natural elbow bend
         // into it: a straight shoulder->hand stick swinging from the
         // shoulder was the stiff-scissor read in every walk frame.
         const elbowM = M(0, -0.30, 0, -0.5, 0, 0);
         return { upper: [
-          P(lathe(sleeveProf, rad), shirt),
-          P(lathe(armUpperProf, rad), sleeve === 0 ? skin : shirt),
-          P(lathe(armForeProf, rad), sleeve === 1 ? shirt : skin, elbowM),
+          P(baked(lathe(sleeveProf, rad), shirt, 'sleeve', sleeveFold), '', sleeveM), // r38 fold shading, same tri/draw
+          sleeve === 0 ? P(lathe(armUpperProf, rad), skin, upperM)
+            : P(baked(lathe(armUpperProf, rad), shirt, 'sleeve', sleeveFold), '', upperM),
+          sleeve === 1 ? P(baked(lathe(armForeProf, rad), shirt, 'sleeve', sleeveFold), '', elbowM.clone().multiply(foreM))
+            : P(lathe(armForeProf, rad), skin, elbowM.clone().multiply(foreM)),
           ...hand(-0.295).map(pt => P(pt.g, pt.c, elbowM.clone().multiply(pt.m))),
         ], fore: [] };
       }
       return {
         upper: sleeve === 0
-          ? [P(lathe(sleeveProf, rad), shirt), P(lathe(armUpperProf, rad), skin)]
-          : [P(lathe(armUpperProf, rad), shirt)],
+          ? [P(baked(lathe(sleeveProf, rad), shirt, 'sleeve', sleeveFold), '', sleeveM), P(lathe(armUpperProf, rad), skin, upperM), // r38 folds: smooth lathe tube read as a plastic pipe
+             ...(level < 2 ? [P(cyl(f ? 0.0415 : 0.0435, f ? 0.0395 : 0.0415, 0.024, rad, true), shirtDark, M(0, -0.163, 0, 0, 0, 0, f ? 1.00 : 1.03, 1, 0.92))] : [])] // sleeve hem band follows the taper
+          : [P(baked(lathe(armUpperProf, rad), shirt, 'sleeve', sleeveFold), '', upperM)],
         fore: sleeve === 1
-          ? [P(lathe(armForeProf, rad), shirt), ...hand(-0.295)]
+          ? [P(baked(lathe(armForeProf, rad), shirt, 'sleeve', sleeveFold), '', foreM),
+             ...(level < 2 ? [P(sph(7, 5), shirt, M(0, 0.004, -0.008, 0, 0, 0, 0.030, 0.033, 0.027)),
+               P(cyl(0.024, 0.026, 0.030, rad, true), shirtDark, M(0, -0.238, 0, 0, 0, 0, 1, 1, 0.88))] : []), // elbow fill + cuff (r32 snug on slimmer wrist)
+             ...hand(-0.295)]
           : sleeve === 2
-            ? [P(lathe([[0.037, -0.15], [0.042, -0.05], [0.039, 0.01], [0.001, 0.03]], rad), shirt),
-               P(lathe(armForeProf, rad), skin), ...hand(-0.295)]
-            : [P(lathe(armForeProf, rad), skin), ...hand(-0.295),
-               ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.037, 0.037, 0.028, 10, true), '#2c2c30', M(0, -0.235, 0))] : [])],
+            ? [P(baked(lathe([[0.034, -0.15], [0.039, -0.05], [0.036, 0.01], [0.001, 0.03]], rad), shirt, 'sleeve', sleeveFold), '', M(0, 0, 0, 0, 0, 0, 1, 1, 0.90)), // r38 folds on 3/4 sleeve too
+               P(lathe(armForeProf, rad), skin, foreM), ...hand(-0.295)]
+            : [P(lathe(armForeProf, rad), skin, foreM), ...hand(-0.295),
+               ...(level === 0 && idx % 3 === 0 ? [P(cyl(0.0245, 0.0245, 0.018, 10, true), '#3a3a40', M(0, -0.238, 0, 0, 0, 0, 1, 1, 0.88))] : [])], // watch band snug on slimmer wrist
       };
     };
-    const thighProf: [number, number][] = [[0.052, -0.42], [0.064, -0.30], [0.079, -0.12], [0.085, -0.02], [0.063, 0.045], [0.001, 0.06]];
-    const shinProf: [number, number][] = [[0.034, -0.42], [0.043, -0.28], [0.057, -0.13], [0.055, -0.03], [0.041, 0.02], [0.001, 0.035]];
+    const thighProf: [number, number][] = [[0.055, -0.42], [0.064, -0.32], [0.083, -0.12], [0.088, -0.02], [0.065, 0.045], [0.001, 0.06]]; // r54 as pantsThigh // r4 fuller thigh, stick-leg read
+    const shinProf: [number, number][] = [[0.037, -0.42], [0.047, -0.28], [0.058, -0.13], [0.056, -0.03], [0.055, 0.0], [0.046, 0.034], [0.001, 0.048]]; // r54 calf->knee monotonic (was .060 bulge stepping to .055, dark fold band at the joint) // r53 taper overlaps deeper into the thigh: short taper creased as a seam ring at the knee (npc-walk); r51 top ring = thigh knee .055 // r4 calf mass
     // Trousers sit proud of the leg with a straight fall + hem break;
     // same profile as skin read as leggings/clay.
-    const pantsThigh: [number, number][] = [[0.061, -0.42], [0.071, -0.30], [0.086, -0.12], [0.091, -0.02], [0.068, 0.045], [0.001, 0.06]];
-    const pantsShin: [number, number][] = [[0.048, -0.425], [0.050, -0.34], [0.052, -0.20], [0.061, -0.08], [0.059, -0.02], [0.045, 0.02], [0.001, 0.035]];
+    const pantsThigh: [number, number][] = [[NPC_LEG_FIT.pantsThighKneeR, -0.42], [0.063, -0.32], [0.086, -0.12], [0.089, -0.02], [0.066, 0.045], [0.001, 0.06]]; // r56 knee slope .05 matches the shin top slope (slope break banded the joint, npc-knee) // r48 narrower knee + fuller upper thigh (straight taper = pipe); r24 top taper: outer thigh broke the untucked hem line
+    const pantsShin: [number, number][] = [[NPC_LEG_FIT.pantsHemR, -0.425], [0.047, -0.34], [0.050, -0.20], [NPC_LEG_FIT.pantsCalfR, -0.08], [0.057, -0.02], [NPC_LEG_FIT.pantsShinTopR, 0.0], [0.047, 0.036], [0.001, 0.052]]; // r53 deeper overlap, no knee seam ring // r51 top ring matches thigh knee ring exactly (continuous standing leg) // r50 top taper under thigh knee .058: .060 shin top + fill sphere ringed the joint (boot read) // r48 calf bulge at -0.08 tapering to a 9.2cm hem (was .053 uniform tube to the shoe); r26 top buried in thigh
     const legParts = (level: number, whole: boolean): { thigh: Part[]; shin: Part[]; shoe: Part[] } => {
       const rad = [9, 7, 6][level];
       const bare = look.dress || look.shorts;
@@ -706,9 +1147,9 @@ class LightNPC {
         // heel counter + sloping vamp + almond toe; narrow sole. The old
         // 92mm-wide flat box+sole was the plank/'chan be' read.
         P(sph(8, 6), shoeC, M(0, -0.018, -0.018, 0, 0, 0, 0.038, 0.034, 0.052)),
-        P(box(), shoeC, M(0, -0.028, 0.045, -0.16, 0, 0, 0.072, 0.034, 0.150)),
-        P(sph(8, 6), shade(shoeC, 0.92), M(0, -0.036, 0.118, 0, 0, 0, 0.034, 0.018, 0.042)),
-        ...(level < 2 ? [P(box(), '#2a2724', M(0, -0.052, 0.040, 0, 0, 0, 0.078, 0.014, 0.220)),
+        P(box(), shoeC, M(0, -0.028, 0.038, -0.16, 0, 0, 0.076, 0.034, 0.138)), // r26 shorter vamp, less plank
+        P(sph(8, 6), shade(shoeC, 0.92), M(0, -0.036, 0.106, 0, 0, 0, 0.033, 0.018, 0.040)),
+        ...(level < 2 ? [P(box(), '#2a2724', M(0, -0.052, 0.034, 0, 0, 0, 0.072, 0.014, 0.196)), // r26 narrower/shorter sole
           P(box(), '#2a2724', M(0, -0.048, -0.040, 0, 0, 0, 0.070, 0.026, 0.050))] : []), // sole + heel
       ];
       if (whole) {
@@ -738,9 +1179,14 @@ class LightNPC {
              P(lathe(thighProf, rad), skin)]
           : [P(lathe(bare ? thighProf : pantsThigh, rad), bare ? skin : pants)],
         shin: look.capri && !bare
-          ? [P(lathe([[0.058, -0.20], [0.064, -0.10], [0.062, -0.03], [0.046, 0.02], [0.001, 0.035]], rad), pants),
-             P(lathe(shinProf, rad), skin)]
-          : [P(lathe(bare ? shinProf : pantsShin, rad), bare ? skin : pants)],
+          ? [P(lathe([[0.057, -0.20], [0.061, -0.10], [0.059, -0.03], [0.052, 0.025], [0.001, 0.045]], rad), pants), // r56 capri top .062 ringed the .058 knee as a boot cuff; .059 covers without the cuff or a skin slit
+             P(lathe(shinProf, rad), skin),
+             ...(level < 2 ? [P(sph(12, 9), shade(pants, 0.96), M(0, -0.004, 0.004, 0, 0, 0, NPC_SIT_FIT.kneeFillR - 0.003, NPC_SIT_FIT.kneeFillY - 0.004, NPC_SIT_FIT.kneeFillR - 0.001))] : [])] // r56 fill shade .96 (dark dots at the joint); r47 knee fill covers the bent-joint gap
+          : [P(lathe(bare ? shinProf : pantsShin, rad), bare ? skin : pants),
+             ...(level < 2 ? [P(sph(12, 9), bare ? shade(skin, 0.96) : shade(pants, 0.96), M(0, -0.004, 0.004, 0, 0, 0, // r56 fill shade .96, band fainter; r51 smoother fill: 7x5 facets scalloped
+               bare ? 0.045 : NPC_SIT_FIT.kneeFillR - 0.008, bare ? 0.048 : NPC_SIT_FIT.kneeFillY - 0.010, // r53 as above
+               bare ? 0.047 : NPC_SIT_FIT.kneeFillR - 0.006))] : []), // r47 bigger/forward: sit bend opened a white background slit at the knee (1920 npc-sit)
+], // r26 trouser crease removed: dark capsule read as a scratch slit down the shin
         shoe,
       };
     };
@@ -750,7 +1196,7 @@ class LightNPC {
       const add = (m: THREE.Object3D, parent: THREE.Object3D) => { parent.add(m); this.lodMeshes[level].push(m); return m; };
       if (level === 2) {
         // Far: torso+head merged into the hips, one-piece limbs.
-        const headParts = [P(headGeometry(9, 7, this.jawK), skin, M(0, 0.720, 0, 0, 0, 0, this.headW, this.headH, 0.100)), ...hairParts(2, 0.585)];
+        const headParts = [P(headGeometry(9, 7, this.jawK), skin, M(0, 0.712, 0, 0, 0, 0, this.headW, this.headH, 0.100)), ...hairParts(2, 0.577)];
         add(mesh([...torsoParts(2), ...headParts], clothMat), this.hips);
       } else {
         const torso = mesh(torsoParts(level), clothMat, cast);
@@ -761,19 +1207,24 @@ class LightNPC {
         // mannequin/clone read in the crowd.
         {
           const head = new THREE.Mesh(level === 0 ? headGeometry(17, 12, this.jawK) : headGeometry(13, 10, this.jawK),
-            faceMaterial(skinBase, f, this.faceVariant));
-          head.scale.set(this.headW, this.headH, 0.100); head.position.y = 0.128;
+            faceMaterial(skinBase, f, this.faceVariant, !!look.elder));
+          head.scale.set(this.headW, this.headH, 0.100); head.position.y = 0.120;
           head.castShadow = level === 0;
           add(head, this.headPivot);
-          add(mesh(hairParts(level, 0), clothMat), this.headPivot);
+          add(mesh(hairParts(level, -0.008), clothMat), this.headPivot);
         }
         if (level === 0) {
           // Blink eyelids (near LOD only): skin patches over the painted
           // eyes, scaled open in update(). Painted eyes that never blink
           // are the foreground-NPC doll stare; 2 tiny meshes, no texture.
           for (const s of [-1, 1]) {
+            // r53 geometry centred on the mesh origin, position on the
+            // mesh: geometry baked at eye height + scale.y blink moved
+            // the open lids down to the chest as two skin ellipses
+            // (raycast/hide-proven, npc-face 1920).
             const lid = mesh([P(sph(8, 6), shade(skin, 0.97),
-              M(s * 0.031 * [1, 0.89, 1.11][this.faceVariant], 0.152, 0.0935, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
+              M(0, 0, 0, -0.12, s * 0.3, 0, 0.0175, 0.0105, 0.007))], clothMat);
+            lid.position.set(s * 0.031 * [1, 0.89, 1.11][this.faceVariant], 0.144, 0.0935);
             lid.scale.y = 0.12;
             this.eyelids.push(lid);
             add(lid, this.headPivot);
@@ -786,10 +1237,10 @@ class LightNPC {
       const shinGeo = leg.shin.length ? mergeParts(leg.shin) : null;
       const shoeGeo = leg.shoe.length ? mergeParts(leg.shoe) : null;
       for (let i = 0; i < 2; i++) {
-        const up = new THREE.Mesh(upperGeo, clothMat); add(up, this.shoulder[i]);
-        const th = new THREE.Mesh(thighGeo, clothMat); add(th, this.legHip[i]); // legs never cast: 2 fewer shadow draws/NPC
-        if (foreGeo) add(new THREE.Mesh(foreGeo, clothMat), this.elbow[i]);
-        if (shinGeo) add(new THREE.Mesh(shinGeo, clothMat), this.knee[i]);
+        const up = new THREE.Mesh(upperGeo, clothSolidMat); add(up, this.shoulder[i]);
+        const th = new THREE.Mesh(thighGeo, clothSolidMat); add(th, this.legHip[i]); // legs never cast: 2 fewer shadow draws/NPC
+        if (foreGeo) add(new THREE.Mesh(foreGeo, clothSolidMat), this.elbow[i]);
+        if (shinGeo) add(new THREE.Mesh(shinGeo, clothSolidMat), this.knee[i]);
         if (shoeGeo) add(new THREE.Mesh(shoeGeo, clothMat), this.ankle[i]);
       }
     }
@@ -801,16 +1252,38 @@ class LightNPC {
     {
       const arm = armParts(2, true), leg = legParts(2, true);
       const parts: Part[] = [...torsoParts(2),
-        P(headGeometry(9, 7, this.jawK), skin, M(0, 0.720, 0, 0, 0, 0, this.headW, this.headH, 0.100)),
-        ...hairParts(2, 0.585)];
+        P(headGeometry(9, 7, this.jawK), skin, M(0, 0.712, 0, 0, 0, 0, this.headW, this.headH, 0.100)),
+        ...hairParts(2, 0.577)];
       for (const sd of [-1, 1]) {
-        for (const pt of arm.upper)
-          parts.push(P(pt.g, pt.c, M(sd * 0.188 * broad, 0.498, 0, 0, 0, sd * 0.08).multiply(pt.m)));
+        for (const pt of arm.upper) // same pivots as the articulated rig: the
+          // old 0.188 shoulder / stance-less hip popped wider on LOD swap
+          parts.push(P(pt.g, pt.c, M(sd * (f ? 0.144 : 0.154) * broad, 0.488, 0, 0, 0, sd * 0.11).multiply(pt.m))); // r35 same inset pivot as articulated rig, no LOD pop
         for (const pt of leg.thigh)
-          parts.push(P(pt.g, pt.c, M(sd * 0.095, -0.02, 0).multiply(pt.m)));
+          parts.push(P(pt.g, pt.c, M(sd * 0.095 * this.stanceK, -0.02, 0).multiply(pt.m)));
       }
       const merged = mesh(parts, clothMat);
       this.hips.add(merged); this.lodMeshes[3].push(merged);
+    }
+    // r34 rain umbrella: ~60% of NPCs carry one (conical-hat wearers
+    // already have rain cover). One merged mesh on the hips, hidden
+    // until update() sees rain; the right arm blends to a grip pose.
+    // +1 draw only for near/mid NPCs while it is actually raining.
+    if (look.hat !== 'conical' && hashSeed(def.id, 'umbrella') % 10 < 6) {
+      const canopyC = ['#7a2e35', '#2e4a63', '#3f6b4a', '#8a6d2e', '#5d4a6b', '#33565e']
+        [hashSeed(def.id, 'umbrellaC') % 6];
+      const parts: Part[] = [
+        P(lathe([[0.015, 0.17], [0.20, 0.13], [0.42, 0.06], [0.55, 0.0], [0.56, -0.03]], 10),
+          canopyC, M(0, 0, 0)),
+        P(lathe([[0.56, -0.03], [0.42, 0.03], [0.20, 0.09], [0.02, 0.12]], 10),
+          shade(canopyC, 0.62), M(0, 0, 0)), // underside, darker
+        P(cyl(0.008, 0.008, 0.66, 6), '#2c2c30', M(0, -0.30, 0)), // shaft to grip
+        P(cyl(0.006, 0.010, 0.09, 6), '#2c2c30', M(0, 0.20, 0)), // tip
+      ];
+      this.umbrella = mesh(parts, clothMat);
+      this.umbrella.position.set(0.27, 0.88, 0.07); // canopy just over head, grip at raised hand
+      this.umbrella.rotation.z = 0.10; // slight tilt into the rain
+      this.umbrella.visible = false;
+      this.hips.add(this.umbrella);
     }
     // Start ultra-far: hysteresis exit bands key off the current level,
     // so starting at LOD2 granted every never-seen NPC the widened far
@@ -834,7 +1307,8 @@ class LightNPC {
     this.t += dt;
     const lerpAmt = (cur: number, on: boolean, rate = 4) => cur + ((on ? 1 : 0) - cur) * Math.min(1, dt * rate);
     this.walkAmt = lerpAmt(this.walkAmt, anim === 'walk', anim === 'walk' ? 9 : 7);
-    this.sitAmt = lerpAmt(this.sitAmt, anim === 'sit', 3.2);
+    this.sitAmt = lerpAmt(this.sitAmt, anim === 'sit' || anim === 'eat', 3.2);
+    this.eatAmt = lerpAmt(this.eatAmt, anim === 'eat', 3.2);
     this.exAmt = lerpAmt(this.exAmt, anim === 'exercise', 3.2);
     this.sleepAmt = lerpAmt(this.sleepAmt, anim === 'sleep', 2.5);
     this.workAmt = lerpAmt(this.workAmt, anim === 'work', 3.5);
@@ -875,7 +1349,7 @@ class LightNPC {
     // Bob: crowdBob (stride-scaled drop, FK-tuned sole contact).
     this.hips.position.y = HIP_Y + (sitHipsY - HIP_Y) * sit
       + (crowdBob(this.phase, stride) + run * 0.012) * w
-      + ex * exRaise * 0.05 - Math.abs(shift) * 0.014
+      + ex * exRaise * 0.05 - Math.abs(shift) * 0.014 - wk * 0.012 // r48 soft-knee work stance drop
       + Math.sin(this.t * 0.55 + this.gestureSeed) * 0.004 * idleAmt;
     this.hips.position.x = this.idleShift * (1 - w) * (1 - sit)
       + shift * 0.043 + Math.sin(this.phase) * 0.026 * w;
@@ -884,10 +1358,22 @@ class LightNPC {
         + sit * (-0.03 + this.sitLean) + sl * 0.10 - ex * 0.04
         + this.slouch * idleAmt
         + wk * (0.10 + 0.05 * Math.sin(this.t * 1.7 + this.gestureSeed)),
-      sw * 0.09 * w + shift * 0.05 + turnK * 0.5 * w, // pelvis leads into the turn
+      sw * 0.09 * w + shift * 0.05 + turnK * 0.5 * w
+        + wk * Math.sin(this.t * 0.85 + this.gestureSeed) * 0.05, // r48 work torso turns into the task cycle (was frozen frontal)
+      // pelvis leads into the turn
       sw * 0.055 * w + shift * 0.078 - turnK * 0.10 * w // lean into turn
         + sl * Math.sin(this.t * 0.45 + this.gestureSeed) * 0.022
         + Math.sin(this.t * 0.5 + this.gestureSeed) * 0.01 * idleAmt);
+    // r34 umbrella opens in rain for walk/idle at near/mid LOD (not
+    // work/sit/sleep/exercise/greet: stall cover, seated, waving hand).
+    if (this.umbrella) {
+      const want = rainK > 0.3 && this.lod <= 1
+        && (anim === 'walk' || anim === 'idle');
+      this.umbrellaAmt += ((want ? 1 : 0) - this.umbrellaAmt) * Math.min(1, dt * 3.5);
+      const amt = this.umbrellaAmt;
+      this.umbrella.visible = amt > 0.04;
+      this.umbrella.scale.set(Math.max(0.05, amt), 1, Math.max(0.05, amt));
+    }
     // LOD3 (single merged mesh in hips) / hero-hidden (GLB shows instead):
     // hips bob/sway above is all that can read — amounts/phase already
     // advanced, so an LOD upgrade or hero release resumes seamlessly.
@@ -934,15 +1420,16 @@ class LightNPC {
     const glanceDown = Math.max(0, glanceHash(glanceSeg + 40)) * 0.16 * idleAmt;
     this.headPivot.position.z = this.slouch * 0.38 * (1 - sit) * (1 - sl);
     this.headPivot.rotation.set(
-      sl * (0.44 + Math.sin(this.t * 0.45 + this.gestureSeed) * 0.05)
-        + sit * 0.06 + wk * 0.22 + glanceDown + rainK * 0.10 * (w + idleAmt)
+      sl * (0.34 + Math.sin(this.t * 0.45 + this.gestureSeed) * 0.05) // r51 bow .44->.34 + roll below: .51 total read zombie, not asleep
+        + sit * 0.06 + this.eatAmt * (0.10 + 0.07 * Math.max(0, Math.sin(this.t * 2.2 + this.gestureSeed))) + wk * 0.22 + glanceDown + rainK * 0.10 * (w + idleAmt)
         + Math.sin(this.t * 0.9) * 0.03 * (1 - w) - w * 0.03
         - this.slouch * 0.55 * (idleAmt + w)
         + Math.sin(this.phase * 2) * 0.013 * w,
       glance * 0.33 * (1 - w) * (1 - sl) * (1 - wk * 0.7) + sw * 0.025 * w
         - shift * 0.05,
       Math.sin(this.t * 0.5 + this.gestureSeed) * 0.025 * (1 - w)
-        + shift * 0.035 - Math.cos(this.phase) * 0.02 * w);
+        + shift * 0.035 - Math.cos(this.phase) * 0.02 * w
+        + sl * (0.20 + Math.sin(this.t * 0.45 + this.gestureSeed) * 0.04)); // r51 head lolls to one side in sleep
     }
     // Occasional small idle gesture (shift weight, lift a hand) on a slow
     // per-agent cycle — stillness is what reads as "đơ cứng".
@@ -955,23 +1442,29 @@ class LightNPC {
     const sitKnee = Math.max(0.55, Math.min(2.05, 1.62 - (this.seatY - 0.485) * 1.55));
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
-      const pose = crowdLegPose(this.phase + (i ? Math.PI : 0), stride, _legPose);
+      const legStride = stride * (this.look.dress ? 0.68 : 1); // r50 long skirt: full stride swung the shin through the skirt front
+      const pose = crowdLegPose(this.phase + (i ? Math.PI : 0), legStride, _legPose);
       const s = pose[0];
       // Legs (negative rotation.x = swing forward)
       // Free leg (opposite the weight shift) drifts forward, knee
       // soft, foot turned out; loaded leg stays straight.
       const free = idleAmt * Math.max(0, Math.min(1,
         0.5 + (i === 0 ? shift : -shift) * 0.5));
+      // r48 work stance: legs were locked parallel/straight (knee 0,
+      // feet together) under the task arms — a mannequin on two pipes.
+      // Staggered soft-knee stance, forward leg seeded per agent.
+      const workFwd = i === this.tapSide;
       this.legHip[i].rotation.set(
-        -s * stride * w * (1 - sit) + sit * sitThigh + ex * 0.05
-          - free * 0.09
+        -s * legStride * w * (1 - sit) + sit * sitThigh + ex * 0.05
+          - free * 0.09 + wk * (workFwd ? -0.13 : 0.07)
           + idleAmt * (i === 0 ? this.idleArm[0] * 0.18 : -this.idleArm[1] * 0.16),
         sit * side * (0.06 + this.sitSpread) + idleAmt * side * (0.03 + this.idleStance * 0.5)
-          + free * side * 0.13,
-        side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * (0.05 + this.sitSpread * 0.6) + ex * exRaise * 0.16));
+          + free * side * 0.13 + wk * side * 0.06,
+        side * (0.014 + this.idleStance * idleAmt * 0.7 + sit * (0.05 + this.sitSpread * 0.6) + ex * exRaise * 0.16 + wk * 0.035));
       this.knee[i].rotation.x = pose[1] * w * (1 - sit)
         + sit * (sitKnee + side * this.sitKneeAsym) + ex * (1 - exRaise) * 0.42
-        + idleAmt * this.idleBend[i] * 0.10 + free * 0.17;
+        + idleAmt * this.idleBend[i] * 0.10 + free * 0.17
+        + wk * (workFwd ? 0.16 : 0.05) + sl * 0.07; // r51 sleep knees soft, not locked
       // Ankle: foot pitch by gait phase (0 = heel strike, 0.5 =
       // toe-off, then swing droop), compensating hip+knee so the
       // sole meets the ground flat through stance instead of
@@ -986,17 +1479,25 @@ class LightNPC {
       // Arms: counter-swing walk; sit forearms rest toward thighs; work is
       // a two-hand task cycle (serve/type/sort), phase-offset per agent.
       const workPhase = this.t * (2.0 + (this.gestureSeed % 1) * 0.9) + this.gestureSeed;
+      // r13: both shoulders at 0.48-0.88 + elbow 0.55 put both forearms
+      // horizontal in parallel — the zombie/serving-tray read in the
+      // plaza crop. Real counter work is waist-level and asymmetric:
+      // dominant hand reaches, other hand stays low near the waist,
+      // and the reach alternates so neither arm is pinned forward.
+      const workReach = 0.5 + 0.5 * Math.sin(workPhase * 0.5);
+      // r48 base reach raised: at .20+.30 the low phase read as arms
+      // hanging by the thighs in the lineup shot (hand z .28m).
       const workGesture = wk * (i === 1
-        ? 0.62 + 0.26 * Math.sin(workPhase)
-        : 0.48 + 0.22 * Math.sin(workPhase + 2.1));
+        ? NPC_R50_FIT.workShoulderBase + NPC_R50_FIT.workShoulderReach * workReach + 0.07 * Math.sin(workPhase)
+        : NPC_R50_FIT.workShoulderBase + NPC_R50_FIT.workShoulderReach * (1 - workReach) + 0.07 * Math.sin(workPhase + 2.1)); // r50 base .34 left hands at thigh height in the lineup (visual-r50b npc-work)
       // Idle pose family rotates every ~13 s per agent and eases
       // across 2.6 s (a pose held forever is a statue, however natural
       // the pose). Params: shoulder x/z, elbow, shoulder yaw.
       const poseAt = (kind: number, out: number[]) => {
         if (kind === 1 && i === 1) { out[0]=0.16; out[1]=0.46; out[2]=1.62; out[3]=0.30; } // hand on hip
-        else if (kind === 2) { out[0]=-0.22; out[1]=-0.10; out[2]=1.95; out[3]=-side * 0.92; } // folded arms
+        else if (kind === 2) { out[0]=-0.12; out[1]=0.02; out[2]=1.62; out[3]=-side * 0.55; } // r4 folded: yaw .92/elbow 1.95 crossed forearms into an X of sticks at chest (1920 crop)
         else if (kind === 3 && i === 1) { out[0]=-0.48; out[1]=0.13; out[2]=1.38; out[3]=0.08; } // phone/bag up
-        else if (kind === 4) { out[0]=-0.26; out[1]=-0.12; out[2]=0.92; out[3]=-side * 0.48; } // hands clasped
+        else if (kind === 4) { out[0]=-0.10; out[1]=-0.10; out[2]=0.74; out[3]=-side * 0.34; } // hands clasped low at the waist (higher crossed forearms into an X of sticks)
         else { out[0]=this.idleArm[i]; out[1]=0.07; out[2]=this.idleBend[i]; out[3]=0; }
       };
       const pSeg = Math.floor((this.t + this.poseSeed * 2.7) / 13);
@@ -1024,17 +1525,60 @@ class LightNPC {
       const exRaiseI = 0.5 + 0.5 * Math.sin(this.t * exFreq + i * 0.35);
       this.shoulder[i].rotation.set(
         armSwing * (0.30 + stride * 0.34 + run * 0.22) * asym * carryK // arm swing lags the leg: no metronome
-          * elderK * w * (1 - sit) - sit * (0.52 + side * this.sitArmAsym) - workGesture - ex * 0.12
+          * elderK * w * (1 - sit) - sit * (NPC_SIT_FIT.sitShoulder + side * this.sitArmAsym) - workGesture - ex * 0.12 - sl * NPC_R53_FIT.sleepShoulder // r53 sleep hands fold to the belly (was hanging at the thighs, npc-sleep); r47 hands land on thighs
           + idleAmt * poseX - gestArm + Math.sin(this.t * 0.7 + i * 2.4) * 0.025 * idleAmt,
-        idleAmt * (side * 0.05 + poseY) + armSwing * 0.08 * w,
-        side * (0.055 - rainK * 0.02 + sit * 0.03 + ex * (0.22 + exRaiseI * 1.85)) + idleAmt * side * (poseZ - 0.07)
+        idleAmt * (side * 0.05 + poseY) + armSwing * 0.08 * w
+          - wk * side * 0.30 - sl * side * NPC_R53_FIT.sleepYaw, // r53 sleep forearms converge, hands clasp low // r13 hands converge on the task, not parallel rails
+        side * (0.085 - rainK * 0.02 + sit * 0.03 - sl * 0.035 + ex * (0.22 + exRaiseI * 1.85)) + idleAmt * side * (poseZ - 0.07) // r51 sleep shoulders slump inward
           + Math.sin(this.t * 1.3 + i * 2) * 0.014 * (1 - w));
       this.elbow[i].rotation.x = -(0.14 + idleAmt * poseElbow + gesture * (i === gestSide ? 0.7 : 0.15)
         // Elbow flexes most as the arm comes forward (armSwing<0); the
         // old same-side-leg-forward phase flexed it backward — stiff.
-        + (0.30 + run * 0.34 + Math.max(0, -armSwing) * 0.40) * asym * w + sit * 0.55
-        + wk * (i === 1 ? 0.55 + 0.28 * Math.sin(workPhase + 0.8) : 0.48 + 0.24 * Math.sin(workPhase + 2.9))
-        + ex * (0.22 + (1 - exRaiseI) * 0.35) + sl * 0.1);
+        + (0.30 + run * 0.34 + Math.max(0, -armSwing) * 0.40) * asym * w + sit * NPC_SIT_FIT.sitElbow
+        + wk * (i === 1 ? NPC_R50_FIT.workElbowBase + NPC_R50_FIT.workElbowReach * workReach + 0.08 * Math.sin(workPhase + 0.8)
+          : NPC_R50_FIT.workElbowBase + NPC_R50_FIT.workElbowReach * (1 - workReach) + 0.08 * Math.sin(workPhase + 2.9)) // r50 forearm into the task; shoulder+elbow <=1.24 rad so the palm never turns up tray-style
+        + ex * (0.22 + (1 - exRaiseI) * 0.35) + sl * NPC_R53_FIT.sleepElbow); // r53 deeper fold to the belly; r51 .55 still hung at thigh height
+      if (this.umbrellaAmt > 0.01 && i === 1) { // r34 umbrella grip (right hand on shaft)
+        const ua = this.umbrellaAmt;
+        this.shoulder[i].rotation.x += (-0.28 - this.shoulder[i].rotation.x) * ua;
+        this.shoulder[i].rotation.z += (0.30 - this.shoulder[i].rotation.z) * ua;
+        this.elbow[i].rotation.x += (-2.02 - this.elbow[i].rotation.x) * ua;
+      }
+      // r37 eating (lunch sitters): left hand holds the bowl steady at
+      // waist height, right hand spoons to the mouth on a ~2.9 s cycle
+      // with a pause at the bowl. Lunch sitters previously sat with
+      // both forearms frozen on their thighs for the whole hour.
+      if (this.eatAmt > 0.01) {
+        const ea = this.eatAmt;
+        if (i === 0) { // bowl hand
+          this.shoulder[i].rotation.x += (-0.62 - this.shoulder[i].rotation.x) * ea;
+          this.elbow[i].rotation.x += (-1.18 - this.elbow[i].rotation.x) * ea;
+        } else { // spoon hand
+          const raise = Math.pow(Math.max(0,
+            Math.sin(this.t * 2.2 + this.gestureSeed)), 1.5);
+          this.shoulder[i].rotation.x +=
+            (-0.58 + raise * 0.22 - this.shoulder[i].rotation.x) * ea;
+          this.elbow[i].rotation.x +=
+            (-0.85 - raise * 1.25 - this.elbow[i].rotation.x) * ea;
+        }
+      }
+      // r37 vendor serve: stall/quán keepers hand goods over the counter
+      // (right arm extends straighter and further, left holds the bag)
+      // instead of the generic office two-hand task cycle.
+      if (wk > 0.01 && this.vendor) {
+        if (i === 1) {
+          // r51 measured steady-state over the full cycle: shoulder+
+          // elbow peaked at ~1.29 rad (74deg, near-horizontal palm-up
+          // tray) despite the r48 trim — r50 raised the generic base
+          // under it. Reach now comes from the shoulder with a
+          // straighter elbow, forearm peak ~1.01 rad, like handing
+          // goods down over a counter.
+          this.shoulder[i].rotation.x += wk * (-0.06 - 0.04 * workReach);
+          this.elbow[i].rotation.x += wk * 0.52; // straighter reach
+        } else {
+          this.elbow[i].rotation.x += wk * -0.18; // bag held at waist, forearm diagonal
+        }
+      }
       if (this.waveAmt > 0.01 && i === 1) { // greeting wave (right arm)
         const wv = this.waveAmt;
         this.shoulder[i].rotation.x += (-0.25 - this.shoulder[i].rotation.x) * wv;
@@ -1060,8 +1604,8 @@ function limb(r: number, a: [number, number, number], b: [number, number, number
 }
 // Side-profile extrusion: shape x = vehicle length (front +x), extruded
 // across the width, then rotated so the front faces +Z.
-function extrudeProfile(pts: [number, number][], width: number, bevel: number): THREE.BufferGeometry {
-  const key = `x${width},${bevel}|${pts.flat().map(n => n.toFixed(2)).join(',')}`;
+function extrudeProfile(pts: [number, number][], width: number, bevel: number, mode?: 'body' | 'cab'): THREE.BufferGeometry {
+  const key = `x${width},${bevel},${mode ?? ''}|${pts.flat().map(n => n.toFixed(2)).join(',')}`;
   return cached(key, () => {
     const shape = new THREE.Shape();
     pts.forEach((p, i) => i === 0 ? shape.moveTo(p[0], p[1]) : shape.lineTo(p[0], p[1]));
@@ -1069,6 +1613,33 @@ function extrudeProfile(pts: [number, number][], width: number, bevel: number): 
     const depth = Math.max(0.05, width - bevel * 2);
     const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.85, bevelSegments: 1, steps: 1 });
     g.translate(0, 0, -depth / 2); g.rotateY(-Math.PI / 2);
+    if (mode) { // r51 anti-box reshape (vertex-only, same tri): traffic
+      // bodies were uniform-width extrusions — vertical slab sides,
+      // square plan corners, cab as wide at the roof as at the belt
+      // under an overhanging roof slab. Player cars got this in r6;
+      // traffic never did.
+      const pos = g.attributes.position;
+      const ys = pts.map(q => q[1]), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const hl = Math.max(...pts.map(q => Math.abs(q[0])));
+      const ss = (a: number, b: number, x: number) => {
+        const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        let f: number;
+        if (mode === 'cab') f = 1 - 0.11 * ss(y0, y1, y); // tumblehome
+        else {
+          f = 1 - 0.075 * ss(y1 - 0.26, y1, y)      // shoulder roll
+              - 0.035 * (1 - ss(0.22, 0.40, y));    // sill tuck
+          const ez = Math.abs(z) / hl;
+          f *= 1 - (z > 0 ? 0.13 : 0.12) * ss(0.60, 1, ez); // plan taper
+        }
+        pos.setX(i, x * f);
+      }
+      // Keep the extrude normals: recomputing them smooths across the
+      // cap fan triangulation and the flank shades as origami folds.
+      // Silhouette taper + flat side shading reads cleaner at traffic
+      // distance than a fake shoulder-roll gradient.
+    }
     return g;
   });
 }
@@ -1091,20 +1662,26 @@ function wheelGeo(r: number, w: number, level: number): THREE.BufferGeometry {
   g = mergeParts(parts); wheelGeoCache.set(key, g);
   return g;
 }
-function axleGeo(r: number, w: number, track: number): THREE.BufferGeometry {
-  const key = `axle${r},${w},${track}`;
+function axleGeo(r: number, w: number, track: number, level = 1): THREE.BufferGeometry {
+  const key = `axle${r},${w},${track},${level}`;
   let g = wheelGeoCache.get(key); if (g) return g;
-  const wheel = wheelGeo(r, w, 1);
+  const wheel = wheelGeo(r, w, level);
   g = mergeParts([P(wheel, '', M(-track / 2, 0, 0)), P(wheel, '', M(track / 2, 0, 0))]);
   wheelGeoCache.set(key, g);
   return g;
 }
 
+// L/W (and H except the delivery cab, whose cargo box tops at 2.08)
+// match the driveable VEHICLES spec in entities/vehicle.ts, and
+// VEHICLE_SIZE below repeats L/W for the traffic footprint: player
+// collision and theft conversion already use the spec, so a shorter
+// traffic table (delivery was 4.70 vs spec 4.90) made the same van
+// grow 20 cm on theft and queue 20 cm tighter than it collides.
 const CAR_DIMS: Record<string, { L: number; W: number; H: number; r: number; wb: number; track: number; belt: number; hood: number; trunk: number; cabF: number; cabR: number; roofF: number; roofR: number }> = {
   sedan:     { L: 4.65, W: 1.85, H: 1.45, r: 0.335, wb: 2.75, track: 1.58, belt: 0.96, hood: 0.88, trunk: 0.98, cabF: 0.92, cabR: -1.15, roofF: 0.30, roofR: -0.72 },
   hatchback: { L: 4.05, W: 1.78, H: 1.50, r: 0.32, wb: 2.55, track: 1.52, belt: 0.98, hood: 0.90, trunk: 1.02, cabF: 0.80, cabR: -1.55, roofF: 0.20, roofR: -1.18 },
   suv:       { L: 4.80, W: 1.98, H: 1.78, r: 0.37, wb: 2.85, track: 1.66, belt: 1.12, hood: 1.06, trunk: 1.16, cabF: 0.88, cabR: -1.72, roofF: 0.34, roofR: -1.48 },
-  delivery:  { L: 4.70, W: 1.95, H: 1.90, r: 0.35, wb: 2.90, track: 1.62, belt: 1.08, hood: 1.00, trunk: 1.08, cabF: 1.05, cabR: 0.28, roofF: 0.62, roofR: 0.30 },
+  delivery:  { L: 4.90, W: 1.95, H: 1.90, r: 0.35, wb: 2.90, track: 1.62, belt: 1.08, hood: 1.00, trunk: 1.08, cabF: 1.05, cabR: 0.28, roofF: 0.62, roofR: 0.30 },
 };
 const VEH_COLORS: Record<string, string[]> = {
   motorbike: ['#7e332a', '#33506b'], scooter: ['#8a4a3a', '#3f5a6b', '#5d6e62'], sedan: ['#2e4a63', '#6b7076'],
@@ -1117,6 +1694,12 @@ class LightVehicle {
   group = new THREE.Group();
   speed = 0; steer = 0;
   color: string;
+  indicator = 0; reversing = false; cargo = false; // r34
+  private amberMats = [-1, 1].map(() => new THREE.MeshStandardMaterial(
+    { color: '#c47a1e', roughness: 0.3, emissive: '#ff8c1a', emissiveIntensity: 0.16 }));
+  private reverseMat = new THREE.MeshStandardMaterial(
+    { color: '#cfd8da', roughness: 0.25, emissive: '#f4fbff', emissiveIntensity: 0.05 });
+  private clock = 0;
   private body = new THREE.Group();
   private lodMeshes: THREE.Object3D[][] = [[], [], []];
   private spinPivots: THREE.Object3D[] = [];
@@ -1151,27 +1734,35 @@ class LightVehicle {
       for (let i = 0; i <= 4; i++) { const a = i / 4 * Math.PI; pts.push([cx + Math.cos(a) * arch, 0.24 + Math.sin(a) * arch * 0.94]); }
       return pts;
     };
+    // r48 nose/tail profile points pulled in 25mm: extrude bevel
+    // expands the outline ~47mm, so hl+.01/-hl-.01 put painted
+    // extremum at +6.1/-5.7cm past the collision length.
     const bodyPts: [number, number][] = [
-      [-hl + 0.05, 0.32], [-hl - 0.01, 0.58], [-hl + 0.05, d.trunk - 0.10], [-hl + 0.62, d.trunk],
+      [-hl + 0.05, 0.32], [-hl + 0.015, 0.58], [-hl + 0.05, d.trunk - 0.10], [-hl + 0.62, d.trunk],
       [d.cabR - 0.05, d.belt + 0.015], [d.cabF, d.belt], [hl - 0.78, d.hood], [hl - 0.20, d.hood - 0.13],
-      [hl + 0.01, d.hood - 0.30], [hl - 0.03, 0.36], [fx + arch, 0.26],
+      [hl - 0.015, d.hood - 0.30], [hl - 0.03, 0.36], [fx + arch, 0.26],
       ...archPts(fx).slice(1), [rx + arch, 0.24], ...archPts(rx).slice(1), [-hl + 0.08, 0.30],
     ];
     const cabPts: [number, number][] = [
       [d.cabR, d.belt - 0.05], [d.roofR, d.H - 0.06], [d.roofF, d.H - 0.02], [d.cabF + 0.04, d.belt - 0.05],
     ];
-    const bodyGeo = extrudeProfile(bodyPts, d.W, 0.055);
-    const cabGeo = extrudeProfile(cabPts, d.W * 0.84, 0.075);
+    const bodyGeo = extrudeProfile(bodyPts, d.W, 0.055, 'body');
+    const cabGeo = extrudeProfile(cabPts, d.W * 0.84, 0.075, 'cab');
     const dark = '#26282b', trim = shade(color, 0.72);
     const common = (level: number): Part[] => {
       const parts: Part[] = [
         P(bodyGeo, color), ...(level === 1 ? [P(cabGeo, '#141e26')] : []), // far: glass baked dark; near: real glass mesh
-        P(box(), color, M(0, d.H - 0.005, (d.roofF + d.roofR) / 2, 0, 0, 0, d.W * 0.80, 0.06, Math.abs(d.roofF - d.roofR) + 0.24)), // roof
-        P(box(), dark, M(0, 0.40, hl - 0.02, 0, 0, 0, d.W * 0.94, 0.24, 0.14)), // front bumper
-        P(box(), dark, M(0, 0.42, -hl + 0.02, 0, 0, 0, d.W * 0.94, 0.26, 0.14)), // rear bumper
-        P(box(), '#17191b', M(0, d.hood - 0.24, hl - 0.015, 0, 0, 0, d.W * 0.52, 0.17, 0.05)), // grille
-        P(box(), '#e8e8e4', M(0, 0.40, hl + 0.055, 0, 0, 0, 0.44, 0.13, 0.02)), // plates
-        P(box(), '#e8e8e4', M(0, 0.52, -hl - 0.055, 0, 0, 0, 0.44, 0.13, 0.02)),
+        P(box(), color, M(0, d.H - 0.01, (d.roofF + d.roofR) / 2, 0, 0, 0, d.W * 0.72, 0.04, Math.abs(d.roofF - d.roofR) + 0.02)), // r51 roof inside the tapered cab top (was an overhanging slab)
+        // r48 bumpers/plates tucked inside the collision length:
+        // plate faces sat +6.5/-6.5cm past it, floating off the bumper.
+        P(box(), dark, M(0, 0.40, hl - 0.06, 0, 0, 0, d.W * 0.84, 0.16, 0.12)), // r56 bumper inside the tapered corners (square corner blocks past the nose, traffic-front)
+        P(box(), dark, M(0, 0.42, -hl + 0.06, 0, 0, 0, d.W * 0.84, 0.18, 0.12)), // r56 rear bumper as front
+        P(box(), '#17191b', M(0, d.hood - 0.22, hl - 0.04, 0, 0, 0, d.W * 0.38, 0.10, 0.05)), // r54 grille recessed between the lamps (was a floating slab wider than the lamp span)
+        P(box(), '#7d858c', M(0, d.hood - 0.22, hl - 0.012, 0, 0, 0, d.W * 0.34, 0.018, 0.012)), // r56 grille bar breaks the black slab
+        P(box(), '#23262a', M(0, 0.40, hl + 0.028, 0, 0, 0, 0.48, 0.155, 0.014)), // r56 plate frame (blank white slab read)
+        P(box(), '#23262a', M(0, 0.52, -hl - 0.028, 0, 0, 0, 0.48, 0.155, 0.014)),
+        P(box(), '#dfe3e6', M(0, 0.40, hl + 0.035, 0, 0, 0, 0.44, 0.13, 0.02)), // plates proud of bumper, face +4.5cm
+        P(box(), '#dfe3e6', M(0, 0.52, -hl - 0.035, 0, 0, 0, 0.44, 0.13, 0.02)),
       ];
       if (this.kind === 'delivery') {
         const cargoTop = 2.08, cargoBot = 0.52;
@@ -1181,58 +1772,70 @@ class LightVehicle {
       }
       if (level === 1) { // far lights baked in, no separate emissive meshes
         for (const s of [-1, 1]) {
-          parts.push(P(box(), '#ddd6b8', M(s * d.W * 0.33, d.hood - 0.16, hl - 0.03, 0, 0, 0, 0.34, 0.11, 0.06)));
-          parts.push(P(box(), '#8a2420', M(s * d.W * 0.34, d.trunk - 0.14, -hl + 0.01, 0, 0, 0, 0.36, 0.11, 0.05)));
+          parts.push(P(box(), '#ddd6b8', M(s * d.W * 0.32, d.hood - 0.16, hl - 0.055, 0, 0, 0, 0.30, 0.10, 0.05)));
+          parts.push(P(box(), '#8a2420', M(s * d.W * 0.25, d.trunk - 0.14, -hl + 0.01, 0, 0, 0, 0.30, 0.10, 0.05))); // r51 inside the plan-tapered tail corner
         }
         return parts;
       }
       for (const s of [-1, 1]) { // mirrors, handles, skirts, pillars
-        parts.push(P(box(), trim, M(s * (d.W / 2 + 0.045), d.belt + 0.14, d.cabF - 0.18, 0, 0, 0, 0.07, 0.03, 0.03)));
-        parts.push(P(box(), color, M(s * (d.W / 2 + 0.10), d.belt + 0.16, d.cabF - 0.18, 0, 0, 0, 0.06, 0.11, 0.16)));
-        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.005), d.belt - 0.15, d.cabF - 0.55, 0, 0, 0, 0.02, 0.035, 0.20)));
-        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.005), d.belt - 0.15, d.cabR + 0.45, 0, 0, 0, 0.02, 0.035, 0.20)));
+        // r56 dark lamp housing behind the lens: the bare white oval
+        // floated on the nose paint (traffic-front 1920).
+        parts.push(P(sph(7, 5), '#1c2024', M(s * d.W * 0.32, d.hood - 0.15, hl - 0.105, 0, s * 0.22, 0, 0.185, 0.058, 0.032)));
+        // r48 mirror was a cube on a stalk tipping +13cm past the
+        // collision width (player cars capped at +8.5 in r45, traffic
+        // never got the pass): sculpted housing, tip +8.5cm.
+        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.04), d.belt + 0.11, d.cabF - 0.18, 0, 0, s * 0.28, 0.14, 0.03, 0.04))); // r56 stalk reaches the door (mushroom cap floated)
+        parts.push(P(sph(10, 7), color, M(s * (d.W / 2 - 0.03), d.belt + 0.16, d.cabF - 0.18, 0, -s * 0.15, 0, 0.075, 0.032, 0.05))); // r56 mirror inboard/flatter, tip +4.5cm
+        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.018), d.belt - 0.15, d.cabF - 0.55, 0, 0, 0, 0.02, 0.035, 0.20))); // r51 handle on the rolled shoulder
+        parts.push(P(box(), trim, M(s * (d.W / 2 - 0.018), d.belt - 0.15, d.cabR + 0.45, 0, 0, 0, 0.02, 0.035, 0.20)));
         parts.push(P(box(), dark, M(s * (d.W / 2 - 0.03), 0.26, 0, 0, 0, 0, 0.06, 0.14, d.wb - 0.5)));
-        parts.push(P(box(), shade(color, 1.14), M(s * (d.W / 2 + 0.002), d.belt - 0.34, -0.05, 0, 0, 0, 0.015, 0.028, d.wb + 0.55))); // flank crease
+        parts.push(P(box(), shade(color, 1.14), M(s * (d.W / 2 - 0.004), d.belt - 0.34, -0.05, 0, 0, 0, 0.015, 0.028, d.wb + 0.55))); // flank crease flush
+        // r54 flank was one flat plane arch-to-arch (slab read in side
+        // shot): subtle haunch swells over both arches, flush outer face.
+        // r56 taller/longer swells seated lower (only a shelf sliver
+        // showed above each arch, traffic-side); sph(7,5) funds housing.
+        parts.push(P(sph(7, 5), color, M(s * (d.W / 2 - 0.055), d.belt - 0.38, fx, 0, 0, 0, 0.05, 0.19, 0.52)));
+        parts.push(P(sph(7, 5), color, M(s * (d.W / 2 - 0.055), d.belt - 0.38, rx, 0, 0, 0, 0.05, 0.19, 0.52)));
+        parts.push(P(sph(6, 4), shade(color, 0.94), M(s * (d.W / 2 - 0.06), d.belt - 0.52, 0, 0, 0, 0, 0.04, 0.13, d.wb * 0.40))); // r56 lower door swell breaks the flat flank
         const aLen = Math.hypot(d.cabF - d.roofF, d.H - d.belt);
-        parts.push(P(box(), color, M(s * d.W * 0.40, (d.belt + d.H) / 2 - 0.02, (d.cabF + d.roofF) / 2, -Math.atan2(d.cabF - d.roofF, d.H - d.belt), 0, 0, 0.055, aLen, 0.07)));
-        parts.push(P(box(), '#1a1c1e', M(s * d.W * 0.415, (d.belt + d.H) / 2 - 0.03, (d.roofF + d.roofR) / 2, 0, 0, 0, 0.04, d.H - d.belt - 0.02, 0.07)));
+        parts.push(P(box(), color, M(s * d.W * 0.39, (d.belt + d.H) / 2 - 0.02, (d.cabF + d.roofF) / 2, -Math.atan2(d.cabF - d.roofF, d.H - d.belt), 0, 0, 0.055, aLen, 0.07))); // r51 A-pillar on tapered cab
+        parts.push(P(box(), '#1a1c1e', M(s * d.W * 0.40, (d.belt + d.H) / 2 - 0.03, (d.roofF + d.roofR) / 2, 0, 0, 0, 0.04, d.H - d.belt - 0.02, 0.07)));
       }
       parts.push(P(box(), trim, M(0, d.H + 0.035, d.roofR + 0.10, -0.35, 0, 0, 0.035, 0.09, 0.20))); // shark fin
-      parts.push(P(cyl(0.035, 0.035, 0.16, 8), '#6a6e72', M(d.W * 0.32, 0.24, -hl - 0.03, Math.PI / 2, 0, 0))); // exhaust
+      parts.push(P(cyl(0.035, 0.035, 0.14, 8), '#6a6e72', M(d.W * 0.32, 0.24, -hl + 0.01, Math.PI / 2, 0, 0))); // r48 exhaust tip -6cm (was -11cm past collision length, a pipe trailing the car)
       return parts;
     };
     // Near LOD
     const nearBody = mesh(common(0), paintMat, true); this.add(0, nearBody);
     const glass = new THREE.Mesh(cabGeo, glassMat); this.add(0, glass);
-    const seatC = '#33383e', skin = SKINS[idx % 3], shirtC = RIDER_SHIRTS[idx % RIDER_SHIRTS.length];
-    const dz = d.cabF - 0.62, seatY = d.belt - 0.28;
-    const interior: Part[] = [
-      P(box(), '#22262b', M(0, d.belt - 0.06, d.cabF - 0.12, 0, 0, 0, d.W * 0.76, 0.20, 0.34)), // dash
-      P(box(), seatC, M(0, seatY - 0.12, d.cabR + 0.42, 0, 0, 0, d.W * 0.72, 0.16, 0.48)), // rear bench
-      P(box(), seatC, M(0, seatY + 0.16, d.cabR + 0.20, -0.16, 0, 0, d.W * 0.72, 0.52, 0.14)),
-    ];
-    for (const s of [-1, 1]) {
-      interior.push(P(box(), seatC, M(s * 0.42, seatY - 0.10, dz, 0, 0, 0, 0.52, 0.15, 0.50)));
-      interior.push(P(box(), seatC, M(s * 0.42, seatY + 0.20, dz - 0.26, -0.18, 0, 0, 0.52, 0.58, 0.14)));
-    }
-    // Driver (left seat): torso, head, arms to the wheel — the "drive" pose.
-    interior.push(P(cap(0.145, 0.30, 7), shirtC, M(-0.42, seatY + 0.30, dz - 0.06, 0.10, 0, 0)));
-    interior.push(P(sph(10, 8), skin, M(-0.42, seatY + 0.66, dz - 0.02, 0, 0, 0, 0.088, 0.11, 0.097)));
-    interior.push(P(sph(10, 4, 0, Math.PI * 2, 0, 1.10), '#241a14', M(-0.42, seatY + 0.67, dz - 0.027, -0.2, 0, 0, 0.093, 0.116, 0.102)));
-    interior.push(P(sph(10, 4, Math.PI / 2 + 0.85, Math.PI * 2 - 1.7, 0.95, 0.8), '#241a14', M(-0.42, seatY + 0.67, dz - 0.027, -0.2, 0, 0, 0.093, 0.116, 0.102)));
-    interior.push(P(tor(0.185, 0.021, 5, 14), '#1c1e20', M(-0.42, seatY + 0.34, dz + 0.34, -0.5, 0, 0)));
-    for (const s of [-1, 1]) {
-      interior.push(limb(0.048, [-0.42 + s * 0.19, seatY + 0.46, dz - 0.04], [-0.42 + s * 0.24, seatY + 0.26, dz + 0.16], shirtC));
-      interior.push(limb(0.040, [-0.42 + s * 0.24, seatY + 0.26, dz + 0.16], [-0.42 + s * 0.17, seatY + 0.36, dz + 0.33], skin));
-    }
-    this.add(0, mesh(interior, clothMat));
+    // r34: the near-LOD interior (dash/seats/driver, 1 draw + ~1k tri
+    // per traffic car) sat wholly inside the opaque glass cab mesh —
+    // never visible at any angle. Removed; the draw funds the new
+    // indicator/reverse lamp meshes below.
     const headParts: Part[] = [], tailParts: Part[] = [];
     for (const s of [-1, 1]) {
-      headParts.push(P(sph(10, 7), '#ffffff', M(s * d.W * 0.33, d.hood - 0.16, hl - 0.045, 0, s * 0.18, 0, 0.19, 0.065, 0.05)));
-      tailParts.push(P(box(), '#ffffff', M(s * d.W * 0.34, d.trunk - 0.14, -hl + 0.005, 0, 0, 0, 0.37, 0.105, 0.045)));
+      headParts.push(P(sph(8, 6), '#ffffff', M(s * d.W * 0.32, d.hood - 0.15, hl - 0.085, 0, s * 0.22, 0, 0.155, 0.038, 0.026))); // r56 lens inside its dark housing (bare 40x9.6cm white oval floated on the paint)
+      // r48 cluster spans no longer overlap: red .37 wide at .34W ran
+      // under the amber cell (coplanar faces, orange-over-red corner)
+      // and the reverse block floated detached inboard.
+      tailParts.push(P(box(), '#ffffff', M(s * d.W * 0.265, d.trunk - 0.14, -hl + 0.005, 0, 0, 0, 0.26, 0.105, 0.045))); // r51 cluster inside the .407W tapered tail face (outer edge was .46W)
     }
     this.add(0, mesh(headParts, headlightMat));
     this.add(0, mesh(tailParts, this.tailMat));
+    // r34 indicators (front + rear + side repeater per side, one mesh
+    // each) and reverse lamps: traffic turned/changed lane/reversed
+    // with no signal at all. Near LOD only, like head/tail lamps.
+    for (const sd of [-1, 1]) {
+      const parts: Part[] = [
+        P(box(), '#ffffff', M(sd * d.W * 0.40, d.hood - 0.15, hl - 0.095, 0, sd * 0.5, 0, 0.06, 0.034, 0.026)), // r56 amber strip flush with the housing corner (orange cube at the lens tip)
+        P(box(), '#ffffff', M(sd * d.W * 0.40, d.trunk - 0.14, -hl + 0.07, 0, 0, 0, 0.03, 0.09, 0.12)), // r51 rear amber as corner strip
+        P(box(), '#ffffff', M(sd * (d.W / 2 - 0.002), d.belt - 0.20, d.cabF - 0.10, 0, 0, 0, 0.016, 0.04, 0.13)), // side repeater flush
+      ];
+      this.add(0, mesh(parts, this.amberMats[sd < 0 ? 0 : 1]));
+    }
+    this.add(0, mesh([-1, 1].map(sd =>
+      P(box(), '#ffffff', M(sd * d.W * 0.085, d.trunk - 0.14, -hl + 0.009, 0, 0, 0, 0.10, 0.08, 0.045))),
+      this.reverseMat)); // r51 reverse cell clear of the red cell (spans overlapped .10-.21W)
     // Far LOD: one merged body + two axle meshes.
     this.add(1, mesh(common(1), paintMat));
     // Ultra-far LOD: body + axles in one mesh (wheel spin is invisible
@@ -1243,13 +1846,20 @@ class LightVehicle {
     for (let level = 0; level < 2; level++) {
       for (const front of [true, false]) {
         const z = front ? fx : rx;
-        if (level === 0) {
+        if (level === 0 && !front) {
+          // r34: rear wheels never steer — merge both into one axle mesh
+          // (level-0 wheel geometry, spins as a unit), -1 near draw.
+          const pivot = new THREE.Group(); pivot.position.set(0, d.r, z);
+          const axle = new THREE.Mesh(axleGeo(d.r, 0.24, d.track, 0), wheelMat);
+          pivot.add(axle); this.group.add(pivot);
+          this.lodMeshes[0].push(pivot); this.spinPivots.push(axle);
+        } else if (level === 0) {
           for (const s of [-1, 1]) {
             const steerPivot = new THREE.Group(); steerPivot.position.set(s * d.track / 2, d.r, z);
             const wheel = new THREE.Mesh(wheelGeo(d.r, 0.24, 0), wheelMat); // wheels never cast (body shadow is enough)
             steerPivot.add(wheel); this.group.add(steerPivot);
             this.lodMeshes[0].push(steerPivot); this.spinPivots.push(wheel);
-            if (front) this.steerPivots.push(steerPivot);
+            this.steerPivots.push(steerPivot);
           }
         } else {
           const steerPivot = new THREE.Group(); steerPivot.position.set(0, d.r, z);
@@ -1265,6 +1875,11 @@ class LightVehicle {
 
   private buildBike(color: string, idx: number) {
     const scooter = this.kind === 'scooter';
+    // r34 xe chở hàng: a deterministic third of motorbikes (quarter of
+    // scooters) carry a delivery crate — merged into the body parts at
+    // every LOD, so +0 draws. Crate stays inside the 2.0x0.8 footprint.
+    this.cargo = scooter ? idx % 4 === 1 : idx % 3 === 0;
+    const cargoC = ['#2e6b8a', '#b3543f', '#3f7d5a', '#c8a13a'][idx % 4];
     const r = this.wheelR, fz = scooter ? 0.64 : 0.66, rz = scooter ? -0.64 : -0.66;
     const shirtC = RIDER_SHIRTS[idx % RIDER_SHIRTS.length], pantsC = ['#33404d', '#3c3a36', '#2f3a45', '#4a4038'][idx % 4];
     const helmetC = HELMETS[idx % HELMETS.length], skin = SKINS[idx % 3];
@@ -1286,6 +1901,12 @@ class LightVehicle {
         P(tor(r + 0.045, 0.035, 5, 10, 1.9), color, M(0, r, rz, 0, Math.PI / 2, 0.5, 1, 1, 1.6)), // rear fender
       ];
       if (scooter) parts.push(P(cyl(0.04, 0.05, 0.44, 8), '#8a8f94', M(0.16, 0.32, -0.48, Math.PI / 2 - 0.08, 0, 0)));
+      if (this.cargo) {
+        parts.push(P(box(), cargoC, M(0, 0.99, -0.77, 0, 0, 0, 0.50, 0.42, 0.40))); // crate
+        parts.push(P(box(), shade(cargoC, 0.78), M(0, 1.21, -0.77, 0, 0, 0, 0.52, 0.05, 0.42))); // lid
+        parts.push(P(box(), '#e8e4da', M(0, 0.99, -0.975, 0, 0, 0, 0.30, 0.20, 0.012))); // rear label
+        parts.push(P(box(), '#33373b', M(0, 0.76, -0.74, 0, 0, 0, 0.40, 0.04, 0.34))); // rack
+      }
       if (level === 1) { // far: fork/bars/lights baked into the merged body
         for (const s of [-1, 1]) parts.push(limb(0.028, [s * 0.07, r, fz], [s * 0.07, gripY - 0.04, gripZ + 0.06], '#4a4e52', 6));
         parts.push(P(cyl(0.022, 0.022, 0.56, 6), dark, M(0, gripY, gripZ, 0, 0, Math.PI / 2)));
@@ -1334,8 +1955,17 @@ class LightVehicle {
       forkParts.push(limb(0.008, [s * 0.20, gripY - r, gripZ - fz], [s * 0.27, gripY - r + 0.17, gripZ - fz - 0.03], '#3a3e42', 5));
       forkParts.push(P(box(), '#22262b', M(s * 0.28, gripY - r + 0.20, gripZ - fz - 0.035, 0, s * 0.3, 0, 0.11, 0.07, 0.02))); // mirrors
     }
+    // r34: headlamp lens merges into the fork paint parts (vertex pale
+    // yellow; the shared headlightMat emissive is global day/night, the
+    // lens read survives) — funds the two indicator meshes below.
+    forkParts.push(P(sph(10, 8), '#fff3cf', M(0, gripY - r - 0.09, gripZ - fz + 0.155, 0, 0, 0, 0.072, 0.072, 0.03)));
     fork.add(mesh(forkParts, paintMat)); // fork/bars never cast
-    fork.add(mesh([P(sph(10, 8), '#ffffff', M(0, gripY - r - 0.09, gripZ - fz + 0.155, 0, 0, 0, 0.072, 0.072, 0.03))], headlightMat));
+    for (const sd of [-1, 1]) {
+      const lamp = mesh([P(sph(8, 6), '#ffffff',
+        M(sd * 0.30, gripY - r - 0.07, gripZ - fz + 0.03, 0, 0, 0, 0.045, 0.035, 0.03))],
+        this.amberMats[sd < 0 ? 0 : 1]);
+      fork.add(lamp); this.lodMeshes[0].push(lamp);
+    }
     const tail = mesh([P(box(), '#ffffff', M(0, 0.79, rz - 0.26, 0, 0, 0, 0.15, 0.07, 0.04))], this.tailMat);
     this.add(0, tail);
     for (let level = 0; level < 2; level++) {
@@ -1355,18 +1985,34 @@ class LightVehicle {
   }
 
   updateVisual(dt: number, braking: boolean, night: boolean) {
-    this.spin += this.speed * dt / this.wheelR;
+    // NaN dt/speed/steer poisoned spin/body rotation permanently (the
+    // driveable Vehicle got this guard, traffic never did).
+    if (!Number.isFinite(dt) || dt < 0) dt = 0;
+    const speed = Number.isFinite(this.speed) ? this.speed : 0;
+    const steer = Number.isFinite(this.steer) ? this.steer : 0;
+    this.spin += speed * dt / this.wheelR;
     for (const p of this.spinPivots) p.rotation.x = this.spin;
-    this.steerVis += (this.steer * 0.5 - this.steerVis) * Math.min(1, dt * 8);
+    this.steerVis += (steer * 0.5 - this.steerVis) * Math.min(1, dt * 8);
     for (const p of this.steerPivots) p.rotation.y = this.steerVis;
-    const accel = dt > 0 ? (this.speed - this.prevSpeed) / dt : 0;
-    this.prevSpeed = this.speed;
+    const accel = dt > 0 ? (speed - this.prevSpeed) / dt : 0;
+    this.prevSpeed = speed;
     const isBike = this.kind === 'motorbike' || this.kind === 'scooter';
-    const lean = -this.steer * Math.min(1, Math.abs(this.speed) / 12);
+    const lean = -steer * Math.min(1, Math.abs(speed) / 12);
     this.body.rotation.z = isBike ? lean * 0.38 : lean * 0.035;
     this.body.rotation.x = THREE.MathUtils.clamp(-accel * 0.0035, -0.03, 0.03);
-    this.body.position.y = Math.sin(this.spin * 7.3) * 0.0015 * Math.min(1, Math.abs(this.speed) / 6);
+    this.body.position.y = Math.sin(this.spin * 7.3) * 0.0015 * Math.min(1, Math.abs(speed) / 6);
     this.tailMat.emissiveIntensity = braking ? 2.4 : night ? 1.0 : 0.25;
+    // r34 indicators/reverse (same convention as the driveable Vehicle:
+    // steer>0 = turning left). Traffic steer already encodes curve +
+    // lateral lane-change error, so overtakes/merges blink too.
+    this.clock += Math.min(dt, 0.5);
+    this.indicator = (Math.abs(steer) > 0.30 && Math.abs(speed) > 0.4)
+      || Math.abs(steer) > 0.65 ? Math.sign(steer) : 0;
+    const blinkOn = (this.clock % 0.9) < 0.5;
+    this.amberMats[0].emissiveIntensity = this.indicator > 0 && blinkOn ? 2.8 : 0.16;
+    this.amberMats[1].emissiveIntensity = this.indicator < 0 && blinkOn ? 2.8 : 0.16;
+    this.reversing = speed < -0.25;
+    this.reverseMat.emissiveIntensity = this.reversing ? 2.4 : 0.05;
   }
 }
 
@@ -1800,13 +2446,22 @@ function routePoint(route: RouteDef, s: number, out: THREE.Vector3, dirOut?: THR
   if (dirOut) dirOut.set((b.x - a.x) / segLen, 0, (b.z - a.z) / segLen);
   return lo % route.lane.length;
 }
-const VEHICLE_SIZE: Record<TrafficKind, { length: number; width: number; accel: number; brake: number; cruise: number }> = {
-  motorbike: { length: 2.0, width: 0.8, accel: 3.4, brake: 5.5, cruise: 1.0 },
-  scooter: { length: 1.9, width: 0.8, accel: 2.8, brake: 5.0, cruise: 0.92 },
-  sedan: { length: 4.65, width: 1.85, accel: 2.6, brake: 5.2, cruise: 1.05 },
-  hatchback: { length: 4.05, width: 1.78, accel: 2.7, brake: 5.2, cruise: 1.0 },
-  suv: { length: 4.8, width: 1.98, accel: 2.3, brake: 4.8, cruise: 0.98 },
-  delivery: { length: 4.7, width: 1.95, accel: 2.0, brake: 4.4, cruise: 0.86 },
+// curve: tight-bend speed floor as a fraction of the corridor limit.
+// lat: lateral-acceleration cap (m/s^2) bounding the heading snap at
+// polyline corners. r40: both used to be uniform (floor .42, yaw cap
+// 1.15 rad/s), so every kind cornered at up to ~10.5 m/s^2 lateral
+// (~1 g): delivery max 9.3, SUV 9.5, sedan 10.5 in rush sim. Tall/
+// heavy kinds now slow more for bends and rotate slower; bikes keep
+// leaning through. Caps sit above the heading-lag pinning cliff
+// measured in sim (sedan lat 5.5 pinned queues at maxWait 40 s;
+// these caps keep rush throughput at/above the uniform baseline).
+const VEHICLE_SIZE: Record<TrafficKind, { length: number; width: number; accel: number; brake: number; cruise: number; curve: number; lat: number }> = {
+  motorbike: { length: 2.0, width: 0.8, accel: 3.4, brake: 5.5, cruise: 1.0, curve: 0.48, lat: 8.0 },
+  scooter: { length: 1.9, width: 0.8, accel: 2.8, brake: 5.0, cruise: 0.92, curve: 0.48, lat: 7.6 },
+  sedan: { length: 4.65, width: 1.85, accel: 2.6, brake: 5.2, cruise: 1.05, curve: 0.42, lat: 6.5 },
+  hatchback: { length: 4.05, width: 1.78, accel: 2.7, brake: 5.2, cruise: 1.0, curve: 0.44, lat: 6.7 },
+  suv: { length: 4.8, width: 1.98, accel: 2.3, brake: 4.8, cruise: 0.98, curve: 0.38, lat: 6.0 },
+  delivery: { length: 4.9, width: 1.95, accel: 2.0, brake: 4.4, cruise: 0.86, curve: 0.34, lat: 5.6 },
 };
 // Footprint circumradius per kind: pair broadphase reach without
 // running SAT (or trig) on vehicles that cannot possibly touch.
@@ -1865,7 +2520,7 @@ type AgentInternal = NPCAgent & {
   heroSlot: number; curAnim: string; curSpeed: number; seatIdx: number; floorY: number;
   crimeKind: '' | 'owner' | 'witness'; crimeTimer: number; crimeTarget: THREE.Vector3;
   stuckT: number; stuckX: number; stuckZ: number; wpT: number; wpDist: number; wpIdx: number;
-  velSm: number; pitchSm: number; prevFloorY: number;
+  velSm: number; pitchSm: number; prevFloorY: number; shelterSlot: number;
 };
 export type TrafficAgent = {
   id: string;
@@ -1881,6 +2536,7 @@ type TrafficInternal = TrafficAgent & {
   routeDef: RouteDef; lateral: number; lateralTarget: number; stuckTimer: number; hornTimer: number;
   hornYield: number; priority: number; visualAcc: number; creepTimer: number; floorY?: number;
   hx: number; hz: number; reverseTimer?: number; // cached heading sin/cos(yaw): dodge/crossing scans read it per agent
+  avoidLat?: number; avoidHold?: number; // lateral band a static/deadlock shift proved clear, held past the pinch
 };
 
 const EMPTY_ROUTE: TrafficInternal[] = [];
@@ -2025,6 +2681,16 @@ export class NPCSystem {
   private heroPool: { char: Character; female: boolean; agent: AgentInternal | null; appKey?: string }[] = [];
   private heroCap = 0;
   private heroTimer = 0;
+  // One InstancedMesh of soft contact shadows for every LightNPC (hero
+  // slots already carry Character's blob). At Low the shadow map is
+  // 640px/52 m and only the torso casts, so crowd figures read pasted
+  // onto the pavement with no ground contact; per-NPC blob meshes would
+  // cost a draw call each, this costs one draw total.
+  private blobShadows: THREE.InstancedMesh | null = null;
+  private blobMatrix = new THREE.Matrix4();
+  private blobQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+  private blobPos = new THREE.Vector3();
+  private blobScale = new THREE.Vector3();
   private seatOwner: (string | null)[] = SEATS.map(() => null);
   // Real city colliders (set by Game after buildCitySteps). Without them
   // agents only respect the 3-hotspot KEEPOUTS circles and walk through
@@ -2258,6 +2924,18 @@ export class NPCSystem {
     }
     return best;
   }
+  /** Heading-snap cap (rad/s): the flat 1.15 let every kind pivot at
+   *  66 deg/s, so at 9 m/s a van/sedan cornered at ~10 m/s^2 lateral.
+   *  Bound by the kind's lateral-acceleration budget instead; the
+   *  2.2 m/s floor keeps parking/arc alignment responsive at crawl. */
+  private trafficYawCap(t: TrafficInternal): number {
+    // Wet cornering budget shrinks too (r37 rain scaling): without it
+    // the cap only bound dry speeds and storm traffic cornered at
+    // dry lateral acceleration on a .55 cruise factor.
+    const wetLat = 1 - 0.18 * this.curRain;
+    return Math.min(1.15, VEHICLE_SIZE[t.veh.kind].lat * wetLat
+      / Math.max(2.2, Math.abs(t.veh.speed)));
+  }
   /** Instant lateral shift candidate (static-avoid / deadlock / reverse
    *  escape), swept in <=0.3m increments: endpoint-only checks let a
    *  narrow vehicle pop clean through a roadside tree / bike flank
@@ -2277,9 +2955,10 @@ export class NPCSystem {
     for (let i = 1; i <= steps; i++) {
       t.lateral = baseLateral + off * i / steps;
       this.placeVehicle(t, dt);
+      const yawCap = dt * this.trafficYawCap(t);
       t.veh.group.rotation.y = prevYaw + clamp(
         ((t.veh.group.rotation.y - prevYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI,
-        -dt * 1.15, dt * 1.15);
+        -yawCap, yawCap);
       const n = this.trafficOverlapCount(t, 0.03,
         i === steps ? prevCount : maxCount);
       if (i === steps) {
@@ -2336,11 +3015,30 @@ export class NPCSystem {
     // corridor can reach (pos +-4m, usually one 26m cell).
     for (const o of this.activeTraffic) {
       if (o === t) continue;
+      const oSize = VEHICLE_SIZE[o.veh.kind];
+      // r42: same-route follower by arc-length gap, only while t is
+      // in/just past a turnaround arc. Reverse follows the route
+      // backwards, so on a curved arc it sweeps toward a follower
+      // queued at the arc entry beside the heading axis — the
+      // straight rear corridor below reads that follower as
+      // "beside, not behind" (behind < -0.5) and the leader backed
+      // into it, wedging both diagonal in the arc (noon main/
+      // oldtown knot). Bumper gap <1 m on the route = not clear.
+      // On straights the corridor check suffices and this gate
+      // only stalled queue-wide reverse sequencing (rush maxWait
+      // 31.1 -> 32.1, oldtown 31.2 -> 36.7 measured ungated).
+      if (t.routeDef && o.routeDef === t.routeDef && t.routeDef.arcs?.some(a =>
+        (t.s >= a[0] - 2 && t.s <= a[1] + 4)
+        || (a[1] + 4 > t.routeDef.length
+          && t.s <= a[1] + 4 - t.routeDef.length))) {
+        let sGap = t.s - o.s;
+        if (sGap < 0) sGap += t.routeDef.length;
+        if (sGap < (size.length + oSize.length) / 2 + 1.0) return false;
+      }
       const op = o.veh.group.position;
       const dx = op.x - pos.x, dz = op.z - pos.z;
       if (dx > 6 || dx < -6 || dz > 6 || dz < -6) continue;
       if (Math.abs(op.y - pos.y) > 1.6) continue;
-      const oSize = VEHICLE_SIZE[o.veh.kind];
       if (blocked(op.x, op.z, oSize.length, oSize.width, 0.55)) return false;
     }
     for (const o of this.vehicleObstacles) {
@@ -2394,6 +3092,7 @@ export class NPCSystem {
       if (performance.now() - sliceT > 6) { yield 'npcs'; sliceT = performance.now(); }
     };
     const seed = this.seed;
+    const shelterSlots = new Map<string, number>(); // r45 per-anchor slot counter
     const addAgent = (def: NPCDef, anchors: AnchorSet, archetype: string, ambient: boolean, idx: number, crowdTier = -1) => {
       const char = new LightNPC(def, idx, { detail: ambient ? 'ambient' : 'full', seed });
       const spawnAt = crowdTier >= 0 ? anchors.leisure : anchors.work;
@@ -2404,7 +3103,14 @@ export class NPCSystem {
       const agent: AgentInternal = {
         def: { ...def, lines: [...def.lines] }, char,
         target: new THREE.Vector3(anchors.work[0], 0, anchors.work[1]),
-        state: 'work', timer: rng() * 6, speed: 1.22 + rng() * 0.42,
+        state: 'work', timer: rng() * 6,
+        // r34 age/role pace: elders averaged FASTER than the young
+        // (1.452 vs 1.420 m/s — uniform 1.22-1.64 for everyone, gait
+        // stride already elder-scaled so cadence looked hurried).
+        speed: (1.22 + rng() * 0.42) * (char.look.elder || archetype === 'retiree' ? 0.78
+          : archetype === 'student' || archetype === 'athlete' ? 1.12
+          : archetype === 'delivery' ? 1.08
+          : archetype === 'farmer' || archetype === 'fisher' ? 0.95 : 1),
         important: !!def.important, ambient, archetype, anchors,
         memory: { talks: 0, greetings: 0, nearMisses: 0, hornScares: 0, shelterRuns: 0,
           lastTalkAt: -999, lastSeenAt: -999, lastProgress: 0, familiarity: 0, topics: [] },
@@ -2419,6 +3125,8 @@ export class NPCSystem {
         crimeKind: '', crimeTimer: 0, crimeTarget: new THREE.Vector3(), floorY: spawnY,
         stuckT: 0, stuckX: spawnAt[0], stuckZ: spawnAt[1], wpT: 0, wpDist: Infinity, wpIdx: -1,
         velSm: 0, pitchSm: 0, prevFloorY: spawnY,
+        shelterSlot: (() => { const k = anchors.shelter.join(',');
+          const n = shelterSlots.get(k) ?? 0; shelterSlots.set(k, n + 1); return n; })(),
       };
       char.group.rotation.y = agent.faceYaw;
       this.agents.push(agent);
@@ -2502,6 +3210,7 @@ export class NPCSystem {
       const rng = rngFrom(hashSeed(seed, 'traffic', t.routeId, i));
       t.s = t.routeDef.length * rng();
       t.floorY = undefined; // teleported: re-derive floor at the new spot
+      this.resetTrafficTransient(t);
       this.placeVehicle(t);
     });
     // Random re-seeding landed active vehicles inside each other at
@@ -2694,11 +3403,16 @@ export class NPCSystem {
    *  far from the player, so the street does not refill in view. */
   claimTraffic(id: string, seconds = 1200): StoppedTrafficInfo | null {
     const t = (this.traffic as TrafficInternal[]).find(x => x.id === id);
-    if (!t) return null;
+    // Only a live, unclaimed pool vehicle can be taken: claiming an
+    // inactive/already-claimed one minted a driveable copy of a vehicle
+    // that was not in the world (or already stolen), and NaN seconds
+    // made claimedUntil NaN so it respawned immediately.
+    if (!t || !t.active || (t.claimedUntil && t.claimedUntil > this.simTime))
+      return null;
     const p = t.veh.group.position;
     const info: StoppedTrafficInfo = { id: t.id, kind: t.veh.kind, x: p.x, z: p.z, y: p.y,
       yaw: t.veh.group.rotation.y, speed: t.veh.speed, color: t.veh.color, distance: 0 };
-    t.claimedUntil = this.simTime + Math.max(30, seconds);
+    t.claimedUntil = this.simTime + Math.max(30, Number.isFinite(seconds) ? seconds : 1200);
     t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
     return info;
   }
@@ -2833,12 +3547,38 @@ export class NPCSystem {
           if (seat) { this.seatOwner[a.seatIdx] = a.def.id; a.char.seatY = seat[3]; }
           else a.anim = 'idle';
         }
+        // r45 shelter slots: every agent in a district shares ONE
+        // shelter anchor, and the exact-point destination + 1.0 m
+        // micro-stroll disc stacked ~15 bodies into each other in
+        // rain (min pair 4 cm, 9.3k pair-frames <0.45 m in 120 s;
+        // storm 1.3 cm / 43k). Claim a deterministic per-agent slot
+        // 0.9-2.3 m around the anchor instead of the anchor itself.
+        const shelterSlot = !seat && sched.state === 'shelter'
+          ? (() => { const ang = a.shelterSlot * 2.39996,
+                r = 0.55 + 0.42 * Math.sqrt(a.shelterSlot);
+              return pushOutOfFurniture(sched.at[0] + Math.cos(ang) * r,
+                sched.at[1] + Math.sin(ang) * r); })()
+          : null;
+        // r47 work/lunch/leisure initial destination is the agent's
+        // own slot around the shared anchor too (exact-point arrival
+        // stacked stall crowds before the first micro-stroll).
+        const workSlot = !seat && !shelterSlot
+          && (sched.state === 'work' || sched.state === 'lunch' || sched.state === 'leisure')
+          ? (() => { // per-agent hash slot: shelterSlot repeats across districts
+                const h = hashSeed(a.def.id, 'workslot');
+                const sa = (h % 628) / 100, sr = 0.55 + ((h >> 8) % 60) / 100;
+              return pushOutOfFurniture(sched.at[0] + Math.cos(sa) * sr,
+                sched.at[1] + Math.sin(sa) * sr); })()
+          : null;
         a.pendingDest = seat
           ? { ...sched, at: [seat[0] - Math.sin(seat[2]) * seat[4], seat[1] - Math.cos(seat[2]) * seat[4]] }
-          : sched;
+          : shelterSlot ? { ...sched, at: shelterSlot }
+          : workSlot ? { ...sched, at: workSlot } : sched;
         if (seat) a.faceYaw = seat[2];
         a.homeHidden = false;
-      } else if (a.arrived && a.timer <= 0 && a.reactTimer <= 0 && sched.state !== 'sleep') {
+      } else if (a.arrived && a.reactTimer <= 0 && sched.state !== 'sleep'
+        && (a.timer <= 0 || (sched.anim === 'sit' && a.seatIdx >= 0
+          && Math.hypot(pos.x - SEATS[a.seatIdx][0], pos.z - SEATS[a.seatIdx][1]) > 0.45))) {
         // Sleepers stay in bed: the micro-stroll used to walk them around
         // the doorstep every few seconds all night, un-hiding them
         // (homeHidden only holds while arrived) in plain view of the street.
@@ -2848,13 +3588,38 @@ export class NPCSystem {
         // bench/planter/cafe keep-outs so nobody idles inside furniture.
         a.timer = 4 + a.rng() * 8;
         if (sched.anim === 'sit' && a.seatIdx >= 0) {
-          a.faceYaw = SEATS[a.seatIdx][2];
+          const seat = SEATS[a.seatIdx];
+          if (Math.hypot(pos.x - seat[0], pos.z - seat[1]) > 0.45) {
+            // Flee/startle/crime/separation moved the sitter off the
+            // bench: walk back to the claimed seat instead of sitting
+            // in mid-air wherever they stopped, seat held forever.
+            a.pendingDest = { ...sched, at: [seat[0] - Math.sin(seat[2]) * seat[4],
+              seat[1] - Math.cos(seat[2]) * seat[4]] };
+            a.arrived = false;
+          } else a.faceYaw = seat[2];
         } else if (sched.anim !== 'sit') {
           const radius = a.activity === 'exercise' ? 3.4
-            : a.activity === 'leisure' ? 1.9 : a.activity === 'work' ? 1.15
-            : a.activity === 'shelter' || a.activity === 'home' || a.activity === 'sleep' ? 1.0 : 1.6;
+            : a.activity === 'leisure' ? 0.9 : a.activity === 'work' ? 0.45
+            // r45: shelter stroll orbits the agent's own slot (below),
+            // not a random point in the shared 1.0 m disc.
+            // r47: lunch/work/leisure get the same treatment — noon
+            // lunch+work pair-frames <0.45 m were 122/151, one pair
+            // re-crossing 118 frames strolling the same anchor disc.
+            : a.activity === 'shelter' ? 0.55
+            : a.activity === 'lunch' ? 0.5
+            : a.activity === 'home' || a.activity === 'sleep' ? 1.0 : 1.6;
           const ang = a.rng() * Math.PI * 2, r = radius * (0.35 + a.rng() * 0.65);
-          const base = sched.at;
+          const base = a.activity === 'shelter'
+            ? (() => { const sa = a.shelterSlot * 2.39996,
+                  sr = 0.55 + 0.42 * Math.sqrt(a.shelterSlot);
+                return [sched.at[0] + Math.cos(sa) * sr,
+                  sched.at[1] + Math.sin(sa) * sr] as [number, number]; })()
+            : (a.activity === 'work' || a.activity === 'lunch' || a.activity === 'leisure')
+              ? (() => { const h = hashSeed(a.def.id, 'workslot');
+                    const sa = (h % 628) / 100, sr = 0.55 + ((h >> 8) % 60) / 100;
+                  return [sched.at[0] + Math.cos(sa) * sr,
+                    sched.at[1] + Math.sin(sa) * sr] as [number, number]; })()
+              : sched.at;
           a.pendingDest = { at: pushOutOfFurniture(base[0] + Math.cos(ang) * r, base[1] + Math.sin(ang) * r), state: sched.state, anim: sched.anim };
           a.faceYaw = a.rng() * Math.PI * 2;
         }
@@ -2910,7 +3675,45 @@ export class NPCSystem {
           fleeing = true;
           a.reactKind = 'flee'; a.reactTimer = Math.max(a.reactTimer, 1.0);
           const side = lateral >= 0 ? 1 : -1;
-          a.avoid.set(_dir.z * side, 0, -_dir.x * side);
+          let ax = _dir.z * side, az = -_dir.x * side;
+          // r40: between two lanes (oldtown anchors sit on the centre
+          // line) fleeing the westbound vehicle ran the pedestrian
+          // straight into the eastbound lane — a delivery van passed
+          // through the agent's footprint at 5.3 m/s. Validate the
+          // escape point against every moving vehicle's lane corridor:
+          // if it lands in another lane and the agent is already clear
+          // of this vehicle's footprint, hold the median refuge instead
+          // of crossing. An agent still inside the footprint always
+          // flees the original way: getting out of the lane it is in
+          // beats every other consideration, and diverting those
+          // flees stood pedestrians in live lanes (dry-road queues).
+          const escapeBlocked = (ex: number, ez: number, dist = 2.6): boolean => {
+            for (const o of this.activeTraffic) {
+              if (o.veh.speed <= 1.2) continue;
+              const op = o.veh.group.position;
+              const dx = pos.x + ex * dist - op.x, dz = pos.z + ez * dist - op.z;
+              if (Math.abs(dx) > 20 || Math.abs(dz) > 20) continue;
+              const aheadO = dx * o.hx + dz * o.hz;
+              const latO = dx * o.hz - dz * o.hx;
+              if (aheadO > -3 && aheadO < 16
+                && Math.abs(latO) < VEHICLE_SIZE[o.veh.kind].width / 2 + 0.75)
+                return true;
+            }
+            return false;
+          };
+          if (escapeBlocked(ax, az)
+            && Math.abs(lateral) > VEHICLE_SIZE[t.veh.kind].width / 2 + 0.35) {
+            // r42: holding the exact median spot still left the
+            // agent 0.57 m from a sedan passing at 9.2 m/s (work
+            // anchor between the main lanes). Step slowly toward
+            // the centreline instead — the short escape point is
+            // re-validated every frame, so the step stops before
+            // the opposing lane corridor; only a blocked short
+            // point holds position.
+            if (escapeBlocked(ax, az, 0.55)) { ax = 0; az = 0; }
+            else { ax *= 0.22; az *= 0.22; }
+          }
+          a.avoid.set(ax, 0, az);
           break;
         }
       }
@@ -2939,8 +3742,12 @@ export class NPCSystem {
       moveSpeed = fleeing ? 3.3 : 1.9;
       a.velSm = distPlayer < 45 ? a.velSm + clamp(moveSpeed - a.velSm, -8 * dt, 14 * dt) : moveSpeed;
       pos.addScaledVector(a.avoid, a.velSm * dt);
-      a.faceYaw = Math.atan2(a.avoid.x, a.avoid.z);
-      moving = true; anim = 'walk';
+      // Median-refuge flee has a zero avoid vector: hold heading
+      // instead of snapping to atan2(0,0)=0, and don't march in place.
+      if (a.avoid.lengthSq() > 0.01) {
+        a.faceYaw = Math.atan2(a.avoid.x, a.avoid.z);
+        moving = true; anim = 'walk';
+      } else anim = 'idle';
     } else if (a.crimeKind === 'owner' && a.crimeTimer > 0) {
       _to.copy(a.crimeTarget).sub(pos); _to.y = 0;
       const d = _to.length();
@@ -2954,7 +3761,12 @@ export class NPCSystem {
     } else if (!reacting && waypoint) {
       _to.copy(waypoint).sub(pos); _to.y = 0;
       const d = _to.length();
-      if (d < 1.15) {
+      // Seat target needs a tight radius: the generic 1.15 m waypoint
+      // radius stopped sitters ~1.1 m short of the bench, then 'sit'
+      // played in mid-air beside it.
+      const arriveR = a.pathIdx === a.path.length - 1
+        ? (a.seatIdx >= 0 ? 0.16 : a.activity === 'shelter' ? 0.3 : 1.15) : 1.15; // r45 shelter slot arrival
+      if (d < arriveR) {
         a.pathIdx++;
         if (a.pathIdx >= a.path.length) { a.arrived = true; a.timer = Math.max(a.timer, 2.5 + a.rng() * 5); }
       } else {
@@ -2984,7 +3796,7 @@ export class NPCSystem {
         if (!waitCrossing) {
           const commute = Math.hypot(a.target.x - pos.x, a.target.z - pos.z) > 26;
           moveSpeed = a.speed
-            * (rain > 0 ? 1.18 : 1)              // hurry through rain
+            * (rain > 0 ? (a.char.look.elder ? 1.06 : 1.18) : 1) // hurry through rain (elders pick their footing)
             * (hurry ? 1.55 : 1)
             * (commute && distPlayer > 190 ? 2.3 : commute && distPlayer > 95 ? 1.45 : 1); // far commutes still arrive
           // Separation from other pedestrians + step aside for the player.
@@ -2998,6 +3810,43 @@ export class NPCSystem {
           }
           if (distPlayer < 2.1 && playerSpeed > 0.6)
             _tmp.addScaledVector(_tmp2.set(pos.x - playerPos.x, 0, pos.z - playerPos.z).normalize(), 1.1);
+          // Steer around parked/player vehicles: agents only respected
+          // city colliders + furniture keep-outs, so a direct walk
+          // (<7 m, no graph) went straight through a parked car and
+          // could arrive standing inside it (583/600 frames inside
+          // the footprint). Repulsion from the OBB closest point
+          // bends the walk around the corner; the hard push-out
+          // after movement guarantees never-inside.
+          for (const o of this.vehicleObstacles) {
+            const dx = pos.x - o.x, dz = pos.z - o.z;
+            if (dx > 7 || dx < -7 || dz > 7 || dz < -7) continue;
+            if (Math.abs(o.y - pos.y) > 1.6) continue;
+            const cos = Math.cos(o.yaw), sin = Math.sin(o.yaw);
+            const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
+            const ex = lx - clamp(lx, -o.width / 2, o.width / 2);
+            const ez = lz - clamp(lz, -o.length / 2, o.length / 2);
+            const d2 = ex * ex + ez * ez;
+            if (d2 > 1e-6 && d2 < 1.69) {
+              const d = Math.sqrt(d2);
+              _tmp.addScaledVector(_tmp2.set(
+                (ex * cos + ez * sin) / d, 0, (-ex * sin + ez * cos) / d),
+                (1.3 - d) * 1.7);
+              // Tangential slide around the corner: pure repulsion
+              // balanced the waypoint pull head-on and the agent
+              // stood 0.7 m off the bumper forever. Tangent = radial
+              // (centre->agent) rotated 90°, sign chosen along the
+              // walk direction (deterministic right side head-on).
+              const rl = Math.hypot(lx, lz) || 1;
+              const mlx = _to.x * cos - _to.z * sin;
+              const mlz = _to.x * sin + _to.z * cos;
+              let tx = -lz / rl, tz = lx / rl;
+              const dotT = tx * mlx + tz * mlz;
+              if (dotT < -0.05 || (Math.abs(dotT) <= 0.05 && tx < 0)) { tx = -tx; tz = -tz; }
+              _tmp.addScaledVector(_tmp2.set(
+                tx * cos + tz * sin, 0, -tx * sin + tz * cos),
+                0.55 + (1.3 - d) * 0.9);
+            }
+          }
           _tmp.normalize();
           // Accel/decel smoothing: velocity used to step 0->full in one
           // frame while legs blended in (glide start, march-in-place stop).
@@ -3017,7 +3866,8 @@ export class NPCSystem {
     }
     if (!moving) {
       a.velSm = Math.max(0, a.velSm - 6 * dt);
-      if (a.activity === 'sleep') anim = 'sleep';
+      if (a.seatIdx >= 0 && a.anim === 'sit' && a.arrived) anim = 'sit';
+      else if (a.activity === 'sleep') anim = 'sleep';
       else if (reacting) anim = a.reactKind === 'talk' ? 'work'
         : a.reactKind === 'greet' ? 'greet' : 'idle';
       else anim = a.anim;
@@ -3057,10 +3907,30 @@ export class NPCSystem {
       }
     } else { a.stuckT = 0; a.stuckX = pos.x; a.stuckZ = pos.z; }
     let surfY = -1;
-    if (a.seatIdx < 0 || anim !== 'sit') {
-      pushOutOfFurnitureInto(pos);
-      surfY = this.resolveAgentColliders(pos, a.floorY);
+    // The claimed seat sits inside its furniture keep-out circle:
+    // pushing out while WALKING to it (anim 'walk', old exemption was
+    // anim 'sit' only) held sitters at keep-out radius ~1.3 m from
+    // the bench until the stuck watchdog accepted arrival there.
+    if (a.seatIdx < 0 || fleeing || a.crimeKind) pushOutOfFurnitureInto(pos);
+    // Hard never-inside for vehicle OBBs (flee/separation/social
+    // pushes and a car parked into a standing NPC included). The
+    // crime owner confronting the thief at the door is exempt:
+    // push-out to footprint+0.34 fights its 2.35 m stand-off.
+    if (a.crimeKind !== 'owner') for (const o of this.vehicleObstacles) {
+      const dx = pos.x - o.x, dz = pos.z - o.z;
+      if (dx > 6 || dx < -6 || dz > 6 || dz < -6) continue;
+      if (Math.abs(o.y - pos.y) > 1.6) continue;
+      const cos = Math.cos(o.yaw), sin = Math.sin(o.yaw);
+      let lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
+      const hw = o.width / 2 + 0.34, hl = o.length / 2 + 0.34;
+      if (Math.abs(lx) >= hw || Math.abs(lz) >= hl) continue;
+      if (hw - Math.abs(lx) < hl - Math.abs(lz)) lx = lx >= 0 ? hw : -hw;
+      else lz = lz >= 0 ? hl : -hl;
+      pos.x = o.x + lx * cos + lz * sin;
+      pos.z = o.z - lx * sin + lz * cos;
     }
+    if (!(a.seatIdx >= 0 && anim === 'sit'))
+      surfY = this.resolveAgentColliders(pos, a.floorY);
     a.floorY = surfY >= 0 ? surfY : surfaceHeight(pos.x, pos.z, a.floorY);
     pos.y = stepVisualY(pos.y, a.floorY, dt);
     // Measured ground speed (post-collider displacement): gait phase is
@@ -3070,6 +3940,24 @@ export class NPCSystem {
     const disp = Math.hypot(pos.x - startX, pos.z - startZ);
     const actualSpeed = dt > 0 && disp < 2.5 ? disp / dt : 0;
     if (anim === 'walk' && a.velSm > 0.5 && actualSpeed < 0.10) anim = 'idle';
+    // 'sit' only on the claimed seat itself: no-seat agents (seat claim
+    // failed, micro-behaviour restored sched.anim), en-route sitters
+    // stopped by a talk/greet reaction, and displaced sitters all sat
+    // in mid-air. Same for 'sleep' away from home (curb wait / talk).
+    if (anim === 'sit') {
+      const seat = a.seatIdx >= 0 ? SEATS[a.seatIdx] : null;
+      if (!seat || !a.arrived
+        || Math.hypot(pos.x - seat[0], pos.z - seat[1]) > 0.45) anim = 'idle';
+    }
+    if (anim === 'sleep' && !(a.arrived
+      && Math.hypot(pos.x - a.anchors.home[0], pos.z - a.anchors.home[1]) < 3.5))
+      anim = 'idle';
+    // r48 sleep pose (standing, head bowed .50 rad, arms hanging) was
+    // only ever visible with the player within 7m — homeHidden hides
+    // sleepers beyond that — so the one read players got was a zombie
+    // at the doorstep. Player at the door wakes them to idle/talkable;
+    // the bowed pose now only plays during the blend-out.
+    if (anim === 'sleep' && distPlayer < 7) anim = 'idle';
     a.curAnim = anim;
     a.curSpeed = moving ? actualSpeed : 0;
     let yawErr = a.faceYaw - a.char.group.rotation.y;
@@ -3122,7 +4010,8 @@ export class NPCSystem {
       if ((this.frame + a.framePhase) % stride === 0) {
         // dt cap 0.25 (was 0.12): at low fps the capped phase lagged the
         // distance actually travelled and the feet skated to catch up.
-        a.char.update(Math.min(0.25, a.animAcc), anim,
+        a.char.update(Math.min(0.25, a.animAcc),
+          anim === 'sit' && a.activity === 'lunch' ? 'eat' : anim,
           anim === 'walk' ? actualSpeed : a.speed,
           Math.min(1, rain / 1.5), clamp(yawErr, -1, 1));
         a.animAcc = 0;
@@ -3136,22 +4025,51 @@ export class NPCSystem {
     const agents = this.nearAgents;
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      if (!a.arrived || a.reactTimer > 0 || a.seatIdx >= 0) continue; // sitters keep their seat pose
-      if (a.activity !== 'leisure' && a.activity !== 'lunch' && a.activity !== 'shelter') continue;
+      if (a.homeHidden) continue;
       const ap = a.char.group.position;
       const pdx = ap.x - playerPos.x, pdz = ap.z - playerPos.z;
-      if (pdx * pdx + pdz * pdz > 6400) continue;
+      // 95 m = nearAgents range: the old 80 m gate left agents that
+      // are still visible at Medium/High (97-128 m) stacked forever.
+      if (pdx * pdx + pdz * pdz > 9025) continue;
+      const aSocial = a.activity === 'leisure' || a.activity === 'lunch'
+        || a.activity === 'shelter';
       for (let j = i + 1; j < agents.length; j++) {
         const b = agents[j];
-        if (!b.arrived || b.reactTimer > 0 || b.seatIdx >= 0) continue;
+        if (b.homeHidden) continue;
         const bp = b.char.group.position;
         const dx = ap.x - bp.x, dz = ap.z - bp.z, d2 = dx * dx + dz * dz;
-        if (d2 < 1.1 && d2 > 0.0001) { // cluster separation: no stacked mannequins
-          const d = Math.sqrt(d2), push = (1.05 - d) * 0.16;
-          ap.x += dx / d * push; ap.z += dz / d * push;
-          bp.x -= dx / d * push; bp.z -= dz / d * push;
+        // Cluster separation for EVERY activity/state, not just
+        // arrived leisure/lunch/shelter: two agents sharing one work
+        // spot stood inside each other (d=0.05-0.21 m) for whole
+        // shifts near the plaza, same-path walkers merged into one
+        // body (steering separation cancels along the path), and
+        // sleepers sharing a home stacked until the player reached
+        // the door. Exact overlap (d2~0) also never separated under
+        // the old d2>0.0001 guard — split along a deterministic
+        // per-pair direction instead. Walkers get a gentler push so
+        // the correction reads as stepping aside, not a shove.
+        if (d2 < 1.1) {
+          const d = Math.sqrt(d2);
+          // r47 deep overlap (<0.45 m, lunch+work around one stall at
+          // noon: 122 pair-frames, min 7.6 cm) pushes harder; the
+          // r45 0.26 equilibrium let destination steering re-merge
+          // bodies between passes. Shelter slots only benefit.
+          const push = (1.05 - d) * (a.arrived && b.arrived
+            ? (d < 0.45 ? 0.42 : 0.26) : 0.06); // r45 arrived push (runs every 10 frames)
+          const ux = d > 0.01 ? dx / d : Math.cos(i * 2.4 + j),
+            uz = d > 0.01 ? dz / d : Math.sin(i * 2.4 + j);
+          // r47 sitters were exempt from separation entirely, so a
+          // standing agent could idle inside a seated body; now only
+          // the standing side moves (full push), sitter keeps seat.
+          const aSeat = a.seatIdx >= 0, bSeat = b.seatIdx >= 0;
+          if (!aSeat) { const k = bSeat ? 2 : 1; ap.x += ux * push * k; ap.z += uz * push * k; }
+          if (!bSeat) { const k = aSeat ? 2 : 1; bp.x -= ux * push * k; bp.z -= uz * push * k; }
           continue;
         }
+        if (a.seatIdx >= 0 || b.seatIdx >= 0) continue; // chat poses: sitters keep seat facing
+        if (!a.arrived || !b.arrived || a.reactTimer > 0 || b.reactTimer > 0
+          || !aSocial || (b.activity !== 'leisure' && b.activity !== 'lunch'
+          && b.activity !== 'shelter')) continue; // chat poses: arrived social only
         if (d2 > 1.44 && d2 < 11.56) {
           a.faceYaw = Math.atan2(bp.x - ap.x, bp.z - ap.z);
           b.faceYaw = Math.atan2(ap.x - bp.x, ap.z - bp.z);
@@ -3163,6 +4081,21 @@ export class NPCSystem {
   }
 
   // ---------------------------------------------------------------- traffic
+  // Transient driving state must not survive deactivation/teleport:
+  // avoidHold/reverseTimer/wait only tick while active, so a vehicle
+  // retired (or claimed by theft) mid-pinch respawned far away still
+  // holding the old proved-clear lateral band, immediately reversing
+  // (desired=-1.2) with a 30 s wait clock arming deadlock escapes at
+  // spawn. Reset to lane centre before the spawn overlap checks so
+  // they validate the pose that actually enters the world.
+  private resetTrafficTransient(t: TrafficInternal) {
+    const lane = t.veh.kind === 'motorbike' || t.veh.kind === 'scooter' ? 0.55 : 0;
+    t.lateral = lane; t.lateralTarget = lane;
+    t.avoidLat = undefined; t.avoidHold = 0;
+    t.reverseTimer = 0; t.wait = 0; t.creepTimer = 0;
+    t.stuckTimer = 0; t.hornTimer = 0; t.hornYield = 0;
+    t.desired = 0; t.braking = false;
+  }
   private placeVehicle(t: TrafficInternal, dt = 1 / 60) {
     const pos = t.veh.group.position;
     t.idx = routePoint(t.routeDef, t.s, pos, _dir);
@@ -3187,17 +4120,42 @@ export class NPCSystem {
         .sort((x, y) => y.veh.group.position.distanceTo(playerPos) - x.veh.group.position.distanceTo(playerPos));
       for (const t of candidates) {
         if (active >= this.trafficTarget) break;
+        // Validate the lane-centre spawn pose, but a rejected candidate
+        // must stay exactly where the pool parked it: placeVehicle's
+        // lateral snap + visual-y settle otherwise moved hidden
+        // inactive vehicles ~0.2 m on every density tick that merely
+        // considered them (120 s rush-hour sim: inactive pool drifted).
+        const px = t.veh.group.position.x, py = t.veh.group.position.y,
+          pz = t.veh.group.position.z, prot = t.veh.group.rotation.y;
+        const pIdx = t.idx, pFloorY = t.floorY, pHx = t.hx, pHz = t.hz;
+        const pLat = t.lateral, pLatT = t.lateralTarget, pAvoidLat = t.avoidLat,
+          pAvoidHold = t.avoidHold, pReverse = t.reverseTimer, pWait = t.wait,
+          pCreep = t.creepTimer, pStuck = t.stuckTimer, pHorn = t.hornTimer,
+          pHornYield = t.hornYield, pDesired = t.desired, pBraking = t.braking;
+        const reject = () => {
+          t.veh.group.position.set(px, py, pz);
+          t.veh.group.rotation.y = prot;
+          t.idx = pIdx; t.floorY = pFloorY; t.hx = pHx; t.hz = pHz;
+          // resetTrafficTransient also wiped these before the checks:
+          // a merely-considered candidate lost its lateral/wait/reverse
+          // state and its pose no longer matched its lateral offset.
+          t.lateral = pLat; t.lateralTarget = pLatT; t.avoidLat = pAvoidLat;
+          t.avoidHold = pAvoidHold; t.reverseTimer = pReverse; t.wait = pWait;
+          t.creepTimer = pCreep; t.stuckTimer = pStuck; t.hornTimer = pHorn;
+          t.hornYield = pHornYield; t.desired = pDesired; t.braking = pBraking;
+        };
+        this.resetTrafficTransient(t); this.placeVehicle(t);
         const spawnDist = t.veh.group.position.distanceTo(playerPos);
-        if (spawnDist < 55) continue;
+        if (spawnDist < 55) { reject(); continue; }
         const crowded = traffic.some(o => o.active && ((o.routeDef === t.routeDef &&
           Math.min(Math.abs(o.s - t.s), t.routeDef.length - Math.abs(o.s - t.s)) < 16)
           // Corridors share junctions/endpoints (main/coast, port/coast,
           // main/oldtown): same-route spacing alone spawned vehicles
           // inside another route's traffic at the shared point.
           || o.veh.group.position.distanceTo(t.veh.group.position) < 14));
-        if (crowded) continue;
+        if (crowded) { reject(); continue; }
         // Never activate inside a building / parked car / traffic OBB.
-        if (this.trafficOverlapCount(t, 0.15, 0) > 0) continue;
+        if (this.trafficOverlapCount(t, 0.15, 0) > 0) { reject(); continue; }
         t.active = true; t.retiring = false;
         this.activeTraffic.push(t); // next candidate's overlap check sees it
         t.veh.speed = t.speed * 0.7;
@@ -3231,6 +4189,12 @@ export class NPCSystem {
       for (const t of traffic) if (t.active) this.activeTraffic.push(t);
     }
     const congestion = clamp(1 - Math.max(0, this.trafficTarget - 16) * 0.012, 0.78, 1);
+    // r37 wet-road braking: every braking curve used dry brake force,
+    // so storm traffic approached queues/lights at dry-road speed and
+    // only the accel/brake RATE was gentler (binary rain>0, same for
+    // drizzle and storm). Scale by rain level: 1 -> .87, 1.5 -> .81,
+    // 2 -> .74 of dry decel in the desired-speed curves.
+    const wetK = 1 - 0.13 * rain;
     // Agent obstacle grid (26m cells, reused arrays): each vehicle used to
     // scan all 96 agents; now it checks nearby cells only. Agents do
     // not move during traffic substeps, so the grid is built once per
@@ -3275,14 +4239,45 @@ export class NPCSystem {
       let leaderGap = Infinity;
       let pedBlock = false;
       let priorityCreep = false;
+      let arcLeaderHold = false; // r42: same-route leader in arc, creep must not override the entry hold
       let lightStop = false;
-      t.lateralTarget = isBike ? 0.55 : 0;
+      // Stopped crossing vehicle ahead: the only queue head that may
+      // reverse out (junction wait cycle). A queue behind a same-dir
+      // leader / parked car / red light reversing in place measured
+      // 285 episodes in 300 s behind one parked car, 146 in 180 s
+      // fully blocked, and 2 at a red light (tail >9 m from the line).
+      let crossingBlocker = false;
+      let externalBlocker = false; // parked/player vehicle in lane ahead
+      let mergeYieldReverse = false; // shallow-angle merge knot, lower priority
+      // Committed to a turnaround arc: the vehicle is crossing the
+      // opposing lane and must clear it, not yield mid-arc to the
+      // through traffic that then stops for it (wait cycle), nor
+      // lateral-shift inside the arc (offset direction rotates with
+      // heading and sweeps a long van's corner into the building
+      // beside the oldtown arc, where it pinned for 250+ s).
+      const inArc = t.routeDef.arcs.some(a => t.s >= a[0] && t.s <= a[1]);
+      // A proved-clear avoid band outranks lane centre until the pinch
+      // is past: resetting to centre every substep pulled the vehicle
+      // back into the prop it had just shifted around, and the hard
+      // stop then pinned it there (delivery van at the oldtown pinch,
+      // wait 565 s, reverse cycling into the same contact). Later
+      // overrides (filtering, horn, stuck) still replace the target.
+      if ((t.avoidHold ?? 0) > 0) {
+        t.avoidHold = (t.avoidHold ?? 0) - dt;
+        t.lateralTarget = t.avoidLat ?? (isBike ? 0.55 : 0);
+      } else t.lateralTarget = isBike ? 0.55 : 0;
 
       // Curve ahead: slow for heading change within braking distance.
+      // r40 per-kind floor (van .34 ... bike .48; old uniform .42
+      // floored a van like a motorbike in a hairpin) plus a wet-road
+      // factor, so rain/storm corner slower than dry instead of the
+      // cap only ever binding dry speeds.
       routePoint(t.routeDef, t.s + Math.max(8, t.veh.speed * 1.6), _tmp, _tmp2);
       _dir.set(t.hx, 0, t.hz);
       const curveDot = clamp(_dir.dot(_tmp2), -1, 1);
-      if (curveDot < 0.94) desired = Math.min(desired, t.routeDef.limit * (0.42 + 0.58 * Math.max(0, curveDot)));
+      if (curveDot < 0.94) desired = Math.min(desired, t.routeDef.limit
+        * (size.curve + (1 - size.curve) * Math.pow(Math.max(0, curveDot), 1.1))
+        * (rain >= 2 ? 0.62 : rain >= 1.5 ? 0.74 : rain > 0 ? 0.85 : 1));
 
       // Car following (IDM-lite): desired gap grows with speed and rain.
       const siblings = this.routeLists.get(t.routeDef) ?? EMPTY_ROUTE;
@@ -3293,10 +4288,20 @@ export class NPCSystem {
         if (gap <= 0) gap += t.routeDef.length;
         gap -= (size.length + VEHICLE_SIZE[leader.veh.kind].length) / 2;
         leaderGap = gap;
-        const headway = rain > 0 ? 1.5 : 1.05;
-        const desiredGap = 2.2 + t.veh.speed * headway;
+        const headway = 1.05 + 0.45 * rain; // r37: 1.5 rain / 1.73 heavy / 1.95 storm (was flat 1.5)
+        const desiredGap = 1.5 + t.veh.speed * headway;
         if (gap < desiredGap + 14) {
-          const followSpeed = Math.max(0, leader.veh.speed + (gap - desiredGap) * 0.55);
+          // Discharge floor: a queue compressed below desiredGap
+          // got followSpeed<=0 until the leader had pulled
+          // ~2 m away, so the start wave took seconds per vehicle
+          // and the tail's wait clock ran to 89 s in rush sim once
+          // queue-reverse sawtooth no longer opened gaps. Creep
+          // toward a 0.7 m standstill gap instead (never into a
+          // leader reversing toward us).
+          const followSpeed = Math.max(0,
+            leader.veh.speed + (gap - desiredGap) * 0.55,
+            leader.veh.speed >= -0.05 && gap > 0.75
+              ? Math.min(1.8, (gap - 0.7) * 1.0) : 0);
           // Bikes filter past a stopped/slow queue when the centre is clear.
           let oncomingClear = true;
           for (const o of this.activeTraffic) {
@@ -3307,9 +4312,10 @@ export class NPCSystem {
               oncomingClear = false; break;
             }
           }
-          if (isBike && leader.veh.speed < 2.2 && gap > 2.5 && oncomingClear) {
+          // r37: no filtering between lanes in a storm, slower in rain
+          if (isBike && rain < 2 && leader.veh.speed < 2.2 && gap > 2.5 && oncomingClear) {
             t.lateralTarget = -1.45;
-            desired = Math.min(desired, leader.veh.speed + 3.6);
+            desired = Math.min(desired, leader.veh.speed + (rain > 0 ? 2.2 : 3.6));
           } else {
             desired = Math.min(desired, followSpeed);
             if (gap < desiredGap) brakeReason = true;
@@ -3322,12 +4328,19 @@ export class NPCSystem {
         _to.set(light.x - pos.x, 0, light.z - pos.z);
         const forward = _to.dot(_dir) - 6;
         const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
-        if (forward < -1.5 || forward > 30 || lateral > 5.2) continue;
+        // 60 m scan so the whole red-light queue (not just the
+        // first 30 m) is lightStop and never reverse-sawtooths;
+        // the braking curve is above cruise speed past ~15 m.
+        if (forward < -1.5 || forward > 60 || lateral > 5.2) continue;
         if (Math.abs(_dir.x) < 0.55) continue; // only EW approaches are signalised
         const state = trafficLightState(light.group, this.simTime);
-        if (state === 'red' || (state === 'amber' && forward > (t.veh.speed * t.veh.speed) / (2 * size.brake) * 0.8 + 2)) {
-          desired = Math.min(desired, Math.sqrt(2 * size.brake * 0.72 * Math.max(0, forward)));
-          if (forward < 9) { brakeReason = true; lightStop = true; }
+        if (state === 'red' || (state === 'amber' && forward > (t.veh.speed * t.veh.speed) / (2 * size.brake * wetK) * 0.8 + 2)) {
+          desired = Math.min(desired, Math.sqrt(2 * size.brake * wetK * 0.72 * Math.max(0, forward)));
+          // lightStop for the whole approach, not just <9 m: the queue
+          // tail 14-21 m back armed deadlock-reverse at red (wait>10
+          // inside an 18 s red) and backed up in lane.
+          lightStop = true;
+          if (forward < 9) brakeReason = true;
         }
       }
 
@@ -3340,9 +4353,9 @@ export class NPCSystem {
         const ahead = _to.dot(_dir) - size.length / 2 - r;
         const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
         if (ahead > -1 && ahead < 26 && lateral < size.width / 2 + Math.min(r, 0.55)) {
-          desired = Math.min(desired, Math.sqrt(2 * size.brake * 0.8 * Math.max(0, ahead - 1.2)));
+          desired = Math.min(desired, Math.sqrt(2 * size.brake * wetK * 0.8 * Math.max(0, ahead - 1.2)));
           if (ahead < 11) brakeReason = true;
-          if (ahead < 4) pedBlock = true;
+          if (ahead < 11) pedBlock = true;
           if (isBike && ahead > 5) t.lateralTarget = lateral < 1 ? -1.2 : 1.1;
         }
       };
@@ -3373,8 +4386,47 @@ export class NPCSystem {
         _to.set(op.x - pos.x, 0, op.z - pos.z);
         const ahead = _to.dot(_dir) - (size.length + oSize.length) / 2;
         const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
-        if (ahead > -0.5 && ahead < 28 && lateral < (size.width + oSize.width) / 2 + 0.4) {
+        const headingDot = o.hx * _dir.x + o.hz * _dir.z;
+        // Crossing/arc blockers count even with centres already past
+        // each other (ahead down to -3.5): at the oldtown arc exit a
+        // van mid-turn and a through scooter sat side-locked with
+        // ahead ~-2.3 for both, so neither priority creep nor the
+        // queue-reverse (nearestAheadGap < 7) ever armed and the
+        // cycle held for 400+ s. Same-direction neighbours keep the
+        // -0.5 bound: a filtering bike beside the front door is not
+        // a reason to brake to zero.
+        // A stopped diagonal vehicle's footprint reaches sideways by
+        // its length, not its width: effective half-width across my
+        // lane. Moving crossing traffic keeps the width bound (the
+        // junction-yield rule handles it); widening for movers made
+        // parallel-route traffic brake for vehicles 3 m to the side.
+        const crossingStopped = headingDot < 0.55 && o.veh.speed < 0.35;
+        const oHalf = crossingStopped
+          ? oSize.length / 2 * Math.sqrt(Math.max(0, 1 - headingDot * headingDot))
+            + oSize.width / 2 * Math.abs(headingDot)
+          : oSize.width / 2;
+        // Shallow-angle merge knot (main/port, headingDot ~0.73):
+        // neither head reads as crossing, both stay pinned at
+        // contact with high desired and the queue behind held
+        // 40-64 s. Deterministic arbitration like the crossing
+        // case: lower priority number creeps, the other reverses
+        // out of the conflict zone. Different route only — a
+        // same-route leader on a bend is a normal queue.
+        if (o.routeDef !== t.routeDef && o.veh.speed < 0.35
+          && headingDot > 0.55 && headingDot < 0.85
+          && ahead > -7 && ahead < 7
+          && lateral < size.width / 2 + oHalf + 0.4 && t.wait > 6) {
+          if (t.priority < o.priority) priorityCreep = true;
+          else mergeYieldReverse = true;
+        }
+        if (ahead > (crossingStopped ? -3.5 : -0.5) && ahead < 28
+          && lateral < size.width / 2 + oHalf + 0.4) {
+          // Committed arc vehicle keeps clearing the crossing lane;
+          // through traffic yields to it. Imminent contact (<1.2 m)
+          // still brakes, and the hard stop guards the footprint.
+          if (inArc && headingDot < 0.55 && ahead >= 1.2) continue;
           nearestAheadGap = Math.min(nearestAheadGap, ahead);
+          if (crossingStopped && ahead < 7) crossingBlocker = true;
           // Deadlock arbitration: turnaround arcs cross through-lanes
           // (main/oldtown, main/coast), so stopped vehicles can form a
           // wait cycle no gap rule can break. After a long wait the
@@ -3382,38 +4434,114 @@ export class NPCSystem {
           // everyone else keeps yielding to it. Exactly one vehicle in a
           // cycle satisfies priority < its blocker, so this cannot turn
           // into two vehicles forcing through at once.
-          const headingDot = o.hx * _dir.x + o.hz * _dir.z;
-          if (headingDot < 0.55 && o.veh.speed < 0.35 && t.wait > 6 &&
-            t.priority < o.priority) priorityCreep = true;
+          // r42: a vehicle already committed inside the arc creeps
+          // immediately, no 6 s wait — it is sitting diagonal across
+          // the through lane with desired 0 (nose <1.2 m from the
+          // stopped through queue head, so the inArc exemption above
+          // does not apply) and every second it waits there backs up
+          // both queues and arms the through queue's reverse. The
+          // hard overlap stop still guards the footprint, so creep
+          // only moves where the candidate pose is clear.
+          if (headingDot < 0.55 && o.veh.speed < 0.35
+            && (inArc || (t.wait > 6 && t.priority < o.priority)))
+            priorityCreep = true;
           const gapSpeed = Math.max(0, o.veh.speed + (ahead - (2 + t.veh.speed)) * 0.5);
           desired = Math.min(desired, Math.max(gapSpeed,
-            Math.min(o.veh.speed + 1, Math.sqrt(2 * size.brake * 0.85 * Math.max(0, ahead - 1.4)))));
+            Math.min(o.veh.speed + 1, Math.sqrt(2 * size.brake * wetK * 0.85 * Math.max(0, ahead - 1.4)))));
           if (ahead < 10) brakeReason = true;
         }
       }
 
-      // External vehicles (parked/player/police/rival) ahead in lane:
-      // brake and queue behind them like traffic. Without this the
-      // hard overlap stop below was the only thing between a route
-      // vehicle and a parked car, at contact distance.
+      // External vehicles (parked/player/police/rival) ahead in lane.
+      // One car parked in the lane used to kill the whole corridor:
+      // no filtering/overtake existed for external obstacles (bikes
+      // only filtered past same-route leaders), so 300 s behind a
+      // parked sedan measured 0 vehicles past, a 57 m queue and
+      // maxWait 47.5 s. Now: shift to a proved-separation band
+      // (bike filters, car straddles the centreline) when the band
+      // is clear of oncoming/alongside traffic, else brake+queue.
+      // The hard overlap stop below still guards the footprint.
       for (const o of this.vehicleObstacles) {
-        if (Math.abs(o.x - pos.x) > 30 || Math.abs(o.z - pos.z) > 30) continue;
+        if (Math.abs(o.x - pos.x) > 62 || Math.abs(o.z - pos.z) > 62) continue;
         if (Math.abs(o.y - pos.y) > 1.6) continue;
         _to.set(o.x - pos.x, 0, o.z - pos.z);
-        const ahead = _to.dot(_dir) - (size.length + o.length) / 2;
-        const lateral = Math.abs(_to.x * _dir.z - _to.z * _dir.x);
-        if (ahead > -0.5 && ahead < 28 && lateral < (size.width + o.width) / 2 + 0.4) {
+        // Effective footprint across/along my lane for a diagonal
+        // obstacle: a car parked across both lanes must not read as
+        // a narrow passable one.
+        const yawRel = o.yaw - Math.atan2(_dir.x, _dir.z);
+        const effHalfW = Math.abs(Math.sin(yawRel)) * o.length / 2
+          + Math.abs(Math.cos(yawRel)) * o.width / 2;
+        const effHalfL = Math.abs(Math.cos(yawRel)) * o.length / 2
+          + Math.abs(Math.sin(yawRel)) * o.width / 2;
+        const ahead = _to.dot(_dir) - size.length / 2 - effHalfL;
+        const latSigned = _to.x * _dir.z - _to.z * _dir.x;
+        const lateral = Math.abs(latSigned);
+        const sep = size.width / 2 + effHalfW + 0.18;
+        // Whole queue behind the obstacle (60 m), not just the
+        // braking zone: the tail must not reverse-sawtooth either.
+        if (ahead > -0.5 && ahead < 60 && lateral < sep + 0.22)
+          externalBlocker = true;
+        if (ahead > -0.5 && ahead < 28 && lateral < sep + 0.22) {
           nearestAheadGap = Math.min(nearestAheadGap, ahead);
-          desired = Math.min(desired,
-            Math.sqrt(2 * size.brake * 0.85 * Math.max(0, ahead - 1.4)));
-          if (ahead < 10) brakeReason = true;
-          if (ahead < 3) pedBlock = true; // creep must not push into it
+          // Obstacle centre in route-lateral coords (curb side +):
+          // my centre is t.lateral, right component of _to is
+          // -latSigned.
+          const latObs = t.lateral - latSigned;
+          const leftT = latObs - sep, rightT = latObs + sep;
+          const target = leftT >= (isBike ? -1.6 : -2.15) ? leftT
+            : rightT <= 1.15 ? rightT : NaN;
+          let overtake = Number.isFinite(target) && !inArc && ahead < 24;
+          if (overtake) {
+            for (const o2 of this.activeTraffic) {
+              if (o2 === t) continue;
+              const op = o2.veh.group.position;
+              const dx = op.x - pos.x, dz = op.z - pos.z;
+              if (Math.abs(dx) > 38 || Math.abs(dz) > 38) continue;
+              const o2Size = VEHICLE_SIZE[o2.veh.kind];
+              const ahead2 = dx * _dir.x + dz * _dir.z;
+              const o2Lat = t.lateral - (dx * _dir.z - dz * _dir.x);
+              const bandSep = (size.width + o2Size.width) / 2 + 0.3;
+              if (Math.abs(o2Lat - target) >= bandSep) continue;
+              const headingDot = o2.hx * _dir.x + o2.hz * _dir.z;
+              // Oncoming in/near the band: need a real time gap, not
+              // just metres (closing speed eats 26 m in ~2 s).
+              if (headingDot < -0.5 && ahead2 > -8
+                && (o2.veh.speed < 0.5 ? ahead2 < 30
+                  : ahead2 / (o2.veh.speed + 4) < 3.2)) { overtake = false; break; }
+              // Same-direction neighbour already alongside in the
+              // band (filtering bike): don't sideswipe into it.
+              if (headingDot > 0.55 && Math.abs(ahead2) < 7) { overtake = false; break; }
+            }
+          }
+          if (overtake) {
+            t.lateralTarget = target;
+            t.avoidLat = target;
+            t.avoidHold = Math.max(t.avoidHold ?? 0, 1.2);
+            desired = Math.min(desired, isBike ? 4.6 : 4.2);
+            // Still shifting when close: brake rather than ram the
+            // corner the lateral slide has not cleared yet.
+            if (ahead < 3 && Math.abs(t.lateral - target) > 0.45)
+              desired = Math.min(desired,
+                Math.sqrt(2 * size.brake * wetK * 0.85 * Math.max(0, ahead - 1.4)));
+          } else {
+            desired = Math.min(desired,
+              Math.sqrt(2 * size.brake * wetK * 0.85 * Math.max(0, ahead - 1.4)));
+            if (ahead < 10) brakeReason = true;
+            if (ahead < 3) pedBlock = true; // creep must not push into it
+          }
+        } else if (ahead <= -0.5 && ahead > -size.length - effHalfL - 2.5
+          && lateral < sep + 0.6 && (t.avoidHold ?? 0) > 0) {
+          // Alongside the obstacle we are passing: hold the band
+          // until it is behind us instead of steering back into it
+          // the substep the centre passes.
+          t.avoidHold = Math.max(t.avoidHold ?? 0, 1.2);
         }
       }
 
       // Junction yielding to crossing traffic (deterministic priority,
       // with creep timeout so two polite drivers never deadlock).
-      for (const o of this.activeTraffic) {
+      // Skipped mid-arc: committed vehicle clears the crossing lane.
+      if (!inArc) for (const o of this.activeTraffic) {
         if (o === t) continue;
         const op = o.veh.group.position;
         const jdx = op.x - pos.x, jdz = op.z - pos.z, jd2 = jdx * jdx + jdz * jdz;
@@ -3450,6 +4578,36 @@ export class NPCSystem {
         if (stopDist < 0.4) continue; // committed to the arc
         for (const o of this.activeTraffic) {
           if (o === t) continue;
+          // r42: same-route leader INSIDE this arc (or within 3 m
+          // past its exit) — hold at the entry instead of queueing
+          // into the arc behind it, whatever the leader's speed.
+          // The arc is one vehicle wide; a follower stopped at the
+          // entry (diagonal across both lanes once its yaw aligns
+          // to the arc tangent) plus the leader reversing back
+          // along the curved arc path wedged both side-by-side
+          // (main west arc vs oldtown through lane, noon sim: SUV
+          // wait hit the 40 s far-knot recycle, 117 s with the
+          // player watching), and following a moving leader in
+          // still trapped the follower when the leader stopped at
+          // the exit merge (rush sim maxWait 40 s). Single-lane
+          // bridge rule: one vehicle in the arc at a time.
+          if (o.routeDef === t.routeDef) {
+            if ((o.s >= arc[0] && o.s <= arc[1])
+              || (arc[1] + 3 > t.routeDef.length
+                && o.s <= arc[1] + 3 - t.routeDef.length)
+              || (o.s > arc[1] && o.s <= arc[1] + 3)) {
+              arcLeaderHold = true;
+              // Brake curve reaches 0 at stopDist 1.2, not 0.4: the
+              // car-following discharge floor otherwise inched the
+              // held vehicle past the stop line into the committed
+              // exemption and then into the arc behind the leader.
+              desired = Math.min(desired,
+                Math.sqrt(2 * size.brake * wetK * 0.8 * Math.max(0, stopDist - 1.2)));
+              if (stopDist < 7) brakeReason = true;
+              break;
+            }
+            continue;
+          }
           // Only opposing-lane traffic: that is the lane the arc
           // crosses. Same-direction vehicles are the queue in this
           // lane, and perpendicular crossing traffic (coast route at
@@ -3463,15 +4621,31 @@ export class NPCSystem {
           if (distC > 18) continue;
           const closing = distC > 0.01
             ? (o.hx * dx + o.hz * dz) / distC * o.veh.speed : 0;
-          const occupied = distC < 8;
+          // r42: a stopped opposing queue head backed up to 16 m
+          // from the centre still occupies the exit lane — entering
+          // against it (old occupied radius 8) forced the queue to
+          // reverse west for every arc vehicle in turn.
+          const occupied = distC < 8
+            || (distC < 16 && o.veh.speed <= 0.35);
           const approaching = closing > 0.8 && distC / closing < 2.7;
           if (!occupied && !approaching) continue;
-          if (o.veh.speed <= 0.35 && t.wait > 6 && t.priority < o.priority) {
+          // r42 fairness: priority number alone starved the oldtown
+          // through queue — every main vehicle (pri 0-11) creeped
+          // into the west arc after 6 s against oldtown (pri 12-17)
+          // already stopped/reversing in the exit lane, so the
+          // queue backed up for each main vehicle in turn (waits
+          // 25-38 s at noon). Creep only when this vehicle has
+          // genuinely waited longer than the stopped opposing one
+          // (or an absolute 18 s, so two parallel wait clocks cannot
+          // fairness-deadlock); otherwise hold the entry and let
+          // the through queue discharge past the empty arc.
+          if (o.veh.speed <= 0.35 && t.wait > 6 && t.priority < o.priority
+            && (t.wait > o.wait || t.wait > 18)) {
             priorityCreep = true; // both stopped yielding: arbitrate
             continue;
           }
           desired = Math.min(desired,
-            Math.sqrt(2 * size.brake * 0.8 * Math.max(0, stopDist - 0.4)));
+            Math.sqrt(2 * size.brake * wetK * 0.8 * Math.max(0, stopDist - 1.2)));
           if (stopDist < 7) brakeReason = true;
           break;
         }
@@ -3494,13 +4668,26 @@ export class NPCSystem {
       // Never creep into a pedestrian/player or the same-route leader's tail.
       if (t.creepTimer > 0) {
         t.creepTimer -= dt;
-        if (!pedBlock && leaderGap > 2.5) desired = Math.max(desired, 1.15);
+        if (!pedBlock && leaderGap > 2.5 && !arcLeaderHold)
+          desired = Math.max(desired, 1.15);
       }
 
-      // Queue-wide deadlock reverse: a long-stopped queue (not at a
-      // red light) backs up together so the junction leader can clear.
-      if (t.wait > 10 && nearestAheadGap < 7 && !lightStop
-        && (t.reverseTimer ?? 0) <= 0
+      // Queue-wide deadlock reverse: a long-stopped queue backs up
+      // together so the junction leader can clear.
+      // Gate by what the queue head faces, not by position in the
+      // queue: parked-car (externalBlocker, 60 m), red-light
+      // (lightStop, 60 m) and pedestrian queues sit still; a
+      // junction/arc knot whose leader has also been stopped >6 s
+      // still backs up together to open the conflict zone
+      // (removing that held the oldtown arc queue 40 s).
+      const reverseAllowed = !externalBlocker && !pedBlock && (crossingBlocker
+        || (leader !== null && leader !== t && ((leader.reverseTimer ?? 0) > 0
+          || (leader.wait > 6 && leader.veh.speed < 0.35)))
+        || nearestAheadGap === Infinity);
+      if (!lightStop && (t.reverseTimer ?? 0) <= 0
+        && ((t.wait > 10 && nearestAheadGap < 7
+            && (reverseAllowed || (t.desired > 1.5 && !externalBlocker)))
+          || (mergeYieldReverse && !externalBlocker && !pedBlock))
         && this.trafficRearClear(t, playerPos)) t.reverseTimer = 2.6;
       // Deadlock reverse (armed below after a long hard stop): back
       // out of the junction at walking pace to break the wait cycle.
@@ -3514,14 +4701,16 @@ export class NPCSystem {
           desired = -1.2; brakeReason = true; t.creepTimer = 0;
           // Back out along the lane centre: a creep/lateral offset
           // held during reverse sweeps the body sideways into the
-          // crossing vehicle the reverse is trying to clear.
-          t.lateralTarget = isBike ? 0.55 : 0;
+          // crossing vehicle the reverse is trying to clear. A proved
+          // avoid band is the exception — centre is the contact there.
+          t.lateralTarget = (t.avoidHold ?? 0) > 0
+            ? t.avoidLat ?? (isBike ? 0.55 : 0) : isBike ? 0.55 : 0;
         }
       }
       // Longitudinal control with accel/brake limits (gentler in rain).
       t.desired = desired;
       const dv = desired - t.veh.speed;
-      const rate = dv > 0 ? size.accel * (rain > 0 ? 0.72 : 1) : size.brake * (rain > 0 ? 0.85 : 1);
+      const rate = dv > 0 ? size.accel * (1 - 0.28 * rain) : size.brake * (1 - 0.15 * rain); // r37 scaled: rain .72/.85 (unchanged), storm .44/.70
       t.veh.speed += clamp(dv, -rate * dt, rate * dt);
       if (t.veh.speed < 0.02 && desired >= 0 && desired < 0.05) t.veh.speed = 0;
       t.braking = brakeReason || dv < -1.4;
@@ -3530,7 +4719,7 @@ export class NPCSystem {
       const prevS = t.s, prevLateral = t.lateral;
       const prevYaw = t.veh.group.rotation.y;
       const stepS = t.veh.speed * dt;
-      const latDelta = clamp(t.lateralTarget - t.lateral, -dt * 1.5, dt * 1.5);
+      let latDelta = clamp(t.lateralTarget - t.lateral, -dt * 1.5, dt * 1.5);
       // Stationary fast path: a stopped vehicle with no lateral
       // shift does not change pose, so prev/candidate overlap counts
       // are identical by construction. Queues/lights park most of
@@ -3596,7 +4785,12 @@ export class NPCSystem {
         let dy = t.veh.group.rotation.y - prevYaw;
         while (dy > Math.PI) dy -= Math.PI * 2;
         while (dy < -Math.PI) dy += Math.PI * 2;
-        t.veh.group.rotation.y = prevYaw + clamp(dy, -dt * 1.15, dt * 1.15) * frac;
+        // Committed turnaround arc exempt: heading must swing pi over
+        // a ~6 m arc, and capping that rotation pinned the vehicle
+        // diagonal across both lanes (main sim maxWait 16->40 s,
+        // throughput -15%). Arc speed is already curve-floored.
+        const yawCap = dt * (inArc ? 1.15 : this.trafficYawCap(t));
+        t.veh.group.rotation.y = prevYaw + clamp(dy, -yawCap, yawCap) * frac;
       };
       // Swept lateral candidate (see trafficLateralTry). candCount/
       // candDepth describe the un-shifted candidate pose, computed by
@@ -3619,16 +4813,22 @@ export class NPCSystem {
       // within the carriageway (lateral shift) instead of stopping
       // dead or clipping through. Only shifts that keep the whole
       // footprint clear of statics AND vehicles are accepted.
-      if (this.trafficStaticHit) {
+      if (this.trafficStaticHit && !(inArc && !isBike)) {
         const baseLateral = t.lateral;
         if (prevOverlaps === 0) candDepth = this.trafficPenetration(t);
         let avoided = false;
-        for (const off of [-0.5, 0.5, -0.9, 0.9]) {
+        // Fine steps first: a diagonal pinch (planter row one side,
+        // lamp/tree the other, oldtown westbound) can leave a clear
+        // band only ~0.1 m wide — the old +-0.5/0.9 jumps overshot
+        // it into the far contact, no offset was ever accepted, and
+        // creep/reverse cycles oscillated at the pinch forever.
+        for (const off of [-0.1, 0.1, -0.2, 0.2, -0.3, 0.3, -0.4, 0.4,
+          -0.5, 0.5, -0.6, 0.6, -0.75, 0.75, -0.9, 0.9]) {
           // Same carriageway cap as deadlock/reverse shifts: uncapped,
           // repeated avoids accumulated -0.9m/step and drove the
           // vehicle 7m off-lane around a building end, through
           // whatever stood beside the road.
-          if (Math.abs(baseLateral + off) > 1.6) continue;
+          if (Math.abs(baseLateral + off) > (isBike ? 1.6 : 1.15)) continue; // car cap: ratcheted shifts to 1.56 wedged a van into a building corner at the arc
           t.lateral = baseLateral;
           const n = lateralTry(off);
           if (!this.trafficStaticHit && n <= prevOverlaps) {
@@ -3636,22 +4836,26 @@ export class NPCSystem {
           }
         }
         if (!avoided) { t.lateral = baseLateral; placeAt(1); }
-        else t.veh.speed = Math.min(t.veh.speed, Math.max(2.2, t.speed * 0.55));
+        else {
+          t.veh.speed = Math.min(t.veh.speed, Math.max(2.2, t.speed * 0.55));
+          t.avoidLat = t.lateral; t.avoidHold = 3.5; // hold the clear band past the pinch
+        }
       }
       // Deadlock escape: nose-to-nose at a turnaround/junction, shift
       // laterally around the stopped vehicle if a clear footprint
       // exists (never through it). Only after a real wait, so normal
       // queues stay in lane.
-      if (t.wait > 4 && curOverlaps > prevOverlaps) {
+      if (t.wait > 4 && curOverlaps > prevOverlaps && !(inArc && !isBike)) {
         const baseLateral = t.lateral;
         if (prevOverlaps === 0) candDepth = this.trafficPenetration(t);
-        for (const off of [-0.6, 0.6, -1.0, 1.0, -1.45, 1.45]) {
-          if (Math.abs(baseLateral + off) > 1.6) continue;
+        for (const off of [-0.3, 0.3, -0.6, 0.6, -1.0, 1.0, -1.45, 1.45]) {
+          if (Math.abs(baseLateral + off) > (isBike ? 1.6 : 1.15)) continue; // car cap: ratcheted shifts to 1.56 wedged a van into a building corner at the arc
           t.lateral = baseLateral;
           const n = lateralTry(off);
           if (n <= prevOverlaps) {
             curOverlaps = n; curDepth = prevDepth;
             t.veh.speed = Math.min(Math.max(t.veh.speed, 0.8), 1.6);
+            t.avoidLat = t.lateral; t.avoidHold = 2.5;
             break;
           }
           t.lateral = baseLateral; placeAt(1);
@@ -3665,6 +4869,22 @@ export class NPCSystem {
       // stayed 1 all the way through a building. Reverse steps are
       // NOT exempt: the old exemption let deadlock reverse back
       // straight through whatever was behind it.
+      // Lateral-return pin: candidate overlaps only because the
+      // return-to-centre slide sweeps a corner into a prop/vehicle,
+      // while rolling along the route at the current offset (or
+      // reversing back along the exact incoming path) is clear.
+      // Binary search over the combined step then pins BOTH motions
+      // at lo~0 forever. Retry the longitudinal step alone first.
+      if (curOverlaps > prevOverlaps && latDelta !== 0 && stepS !== 0) {
+        const savedLatDelta = latDelta;
+        latDelta = 0; placeAt(1);
+        const n = this.trafficOverlapCount(t, 0.03, prevOverlaps);
+        if (n <= prevOverlaps) {
+          curOverlaps = n; curDepth = prevDepth;
+          t.avoidLat = t.lateral;
+          t.avoidHold = Math.max(t.avoidHold ?? 0, 1.5);
+        } else { latDelta = savedLatDelta; placeAt(1); }
+      }
       const depthBlocked = prevOverlaps > 0 && curOverlaps > 0
         && curDepth > prevDepth + 0.0015;
       if (curOverlaps > prevOverlaps || depthBlocked) {
@@ -3691,13 +4911,14 @@ export class NPCSystem {
           // footprint and keep backing out instead of grinding at
           // contact until the timer expires and the cycle repeats.
           const baseLateral = t.lateral;
-          for (const off of [-0.6, 0.6, -1.0, 1.0, -1.45, 1.45]) {
-            if (Math.abs(baseLateral + off) > 1.6) continue;
+          for (const off of [-0.3, 0.3, -0.6, 0.6, -1.0, 1.0, -1.45, 1.45]) {
+            if (Math.abs(baseLateral + off) > (isBike ? 1.6 : 1.15)) continue; // car cap: ratcheted shifts to 1.56 wedged a van into a building corner at the arc
             t.lateral = baseLateral;
             const n = lateralTry(off);
             if (n <= prevOverlaps) {
               curOverlaps = n;
               t.lateralTarget = t.lateral;
+              t.avoidLat = t.lateral; t.avoidHold = 2.5;
               break;
             }
             t.lateral = baseLateral; placeAt(lo);
@@ -3727,19 +4948,37 @@ export class NPCSystem {
             // reopen the gap. Cancelling + resetting the wait clock
             // re-created the junction gridlock reverse exists to break.
           } else if (t.wait > 10 && !lightStop
+            && (reverseAllowed || (t.desired > 1.5 && !externalBlocker))
             && (t.reverseTimer ?? 0) <= 0
             && this.trafficRearClear(t, playerPos)) {
             // Long hard stop in a junction wait cycle: reverse out,
             // only with a clear rear corridor. (Priority creep
             // through the other vehicle is exactly the "xuyên xe"
-            // defect; backing up is the physical escape.)
+            // defect; backing up is the physical escape.) desired>1.5
+            // covers shallow-angle merge knots (main/port): both
+            // heads commanded 4-9 m/s, pinned at contact, neither
+            // reads as a crossing blocker (headingDot ~0.73), and
+            // gating reverse on crossing alone held the queue 61 s.
+            // A normal queue follower's desired is <=1.25 (discharge
+            // floor), so it still never reverses in lane.
             t.reverseTimer = 2.6;
           }
         }
       }
       }
       t.hx = Math.sin(t.veh.group.rotation.y); t.hz = Math.cos(t.veh.group.rotation.y);
-      t.veh.steer = clamp((t.lateralTarget - t.lateral) * 0.35, -1, 1);
+      // Front wheels follow route curvature, not just lateral error:
+      // steer used to sit at ~0 through every arc/junction turn while
+      // the body yawed around straight wheels (toy read). dyaw/stepS
+      // is curvature (1/m); wheel angle = atan(curvature x wheelbase),
+      // doubled because updateVisual applies steer x 0.5.
+      let dyaw = t.veh.group.rotation.y - prevYaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      const curveSteer = Math.abs(stepS) > 0.005
+        ? Math.atan(dyaw / stepS * (isBike ? 1.32 : 2.75)) * 2 : 0;
+      t.veh.steer = clamp(curveSteer
+        + (t.lateralTarget - t.lateral) * 0.35, -1, 1);
 
       if (t.retiring && pos.distanceTo(playerPos) > 85) {
         t.active = false; t.retiring = false; t.veh.speed = 0; t.veh.group.visible = false;
@@ -3767,7 +5006,10 @@ export class NPCSystem {
   }
 
   update(dt: number, time: number, weather: string, playerPos: THREE.Vector3, quality = 1, context?: NPCContext) {
-    const step = clamp(dt, 0, 0.1);
+    // NaN dt slipped through THREE clamp and poisoned simTime/agent
+    // timers for the rest of the session; treat it as a zero step.
+    const step = dt > 0 ? clamp(dt, 0, 0.1) : 0;
+    if (!Number.isFinite(time)) time = this.lastTime >= 0 ? this.lastTime : 12;
     this.simTime += step;
     this.frame++;
     this.pathBudget = 4; // pathfinding spread over frames, no decision spike
@@ -3835,10 +5077,52 @@ export class NPCSystem {
     }
     if (this.frame % 10 === 0) this.socialPass(playerPos); // cheap now: squared dist + early-outs
     this.updateHeroPool(step, playerPos, quality);
+    this.updateBlobShadows(playerPos);
     // Traffic contact/queue logic is tuned for <=1/30 steps: a 0.1s
     // step moves a car >1m and collapses junction gaps into gridlock.
     {const n=Math.min(4,Math.max(1,Math.ceil(step/(1/30))));
      for(let i=0;i<n;i++)this.updateTraffic(step/n,time,weather,playerPos,quality,i===0);}
+  }
+
+  private updateBlobShadows(playerPos: THREE.Vector3) {
+    if (typeof document === 'undefined') return; // headless sim/tests
+    if (!this.blobShadows) {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+      const c = cv.getContext('2d')!;
+      const g = c.createRadialGradient(64, 64, 4, 64, 64, 62);
+      g.addColorStop(0, 'rgba(0,0,0,0.42)');
+      g.addColorStop(0.55, 'rgba(0,0,0,0.26)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      c.fillStyle = g; c.fillRect(0, 0, 128, 128);
+      const tex = new THREE.CanvasTexture(cv);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true,
+        depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+      this.blobShadows = new THREE.InstancedMesh(
+        new THREE.PlaneGeometry(0.86, 0.86), mat, 96);
+      this.blobShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.blobShadows.frustumCulled = false; // instances span the city
+      this.blobShadows.renderOrder = 1;
+      this.blobShadows.count = 0;
+      this.group.add(this.blobShadows);
+    }
+    let n = 0;
+    for (const a of this.agents as AgentInternal[]) {
+      if (n >= 96) break;
+      const pos = a.char.group.position;
+      // Hero figures carry their own blob; hidden/gated/far agents need
+      // none (past ~70 m the disc is a few pixels under fog).
+      if (!a.char.group.visible || a.homeHidden || a.heroSlot >= 0
+        || a.crowdTier > this.crowdTierMax) continue;
+      const dx = pos.x - playerPos.x, dz = pos.z - playerPos.z;
+      if (dx * dx + dz * dz > 4900) continue;
+      const s = 0.82 + a.char.look.build * 0.28;
+      this.blobPos.set(pos.x, pos.y + 0.02, pos.z);
+      this.blobScale.set(s, s, 1);
+      this.blobMatrix.compose(this.blobPos, this.blobQuat, this.blobScale);
+      this.blobShadows.setMatrixAt(n++, this.blobMatrix);
+    }
+    this.blobShadows.count = n;
+    this.blobShadows.instanceMatrix.needsUpdate = true;
   }
 
   private heroAppearance(a: AgentInternal): Appearance {
@@ -3938,11 +5222,16 @@ export class NPCSystem {
     // Assign nearest unassigned visible agents to free gender-matched slots.
     const active = this.heroPool.filter(s2 => s2.agent).length;
     if (active < this.heroCap) {
+      // Important NPCs sort 6 m closer (priority), but the 13 m assign
+      // cutoff must use the RAW distance: with the bias inside the
+      // cutoff, an important NPC at 16-19 m was assigned, released by
+      // the raw d>16 rule 0.2 s later, then re-assigned — the figure
+      // flickered LightNPC<->GLB hero five times a second.
       const cand = agents
         .filter(a => a.heroSlot < 0 && a.char.group.visible && !a.homeHidden)
-        .map(a => ({ a, d: Math.hypot(a.char.group.position.x - playerPos.x, a.char.group.position.z - playerPos.z) - (a.important ? 6 : 0) }))
+        .map(a => ({ a, d: Math.hypot(a.char.group.position.x - playerPos.x, a.char.group.position.z - playerPos.z) }))
         .filter(c => c.d < 13)
-        .sort((x, y) => x.d - y.d);
+        .sort((x, y) => (x.d - (x.a.important ? 6 : 0)) - (y.d - (y.a.important ? 6 : 0)));
       let n = active;
       for (const c of cand) {
         if (n >= this.heroCap) break;

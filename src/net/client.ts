@@ -1,4 +1,4 @@
-import { isRoomCode, parseTurnUrls, sanitizeRoomRestore, sanitizeRoomWorldSnapshot, sanitizeRoomSnapshot, sanitizeSignalData, sanitizeHousingData, sanitizeText, mergeRoomRestoreData, ROOM_BACKUP_VERSION, type ClientMessage, type ServerMessage, type RoomSnapshot, type Appearance, type HousingSyncData, type RoomRestoreData, type RoomWorldSnapshotV1, type PersistenceMode } from '../../shared/protocol';
+import { isRoomCode, normalizeRoomCode, monotonicNowMs, parseTurnUrls, sanitizeRoomRestore, sanitizeRoomWorldSnapshot, sanitizeRoomSnapshot, sanitizeSignalData, sanitizeHousingData, sanitizeText, sanitizeDisplayName, mergeRoomRestoreData, ROOM_BACKUP_VERSION, isServerSplitNotice, type ClientMessage, type ServerMessage, type RoomSnapshot, type Appearance, type HousingSyncData, type RoomRestoreData, type RoomWorldSnapshotV1, type PersistenceMode } from '../../shared/protocol';
 
 // ---------------------------------------------------------------------------
 // NetClient — WebSocket room client.
@@ -77,6 +77,9 @@ export class NetClient {
    *  fresh negotiation instead of media to a gone/replaced peer. */
   onPeerGone: (prevPeerId: string, nextPeerId: string) => void = () => {};
   private connectedPeerId = '';
+  /** Incarnation of the current room (from snapshots); guards the
+   *  per-code world-snapshot storage against a recreated room. */
+  private roomEpoch = '';
   onStatus: (status: NetStatus, detail: string) => void = () => {};
 
   private generation = 0;
@@ -99,10 +102,26 @@ export class NetClient {
   private tokenSavedAt = 0;
   private backupSavedAt = 0;
   private lastProgressKeys: string[] = [];
+  private lastReservedStamps = new Map<string, number>();
   private backupVersion = -1;
   /** Join payload of a scheduled reconnect, so an 'online' event can fire
    *  it immediately instead of waiting out the backoff timer. */
   private pendingReconnectJoin: JoinMessage | null = null;
+  /** Consecutive closes while the browser itself was offline: drives
+   *  backoff only, never the pre-welcome retry budget. */
+  private offlineStreak = 0;
+  /** Classified pre-welcome failure hint from the /health probe below;
+   *  a WebSocket error/1006 close alone cannot tell a captive portal
+   *  (upgrade answered with an HTML login page) from DNS/TLS failure
+   *  or a proxy that strips the upgrade. */
+  private failureHint = '';
+  private probeSeq = 0;
+  /** room-not-found retries for a first join (round 41): the guest can
+   *  legitimately arrive before the host pressed create (code agreed in
+   *  advance, guest faster), and the server's room-not-found was
+   *  terminal with no retry. Bounded backoff (~22s total) covers the
+   *  host finishing create; a typo code still errors, just later. */
+  private roomNotFoundRetries = 0;
 
   constructor() {
     // Browser offline/online: a dropped network otherwise leaves a
@@ -139,8 +158,10 @@ export class NetClient {
     this.pendingReconnectJoin = null;
     clearTimeout(this.reconnectTimer);
     // The offline stretch must not count against the seat-grace window:
-    // the first post-online failure gets the normal retry budget.
-    this.dropStartedAt = Date.now();
+    // the first post-online failure gets the normal retry budget
+    // (handleClose does not increment reconnectAttempt while offline).
+    this.dropStartedAt = monotonicNowMs();
+    this.offlineStreak = 0;
     this.open(join);
   }
 
@@ -186,6 +207,7 @@ export class NetClient {
     this.welcomed = false;
     this.everWelcomed = false;
     this.reconnectAttempt = 0;
+    this.offlineStreak = 0;
     this.dropStartedAt = 0;
     this.welcomedAt = 0;
     this.flapStreak = 0;
@@ -195,13 +217,29 @@ export class NetClient {
     this.persistenceMode = 'unknown';
     this.lastRoomSnapshot = null;
     this.outbox = [];
+    // A reconnect scheduled for the PREVIOUS session must not survive
+    // into this one: open() clears its timer, but pendingReconnectJoin
+    // stayed set, so a later browser 'online' event reopened the old
+    // room's join and hijacked the new session. Ping/sim schedules are
+    // per-session too (stale ping skewed reconciliation thresholds, a
+    // future lastInAt delayed the new room's first snapshots).
+    this.pendingReconnectJoin = null;
+    this.failureHint = '';
+    this.roomNotFoundRetries = 0;
+    this.probeSeq++;
+    this.ping = 0;
+    this.jitter = 0;
+    this.lastInAt = 0;
+    this.lastOutAt = 0;
     // Backup bookkeeping is per-room: carrying the previous room's version
     // could suppress the new room's first backup (equal version + throttle
     // window), and its progress keys would pollute the new room's backup.
     this.backupVersion = -1;
     this.backupSavedAt = 0;
     this.lastProgressKeys = [];
+    this.lastReservedStamps = new Map();
     this.connectedPeerId = '';
+    this.roomEpoch = '';
     this.setStatus('connecting');
     this.open(join);
   }
@@ -295,7 +333,7 @@ export class NetClient {
       }
       this.deliver(msg);
     };
-    ws.onclose = () => this.handleClose(gen);
+    ws.onclose = (ev) => this.handleClose(gen, ev?.code);
     ws.onerror = () => {
       // onclose follows and drives reconnect; only report here if we have
       // never connected so the player is not left staring at a spinner.
@@ -315,15 +353,17 @@ export class NetClient {
         || !/^[A-Za-z0-9_-]{1,32}$/.test(msg.playerId)
         || typeof msg.reconnectToken !== 'string'
         || msg.reconnectToken.length < 1 || msg.reconnectToken.length > 128) return;
-      msg = { ...msg, code: msg.code.trim().toUpperCase() };
+      msg = { ...msg, code: normalizeRoomCode(msg.code) };
       const wasReconnect = this.everWelcomed && this.code === msg.code;
       this.playerId = msg.playerId;
       this.code = msg.code;
       this.reconnectToken = msg.reconnectToken;
       this.welcomed = true;
       this.everWelcomed = true;
-      this.welcomedAt = Date.now();
+      this.roomNotFoundRetries = 0;
+      this.welcomedAt = monotonicNowMs();
       this.reconnectAttempt = 0;
+      this.offlineStreak = 0;
       this.dropStartedAt = 0;
       this.lastError = '';
       clearTimeout(this.welcomeTimer);
@@ -353,7 +393,10 @@ export class NetClient {
       if (!snap || (this.code && snap.code !== this.code)) return;
       msg = snap;
       this.snapshot = msg;
+      if (msg.roomEpoch) this.roomEpoch = msg.roomEpoch;
       if (msg.progressKeys) this.lastProgressKeys = msg.progressKeys;
+      if (msg.reservedProgressStamps)
+        this.lastReservedStamps = new Map(msg.reservedProgressStamps.map(s => [s.key, s.at]));
       // Keep the stored token fresh while connected so a refresh late in a
       // long session still reconnects inside the seat grace.
       if (performance.now() - this.tokenSavedAt > 20_000) this.saveToken();
@@ -369,11 +412,57 @@ export class NetClient {
       }
       this.onSnapshot(msg);
     } else if (msg.type === 'notice') {
-      if (typeof msg.message === 'string') this.onNotice(sanitizeText(msg.message, 500));
+      if (typeof msg.message === 'string') {
+        const message = sanitizeText(msg.message, 500);
+        // A throwing Game handler must not break the receive loop
+        // (round 55): the exception used to escape ws.onmessage.
+        // No ack either — credit is unconfirmed, so the server
+        // redelivers the split on rejoin and Game dedupes.
+        try { this.onNotice(message); } catch { return; }
+        // Ack partner-split payments only AFTER the Game handler has
+        // credited + persisted them (round 52): the server keeps the
+        // split queued and redelivers it on rejoin until this ack, so
+        // a drop/crash in between no longer loses the share. Game
+        // dedupes redeliveries per attempt / sold vehicle.
+        if (isServerSplitNotice(message))
+          this.send({ type: 'interact', target: 'split-ack', action: 'split-ack',
+            data: { message } });
+      }
     } else if (msg.type === 'error') {
       if (typeof msg.message !== 'string') return;
       msg = { ...msg, message: sanitizeText(msg.message, 500, 'Máy chủ báo lỗi không rõ.') };
       if (!this.welcomed) {
+        // Guest-before-host-create (round 41): a first join answered
+        // room-not-found may simply predate the host's create. Retry
+        // the same join a bounded number of times before going
+        // terminal; every other rejection (full/locked/bad code) and
+        // any post-welcome room loss stays terminal as before.
+        if (!this.everWelcomed && this.lastJoin?.type === 'join'
+          && msg.code === 'room-not-found' && this.roomNotFoundRetries < 5) {
+          const delays = [1500, 2500, 4000, 6000, 8000];
+          const delay = delays[this.roomNotFoundRetries++];
+          if (this.roomNotFoundRetries === 1)
+            this.onNotice('Chưa thấy phòng — có thể chủ phòng chưa tạo xong. Đang tự thử lại…');
+          this.lastError = msg.message;
+          this.connected = false;
+          this.generation++; // invalidate the rejected socket
+          clearTimeout(this.welcomeTimer);
+          clearInterval(this.pingTimer);
+          clearInterval(this.watchdogTimer);
+          const ws = this.ws;
+          this.ws = null;
+          try { ws?.close(); } catch { /* noop */ }
+          const join = this.lastJoin;
+          this.pendingReconnectJoin = join;
+          this.setStatus('connecting', 'Đang chờ chủ phòng tạo phòng…');
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => {
+            if (this.lastJoin !== join || this.welcomed) return;
+            this.pendingReconnectJoin = null;
+            this.open(join);
+          }, delay) as any;
+          return;
+        }
         // Join/create rejected (full, locked, unknown code): terminal for
         // this attempt — do not auto-reconnect into the same rejection.
         this.failTerminal(msg.message);
@@ -390,13 +479,20 @@ export class NetClient {
       if (data && typeof msg.from === 'string') this.onSignal(msg.from.slice(0, 32), data);
     } else if (msg.type === 'housing') {
       const data = sanitizeHousingData(msg.data);
-      if (data && typeof msg.from === 'string') this.onHousing(msg.from.slice(0, 32), data);
+      if (data && typeof msg.from === 'string') {
+        try { this.onHousing(msg.from.slice(0, 32), data); } catch { return; }
+        // Same ack-based retention as splits (round 52): a queued
+        // revoke redelivers on join until acked or expired.
+        if (data.kind === 'revoke')
+          this.send({ type: 'interact', target: 'revoke-ack', action: 'revoke-ack',
+            data: { homeIndex: data.homeIndex } });
+      }
     } else if (msg.type === 'room-snapshot') {
       const snap = sanitizeRoomWorldSnapshot(msg.snapshot);
       if (snap && (!snap.roomCode || snap.roomCode === this.code)) {
         snap.roomCode = this.code;
         this.lastRoomSnapshot = snap;
-        storageSet('veloura-room-world-' + this.code, JSON.stringify(snap));
+        this.storeRoomWorld(this.code, snap, this.roomEpoch);
         this.onRoomSnapshot(snap, Array.isArray(msg.conflicts)
           ? msg.conflicts.filter((c): c is string => typeof c === 'string').slice(0, 16) : []);
       }
@@ -432,9 +528,38 @@ export class NetClient {
     if (s.version === this.backupVersion && now - this.backupSavedAt < 60_000) return;
     this.backupVersion = s.version ?? -1;
     this.backupSavedAt = now;
+    // Progress stamps must survive backup rewrites (round 50): the
+    // snapshot only carries key NAMES, so stamping every key with
+    // Date.now() made chop:/heist-bank: cooldown records in the backup
+    // always look fresh — a restore from this backup restarted the
+    // full cooldown from the restore moment. Reuse the stored backup's
+    // stamp (same incarnation only); a key first seen now is stamped now.
+    const prevBackup = this.loadRoomBackup(s.code);
+    // World snapshot is stored per CODE but belongs to one incarnation
+    // (round 52): a room recreated under the same code (new epoch) must
+    // not embed the forgotten incarnation's shared progress into its
+    // backup, or a later restore resurrects it. A prev backup from a
+    // different epoch proves the stored world is stale even when it
+    // predates epoch stamping.
+    const incarnationChanged = !!(prevBackup?.epoch && s.roomEpoch
+      && prevBackup.epoch !== s.roomEpoch);
+    if (incarnationChanged) {
+      storageRemove('veloura-room-world-' + s.code);
+      storageRemove('veloura-room-world-epoch-' + s.code);
+      if (this.lastRoomSnapshot?.roomCode === s.code) this.lastRoomSnapshot = null;
+    }
+    const world = incarnationChanged ? null : this.loadRoomWorld(s.code, s.roomEpoch);
+    const prevProgress = new Map<string, { by: string; at: number }>();
+    if (prevBackup && (!prevBackup.epoch || !s.roomEpoch || prevBackup.epoch === s.roomEpoch))
+      for (const p of prevBackup.progress) prevProgress.set(p.key, { by: p.by, at: p.at });
     const backup: RoomRestoreData = {
       v: ROOM_BACKUP_VERSION, code: s.code, version: s.version ?? 0,
       ...(s.roomEpoch ? { epoch: s.roomEpoch } : {}),
+      // Founding seat (round 47): live host flag migrates on promotion,
+      // so without this a server-lost restore re-founded the room on
+      // whoever happened to be host in the last snapshot. Pending
+      // partner splits are deliberately absent: server-record only.
+      ...(s.foundingHostId ? { foundingHostId: s.foundingHostId } : {}),
       savedAt: Date.now(), roomName: s.roomName, locked: s.locked,
       mission: s.mission,
       vehicles: s.vehicles.map(v => ({ ...v, speed: 0, steer: 0, driver: null, passenger: null })),
@@ -443,7 +568,13 @@ export class NetClient {
       // attempt, useless after a restore, and hundreds of them bloat the
       // backup toward the WebSocket payload cap. Real progress keys stay.
       progress: this.lastProgressKeys.filter(key => !key.startsWith('mech-'))
-        .map(key => ({ key, by: '', at: Date.now() })),
+        .map(key => {
+          const prev = prevProgress.get(key);
+          // Server stamp wins for reserved cooldown keys: it is the
+          // only source that sees a same-key refresh (second chop).
+          const stamp = this.lastReservedStamps.get(key);
+          return { key, by: prev?.by ?? '', at: stamp ?? prev?.at ?? Date.now() };
+        }),
       players: s.players.filter(p => p.tokenHash).map(p => ({
         id: p.id, name: p.name, avatar: p.avatar, appearance: p.appearance,
         host: p.host, pos: p.pos, yaw: p.yaw, money: p.money, xp: p.xp,
@@ -452,7 +583,7 @@ export class NetClient {
       })),
       // Shared progress rides the same backup so export/import and the
       // join-restore path carry campaign/story/housing, not just seats.
-      ...(this.loadRoomWorld(s.code) ? { worldSnapshot: this.loadRoomWorld(s.code)! } : {}),
+      ...(world ? { worldSnapshot: world } : {}),
     };
     storageSet('veloura-room-backup-' + s.code, JSON.stringify(backup));
   }
@@ -468,16 +599,30 @@ export class NetClient {
       // the server merged it and bumped the room version). Export already
       // merged it; the join-restore path did not, so that milestone was
       // lost exactly in the server-lost-everything case the backup is for.
-      const world = this.loadRoomWorld(code);
+      const world = this.loadRoomWorld(code, data.epoch);
       if (world && (!data.worldSnapshot || world.savedAt > data.worldSnapshot.savedAt))
         data.worldSnapshot = world;
       return data;
     } catch { return null; }
   }
 
+  /** Persist the shared world snapshot with its incarnation stamp
+   *  (round 52). Unstamped legacy entries stay adoptable; a stamp that
+   *  disagrees with the room/backup epoch marks the world as belonging
+   *  to a forgotten incarnation of the same code. */
+  private storeRoomWorld(code: string, snap: RoomWorldSnapshotV1, epoch: string) {
+    storageSet('veloura-room-world-' + code, JSON.stringify(snap));
+    if (epoch) storageSet('veloura-room-world-epoch-' + code, epoch);
+    else storageRemove('veloura-room-world-epoch-' + code);
+  }
+
   /** Latest locally stored shared RoomSnapshotV1 for a code, if any. */
-  loadRoomWorld(code: string): RoomWorldSnapshotV1 | null {
-    if (this.lastRoomSnapshot && this.lastRoomSnapshot.roomCode === code)
+  loadRoomWorld(code: string, epoch?: string): RoomWorldSnapshotV1 | null {
+    const stamp = storageGet('veloura-room-world-epoch-' + code) || '';
+    const expected = epoch || (code === this.code ? this.roomEpoch : '');
+    if (stamp && expected && stamp !== expected) return null;
+    if (this.lastRoomSnapshot && this.lastRoomSnapshot.roomCode === code
+      && (!stamp || !expected || stamp === expected))
       return this.lastRoomSnapshot;
     const raw = storageGet('veloura-room-world-' + code);
     if (!raw || raw.length > 512 * 1024) return null;
@@ -493,7 +638,7 @@ export class NetClient {
   }
 
   lastRoomCode(): string {
-    const code = (storageGet('veloura-last-room') || '').toUpperCase();
+    const code = normalizeRoomCode(storageGet('veloura-last-room') || '');
     return isRoomCode(code) ? code : '';
   }
 
@@ -505,7 +650,7 @@ export class NetClient {
     if (!snap || !this.code) return false;
     snap.roomCode = this.code;
     this.lastRoomSnapshot = snap;
-    storageSet('veloura-room-world-' + this.code, JSON.stringify(snap));
+    this.storeRoomWorld(this.code, snap, this.roomEpoch);
     return this.send({ type: 'room-snapshot', snapshot: snap });
   }
 
@@ -553,9 +698,9 @@ export class NetClient {
       ? (mergeRoomRestoreData(existing, data) || data) : data;
     storageSet('veloura-room-backup-' + data.code, JSON.stringify(stored));
     if (stored.worldSnapshot) {
-      const existingWorld = this.loadRoomWorld(data.code);
+      const existingWorld = this.loadRoomWorld(data.code, stored.epoch);
       if (!existingWorld || stored.worldSnapshot.savedAt >= existingWorld.savedAt)
-        storageSet('veloura-room-world-' + data.code, JSON.stringify(stored.worldSnapshot));
+        this.storeRoomWorld(data.code, stored.worldSnapshot, stored.epoch || '');
     }
     storageSet('veloura-last-room', data.code);
     return { ok: true, code: data.code, version: stored.version };
@@ -591,8 +736,99 @@ export class NetClient {
     this.onError(message);
   }
 
-  private handleClose(gen: number) {
+  /** Classify a pre-welcome connection failure via the server's HTTP
+   *  /health sibling of the WS URL. The browser WebSocket API exposes
+   *  no failure detail (error + close 1006 for DNS, TLS, captive
+   *  portal and proxy-stripped upgrades alike), so the player used to
+   *  get one generic "kiểm tra mạng" for every cause. Outcomes:
+   *  - /health answers our JSON ok, WS still fails: something between
+   *    browser and server blocks the WebSocket upgrade (proxy /
+   *    firewall / Wi-Fi filtering).
+   *  - /health answers HTML or a redirect: captive portal / intercepting
+   *    proxy is answering instead of the game server — log in to the
+   *    Wi-Fi first.
+   *  - /health 503 shuttingDown: server is restarting; retry shortly.
+   *  - fetch itself throws: DNS / TLS / server unreachable (the browser
+   *    cannot distinguish those three; a wrong device clock breaks TLS
+   *    certificate validation, hence the hint). A cross-origin WS URL
+   *    can also fail fetch on CORS alone, so an opaque no-cors retry
+   *    separates "host reachable, upgrade/CORS blocked" from dead. */
+  private async classifyConnectionFailure(): Promise<string> {
+    if (this.browserOffline())
+      return 'Bạn đang ngoại tuyến. Kiểm tra kết nối mạng, game sẽ tự nối lại khi có mạng.';
+    if (typeof fetch !== 'function') return '';
+    let health: URL;
+    try {
+      const wsUrl = new URL(this.url());
+      health = new URL(wsUrl.toString());
+      health.protocol = wsUrl.protocol === 'wss:' ? 'https:' : 'http:';
+      health.pathname = /\/ws\/?$/.test(wsUrl.pathname)
+        ? wsUrl.pathname.replace(/\/ws\/?$/, '/health') : '/health';
+      health.search = ''; health.hash = '';
+    } catch { return ''; }
+    const probe = async (mode?: RequestMode): Promise<Response> => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3000) : 0;
+      try {
+        return await fetch(health.toString(), {
+          cache: 'no-store', ...(mode ? { mode } : {}),
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+      } finally { if (timer) clearTimeout(timer); }
+    };
+    try {
+      const res = await probe();
+      const type = (res.headers?.get?.('content-type') || '').toLowerCase();
+      if (type.includes('text/html') || res.redirected) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        return 'Mạng Wi-Fi có thể đang chặn kết nối bằng trang đăng nhập (captive portal) hoặc proxy. Hãy mở trình duyệt đăng nhập Wi-Fi, hoặc đổi mạng, rồi bấm Thử lại.';
+      }
+      if (type.includes('json')) {
+        const text = (await res.text()).slice(0, 4096);
+        let body: any = null;
+        try { body = JSON.parse(text); } catch { /* fall through */ }
+        if (body?.shuttingDown)
+          return 'Máy chủ phòng chơi đang khởi động lại. Đợi ít giây rồi bấm Thử lại.';
+        if (res.ok && body?.ok === true)
+          return 'Máy chủ phòng chơi vẫn phản hồi nhưng kết nối WebSocket bị chặn (proxy/tường lửa/Wi-Fi lọc kết nối). Hãy đổi mạng hoặc tắt VPN/proxy rồi bấm Thử lại.';
+      } else {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      }
+      return `Máy chủ phòng chơi phản hồi lỗi HTTP ${res.status}. Đợi ít phút rồi bấm Thử lại.`;
+    } catch {
+      // CORS can fail a cross-origin probe against a healthy server;
+      // an opaque no-cors response at least proves TCP/TLS/HTTP reach.
+      const crossOrigin = typeof location !== 'undefined' && health.host !== location.host;
+      if (crossOrigin) {
+        try {
+          await probe('no-cors');
+          return 'Máy chủ phòng chơi có phản hồi nhưng kết nối WebSocket bị chặn (proxy/tường lửa/Wi-Fi lọc kết nối). Hãy đổi mạng hoặc tắt VPN/proxy rồi bấm Thử lại.';
+        } catch { /* genuinely unreachable */ }
+      }
+      return 'Không kết nối được máy chủ phòng chơi (không phân giải được tên miền, lỗi chứng chỉ TLS, hoặc máy chủ đang tắt). Kiểm tra mạng và giờ hệ thống trên máy rồi bấm Thử lại.';
+    }
+  }
+
+  private handleClose(gen: number, closeCode?: number) {
     if (gen !== this.generation) return; // stale socket, a newer session owns us
+    // Server close 4001: a newer socket (second tab/device) took over
+    // this seat. Auto-reconnecting would steal it back and the two
+    // tabs would war forever (each welcome resets the backoff window).
+    // Terminal here; the manual retry button can still reclaim the
+    // seat at this tab if that is what the player actually wants.
+    if (closeCode === 4001 && this.everWelcomed) {
+      this.failTerminal('Phòng đã được mở ở tab hoặc máy khác nên phiên này đã dừng. Bấm Thử lại nếu muốn lấy lại ghế ở đây.');
+      return;
+    }
+    // Idempotent per socket: the watchdog / welcome-timeout paths call
+    // handleClose themselves after ws.close(), and the real onclose
+    // event then fired it a second time for the same generation —
+    // double-counting reconnectAttempt/flapStreak (burning the
+    // pre-welcome retry budget twice as fast). Bumping the generation
+    // also invalidates simulated-latency frames still in flight from
+    // the dead socket, which otherwise delivered a stale snapshot
+    // into the reconnecting session.
+    this.generation++;
     this.connected = false;
     this.welcomed = false;
     clearInterval(this.pingTimer);
@@ -608,30 +844,47 @@ export class NetClient {
       // Dropped before the first welcome (server down / wrong URL): retry a
       // few times with backoff, then surface a terminal error with retry UI.
       if (this.reconnectAttempt >= 4) {
-        this.failTerminal(this.lastError || 'Không kết nối được máy chủ phòng chơi. Kiểm tra mạng rồi bấm Thử lại.');
+        this.failTerminal(this.failureHint || this.lastError || 'Không kết nối được máy chủ phòng chơi. Kiểm tra mạng rồi bấm Thử lại.');
         return;
       }
     }
-    if (!this.dropStartedAt) this.dropStartedAt = Date.now();
+    if (!this.dropStartedAt) this.dropStartedAt = monotonicNowMs();
     // Persistent rooms hold the seat indefinitely (same code tomorrow), so
     // giving up after the 2-minute non-persistent grace — and claiming the
     // seat expired — is wrong there: keep retrying through a long outage
     // or a sleeping free-tier server waking up.
     const reconnectWindow = this.persistentRoom ? PERSISTENT_RECONNECT_WINDOW_MS : RECONNECT_WINDOW_MS;
-    if (!offline && Date.now() - this.dropStartedAt > reconnectWindow) {
+    if (!offline && monotonicNowMs() - this.dropStartedAt > reconnectWindow) {
       this.failTerminal(this.persistentRoom
         ? 'Mất kết nối quá lâu. Bấm Thử lại để vào lại phòng, ghế của bạn vẫn được lưu.'
         : 'Mất kết nối quá lâu, ghế trong phòng đã hết thời gian giữ. Bấm Thử lại để vào lại phòng.');
       return;
     }
     if (this.welcomedAt) {
-      const stableMs = Date.now() - this.welcomedAt;
+      const stableMs = monotonicNowMs() - this.welcomedAt;
       this.flapStreak = stableMs >= 20_000 ? 0 : Math.min(6, this.flapStreak + 1);
       this.welcomedAt = 0;
     }
-    this.reconnectAttempt++;
+    // Offline closes must not burn the pre-welcome retry budget: only
+    // the terminal check was skipped before, so attempt kept growing
+    // in a tunnel and the first transient failure after 'online' was
+    // instantly terminal instead of getting the normal budget. (Not
+    // resetting on 'online' either: a flapping network firing online
+    // repeatedly against a dead server must still reach terminal.)
+    if (offline) this.offlineStreak++;
+    else this.reconnectAttempt++;
     this.setStatus('reconnecting');
-    if (this.reconnectAttempt === 1) {
+    if (!offline && !this.code && !this.everWelcomed
+      && this.reconnectAttempt === 2 && !this.failureHint) {
+      const seq = ++this.probeSeq;
+      void this.classifyConnectionFailure().then(msg => {
+        if (seq === this.probeSeq && !this.everWelcomed && msg) {
+          this.failureHint = msg;
+          this.lastError = msg;
+        }
+      }).catch(() => { /* generic message stays */ });
+    }
+    if (offline ? this.offlineStreak === 1 : this.reconnectAttempt === 1) {
       this.onNotice(offline
         ? 'Mất mạng. Game sẽ tự nối lại phòng khi có mạng.'
         : this.code
@@ -641,7 +894,7 @@ export class NetClient {
           : 'Chưa nối được máy chủ. Đang thử lại…');
     }
     const baseDelay = Math.min(8_000,
-      900 * Math.pow(1.6, this.reconnectAttempt - 1 + this.flapStreak));
+      900 * Math.pow(1.6, Math.max(0, this.reconnectAttempt - 1 + this.flapStreak + this.offlineStreak)));
     // Proportional jitter: both players drop together on a server restart,
     // and a flat <=250ms jitter kept their retries synchronized (join +
     // cloud-fetch thundering herd every backoff step).
@@ -725,17 +978,21 @@ export class NetClient {
     // apply stale pre-join positions. A fresher input follows 33ms after
     // welcome; seq gaps are fine (server accepts the first seq it sees).
     if (msg.type === 'input' && !this.welcomed) return false;
+    // Ephemeral peer relay (voice signal / housing invite+decor) and
+    // interact issued while a joined session is down would be replayed
+    // stale after the reconnect — an old offer/ICE, a minutes-old
+    // invite, or a theft-chop judged against the pre-drop server
+    // position. This must hold while the reconnect socket is OPEN but
+    // pre-welcome too: the server chain orders such frames behind the
+    // join, so they still executed after the rejoin (the offline-only
+    // check let exactly that window through). Before the first welcome
+    // they may still queue (call/invite issued while the socket is
+    // connecting flushes right after the join).
+    if ((msg.type === 'signal' || msg.type === 'housing' || msg.type === 'interact')
+      && this.everWelcomed && !this.welcomed)
+      return false;
     if (this.ws?.readyState !== WebSocket.OPEN) {
       if (msg.type === 'input' || msg.type === 'ping') return false; // fresher one follows
-      // Ephemeral peer relay (voice signal / housing invite+decor) queued
-      // while a joined session is down would be replayed stale after the
-      // reconnect — an old offer/ICE or a minutes-old invite surprising
-      // both players. handleClose already drops these queued before the
-      // drop; ones sent during the drop must not slip past that filter.
-      // Before the first welcome they may still queue (call/invite issued
-      // while the socket is connecting flushes right after the join).
-      if ((msg.type === 'signal' || msg.type === 'housing') && this.everWelcomed && !this.welcomed)
-        return false;
       // Latest value wins for state-like messages.
       if (msg.type === 'ready' || msg.type === 'lock' || msg.type === 'mic' || msg.type === 'appearance' || msg.type === 'room-snapshot') {
         this.outbox = this.outbox.filter((m) => m.type !== msg.type);
@@ -762,11 +1019,11 @@ export class NetClient {
 
   create(name: string, avatar: string, appearance: Appearance, roomName: string) {
     this.reconnectToken = '';
-    this.connect({ type: 'create', name, avatar, appearance, roomName: (roomName || 'Căn cứ Ánh Dương').slice(0, 36) });
+    this.connect({ type: 'create', name, avatar, appearance, roomName: sanitizeDisplayName(roomName, 36, 'Căn cứ Ánh Dương') });
   }
 
   join(code: string, name: string, avatar: string, appearance: Appearance): boolean {
-    const clean = String(code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const clean = normalizeRoomCode(code);
     if (!isRoomCode(clean)) {
       this.lastError = 'Mã phòng gồm 6 ký tự dễ đọc (không chứa 0, O, 1, I).';
       this.setStatus('error', this.lastError);
@@ -795,6 +1052,8 @@ export class NetClient {
     // on the server's per-socket chain, so it still lands. Connecting /
     // reconnecting / down: nothing reaches the server.
     const delivered = wasOpen;
+    this.probeSeq++;
+    this.failureHint = '';
     this.lastJoin = null;
     this.pendingReconnectJoin = null;
     this.generation++; // the close below must not schedule a reconnect
@@ -814,6 +1073,7 @@ export class NetClient {
     this.snapshot = null;
     this.outbox = [];
     this.reconnectAttempt = 0;
+    this.offlineStreak = 0;
     this.dropStartedAt = 0;
     this.restoredRoom = false;
     this.persistentRoom = false;
@@ -822,12 +1082,15 @@ export class NetClient {
     this.backupVersion = -1;
     this.backupSavedAt = 0;
     this.lastProgressKeys = [];
+    this.lastReservedStamps = new Map();
     this.connectedPeerId = '';
+    this.roomEpoch = '';
     if (forget && leavingCode && delivered) {
       storageRemove('veloura-reconnect-' + leavingCode);
       storageRemove('veloura-room-token-' + leavingCode);
       storageRemove('veloura-room-backup-' + leavingCode);
       storageRemove('veloura-room-world-' + leavingCode);
+      storageRemove('veloura-room-world-epoch-' + leavingCode);
       if (this.lastRoomCode() === leavingCode) storageRemove('veloura-last-room');
       this.reconnectToken = '';
     }
@@ -903,13 +1166,17 @@ export class VoiceChat {
   private deviceGen = 0;
   private makingOffer = false;
   private ignoreOffer = false;
+  // A remote offer is being answered right now: our own in-flight call
+  // must yield to it instead of colliding / reporting 'error'.
+  private answeringOffer = false;
+  private answeredOfferAt = 0;
   private pendingIce: RTCIceCandidateInit[] = [];
   private pendingOffer: any = null;
   private restartAttempts = 0;
   private turnAuthError = false; // 401/403 seen: generic 701 must not overwrite it
   private restartTimer = 0;
   private negotiationTimer = 0;
-  private lastRestartAt = 0;
+  private lastRestartAt = Number.NEGATIVE_INFINITY;
   private statsTimer = 0;
   private lastMicSent: boolean | null = null;
   private audioCtx: AudioContext | null = null;
@@ -931,18 +1198,30 @@ export class VoiceChat {
     // otherwise voice stayed 'connected'/'failed' forever after a reconnect
     // and the teammate saw mic=false while we were talking.
     this.net.onReconnect = () => {
-      if (!this.enabled) return;
+      // Even with the mic off, a queued offer/ICE from before the drop
+      // belongs to a dead session: answering/flushing it after the
+      // reconnect negotiated against a stale SDP (round 32).
       this.resetPeer(false);
-      this.applyTrackState(true);
+      if (this.enabled) this.applyTrackState(true);
     };
     // Teammate disconnected / left / seat changed hands: our pc is media
     // to a gone or replaced peer. Without a reset it sat in
     // connected/connecting/failed, Game's auto-call only fires from
     // 'ready', and voice stayed dead when the teammate returned (or a
     // new partner claimed the seat) until a manual mic press.
-    this.net.onPeerGone = () => {
-      if (!this.enabled) return;
+    this.net.onPeerGone = (prevPeerId, nextPeerId) => {
+      // Unconditional: with the mic off there is no pc to tear down,
+      // but a queued pendingOffer/pendingIce from the departed peer
+      // survived and was answered/flushed into the NEXT peer's
+      // negotiation when the player later pressed Mic (round 32).
+      // Exception: the new peer's offer can arrive before the snapshot
+      // that announces the seat change — preserve that one (and its
+      // queued ICE) across the reset instead of eating the call.
+      const keepOffer = nextPeerId && this.pendingOffer?.from === nextPeerId
+        ? this.pendingOffer : null;
+      const keepIce = keepOffer ? this.pendingIce : [];
       this.resetPeer(false);
+      if (keepOffer) { this.pendingOffer = keepOffer; this.pendingIce = keepIce; }
     };
   }
 
@@ -1273,8 +1552,8 @@ export class VoiceChat {
     if (!this.pc || !this.enabled) return;
     // iceConnectionState and connectionState both report failure; one
     // restart per window so a single failure cannot burn the whole budget.
-    if (Date.now() - this.lastRestartAt < 2000) return;
-    this.lastRestartAt = Date.now();
+    if (monotonicNowMs() - this.lastRestartAt < 2000) return;
+    this.lastRestartAt = monotonicNowMs();
     if (this.restartAttempts >= 3) {
       this.state = 'failed';
       // Chromium does not reliably surface TURN 401s via
@@ -1303,7 +1582,7 @@ export class VoiceChat {
     if (this.pendingOffer && !iceRestart) {
       const offer = this.pendingOffer;
       this.pendingOffer = null;
-      if (Date.now() - (offer.at || 0) <= 45_000) {
+      if (monotonicNowMs() - (offer.at || 0) <= 45_000) {
         await this.handleOffer(offer.data, offer.from);
         return true;
       }
@@ -1323,7 +1602,8 @@ export class VoiceChat {
     if (pc.signalingState !== 'stable' && !iceRestart && !recallAfterFailure) return false;
     // A manual re-call after 'failed' gets a fresh ICE-restart budget;
     // otherwise the first new failure would re-fail instantly.
-    if (!iceRestart) { this.restartAttempts = 0; this.lastRestartAt = 0; this.turnAuthError = false; }
+    if (!iceRestart) { this.restartAttempts = 0; this.lastRestartAt = Number.NEGATIVE_INFINITY; this.turnAuthError = false; }
+    const callStartedAt = monotonicNowMs();
     try {
       this.makingOffer = true;
       this.state = 'connecting';
@@ -1335,7 +1615,11 @@ export class VoiceChat {
         return false; // have-remote-offer: answering it is the way forward
       }
       const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
-      if (pc.signalingState !== 'stable') return false;
+      // A peer offer arrived while createOffer was in flight and is being
+      // answered (polite peer): yield instead of colliding with it, or
+      // sending a redundant second offer right after our answer.
+      if (this.answeringOffer || this.answeredOfferAt >= callStartedAt
+        || pc.signalingState !== 'stable') return false;
       await pc.setLocalDescription(offer);
       this.net.send({ type: 'signal', data: { kind: 'offer', sdp: pc.localDescription, restart: iceRestart } });
       // ICE restart while media is live: connectionState stays 'connected'
@@ -1344,12 +1628,23 @@ export class VoiceChat {
       this.armNegotiationTimeout(pc);
       return true;
     } catch {
+      // Peer gone / mic disabled mid-negotiation (resetPeer closed this
+      // pc while a rollback/createOffer was in flight, so it rejected):
+      // the reset already put us in 'ready'/'off'. Overwriting that
+      // with 'error' killed auto-call when the teammate returned —
+      // Game only auto-calls from 'ready'. Same when our offer lost the
+      // perfect-negotiation collision and the peer's offer is being
+      // answered instead: that is progress, not an error.
+      if (pc !== this.pc || this.answeringOffer
+        || pc.signalingState === 'have-remote-offer') return false;
       this.state = 'error';
       this.lastError = 'Không tạo được kết nối thoại. Bấm Mic để thử lại.';
       this.onState(this.lastError);
       return false;
     } finally {
-      this.makingOffer = false;
+      // A stale call must not clear a newer call's makingOffer flag
+      // (perfect-negotiation collision detection reads it).
+      if (pc === this.pc) this.makingOffer = false;
     }
   }
 
@@ -1362,16 +1657,21 @@ export class VoiceChat {
           // with the mic button, which answers it via call(). The offer
           // expires: if the peer dropped without a bye, answering a stale
           // SDP minutes later only burns ICE restarts into 'failed'.
-          this.pendingOffer = { data, from, at: Date.now() };
+          this.pendingOffer = { data, from, at: monotonicNowMs() };
           this.onState('Đồng đội mời trò chuyện thoại. Bấm nút Mic để tham gia.');
           return;
         }
         await this.handleOffer(data, from);
       } else if (data.kind === 'answer') {
-        if (this.pc && this.pc.signalingState === 'have-local-offer') {
-          await this.pc.setRemoteDescription(data.sdp);
+        const pc = this.pc;
+        if (pc && pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(data.sdp);
+          // Reset + a fresh pc during the await: flushing the old
+          // session's ICE into it / arming its negotiation timer
+          // would sabotage the new negotiation.
+          if (pc !== this.pc) return;
           await this.flushIce();
-          this.armNegotiationTimeout(this.pc); // now waiting on ICE, not answer
+          if (pc === this.pc) this.armNegotiationTimeout(pc); // now waiting on ICE, not answer
         }
         // Stale/duplicate answers are ignored, not fatal.
       } else if (data.kind === 'ice' && data.candidate) {
@@ -1399,25 +1699,57 @@ export class VoiceChat {
     const collision = this.makingOffer || pc.signalingState !== 'stable';
     this.ignoreOffer = collision && !polite;
     if (this.ignoreOffer) return; // our offer wins; peer will answer it
-    if (collision) await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
-    await pc.setRemoteDescription(data.sdp);
-    await this.flushIce();
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    // Answering an ICE-restart offer on a live connection: media never
-    // dropped, so do not regress to 'connecting' waiting for an event
-    // that will never fire.
-    this.state = pc.connectionState === 'connected' ? 'connected' : 'connecting';
-    this.net.send({ type: 'signal', data: { kind: 'answer', sdp: pc.localDescription } });
-    this.armNegotiationTimeout(pc);
+    this.answeringOffer = true;
+    try {
+      // Rollback is only legal outside 'stable': when the collision is
+      // just our createOffer still in flight (makingOffer, still stable)
+      // rolling back threw InvalidStateError, the peer offer was dropped
+      // as "invalid", and both sides then ignored each other's offers
+      // until the negotiation timeout. Accept the remote offer directly;
+      // the in-flight call yields via answeringOffer.
+      if (collision && pc.signalingState !== 'stable')
+        await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
+      if (pc !== this.pc) return; // reset mid-negotiation: pc is closed/stale
+      try {
+        await pc.setRemoteDescription(data.sdp);
+      } catch (err) {
+        // Our own offer landed between the check above and this call:
+        // roll it back and accept the peer's offer (polite peer).
+        if (pc !== this.pc) return;
+        if (pc.signalingState !== 'have-local-offer') throw err;
+        await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
+        if (pc !== this.pc) return;
+        await pc.setRemoteDescription(data.sdp);
+      }
+      if (pc !== this.pc) return;
+      await this.flushIce();
+      if (pc !== this.pc) return;
+      const answer = await pc.createAnswer();
+      if (pc !== this.pc) return;
+      await pc.setLocalDescription(answer);
+      if (pc !== this.pc) return;
+      // Answering an ICE-restart offer on a live connection: media never
+      // dropped, so do not regress to 'connecting' waiting for an event
+      // that will never fire.
+      this.state = pc.connectionState === 'connected' ? 'connected' : 'connecting';
+      this.answeredOfferAt = monotonicNowMs();
+      this.net.send({ type: 'signal', data: { kind: 'answer', sdp: pc.localDescription } });
+      this.armNegotiationTimeout(pc);
+    } finally {
+      if (pc === this.pc) this.answeringOffer = false;
+    }
   }
 
   private async flushIce() {
-    if (!this.pc?.remoteDescription) return;
+    const pc = this.pc;
+    if (!pc?.remoteDescription) return;
     const queued = this.pendingIce;
     this.pendingIce = [];
     for (const candidate of queued) {
-      try { await this.pc.addIceCandidate(candidate); } catch { /* stale candidate */ }
+      // Reset + fresh pc mid-flush: the rest of this queue belongs to
+      // the dead session, not the new negotiation.
+      if (pc !== this.pc) return;
+      try { await pc.addIceCandidate(candidate); } catch { /* stale candidate */ }
     }
   }
 
@@ -1435,6 +1767,7 @@ export class VoiceChat {
     this.pendingOffer = null;
     this.makingOffer = false;
     this.ignoreOffer = false;
+    this.answeringOffer = false;
     this.restartAttempts = 0;
     // The remote analyser kept the dead peer's stream alive and the
     // level meter kept reading it (ducking could stick on a ghost).
@@ -1557,6 +1890,12 @@ export class VoiceChat {
       try {
         if (sender && track) await sender.replaceTrack(track);
       } catch (err) {
+        // A newer device switch already assigned its stream: rolling
+        // back to `old` would clobber it. Just drop this stale stream.
+        if (devGen !== this.deviceGen && this.stream !== fresh) {
+          fresh.getTracks().forEach((t) => t.stop());
+          return false;
+        }
         // Roll back: sender still carries the old track, so keep that
         // stream (and its mute state) instead of leaking it live.
         if (gen === this.lifecycleGen && this.enabled) {
@@ -1574,6 +1913,18 @@ export class VoiceChat {
         // Disabled during replaceTrack: disable() stopped the fresh
         // stream it saw; the old one must not leak live either.
         old?.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+      if (devGen !== this.deviceGen && this.stream !== fresh) {
+        // A newer switch superseded this one while replaceTrack was in
+        // flight, but this stale track just landed on the sender (and
+        // the newer switch may already have stopped it as its `old`):
+        // point the sender back at the current stream's track or the
+        // mic goes silent behind a successful "Đã đổi micro".
+        const current = this.stream?.getAudioTracks()[0];
+        if (sender && current && sender.track !== current)
+          await sender.replaceTrack(current).catch(() => {});
+        fresh.getTracks().forEach((t) => t.stop());
         return false;
       }
       old?.getTracks().forEach((t) => t.stop());

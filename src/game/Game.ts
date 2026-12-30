@@ -9,7 +9,7 @@ import { Vehicle, VEHICLES, normalizePlate, type VehicleKind } from '../entities
 import { InputManager, SaveSystem, QualityManager, Profiler, SpatialHash, ECS, EventBus, ObjectPool, AssetManager, effectivePixelRatio, budgetStatus, sanitizeVehicleConfig, QUALITY, remapKeyText, exposureForTime, qualityExposureScale, simStepBudget, type SaveData } from '../core/systems';
 import { AudioManager } from '../core/audio';
 import { NetClient, VoiceChat, voiceRecallDue } from '../net/client';
-import { FixedTimestep, LODManager, PhysicsWorld, ChunkStreamer, Benchmark, FramePacer, disposeObject, effectiveRenderCap, mouseDeltaLimit, extrapolationLead, lockPointer, rotateBoomOffset, NpcRateGovernor } from '../core/foundation';
+import { FixedTimestep, PhysicsWorld, ChunkStreamer, Benchmark, FramePacer, disposeObject, effectiveRenderCap, mouseDeltaLimit, extrapolationLead, lockPointer, rotateBoomOffset, NpcRateGovernor } from '../core/foundation';
 import { CAMPAIGN, JOBS, SIDE_MISSIONS, pickWorldEvent, MINIGAMES, HOMES, FURNITURE, RENT_DAYS } from './content';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { defaultAppearance, sanitizeAppearance, roomWorldSnapshotKey, remoteVelocity, WORLD_HOURS_PER_SECOND, WEATHER_ROTATION, type Appearance, type RoomSnapshot, type RoomWorldSnapshotV1 } from '../../shared/protocol';
@@ -22,11 +22,12 @@ import { BANKS, HOSPITALS, CLOTHING, CLOTHING_SHOP, CHOP_SHOPS, normalizeLife,
   HEIST_PLAN_RADIUS, LAUNDER_RADIUS, CLOTHING_SHOP_RADIUS, nearPlacePoint, nearestLaunderPoint,
   disguiseScore, lifeTitles, applyHeistResult, applyLaunder, purchaseClothing,
   wearClothing as wearClothingRule, wornAfterManualCustomize, outfitPresetAppearance,
+  WANTED_COOL_COOLDOWN_MS,
   reconcileWornAppearance, applyTreatment, applyRespawn, policeCaptureDelta,
   resolveColliderPocket, insideAnyCollider, resolveVehicleColliders, PLAYER_RADIUS,
   cameraSegmentHitT,
   isTheftVehicleKind, isOwnedVehicleId, canUseLegalGarage, vehicleLockoutLeft,
-  chopCooldownLeft, lockpickProfile, theftWanted, chopQuote, applyTheftSuccess,
+  chopCooldownLeft, CHOP_MAX_DIRTY, lockpickProfile, theftWanted, chopQuote, applyTheftSuccess,
   applyTheftFailure, applyChopSale, policePursuitDelta, applyPoliceBust,
   vehicleTurnRateRaw, vehicleImpactFactor, crashSpeedFactor, resolveVehiclePair, resolveVehiclePairRaw,
   vehicleOverlapsColliders, vehiclePairOverlaps, lineOfSightClear,
@@ -35,7 +36,20 @@ import { BANKS, HOSPITALS, CLOTHING, CLOTHING_SHOP, CHOP_SHOPS, normalizeLife,
   type LifeState, type BankDef, type StolenVehicleRecord } from './life';
 
 export type GameEvents={toast:string;dialogue:{name:string;text:string;kind?:'npc'|'mission';x?:number;z?:number};state:any;result:any;choice:any;openApp:string};
+const CAMPAIGN_IDS=new Set(CAMPAIGN.map(m=>m.id));
+/** Titles at 18/36 are half/full campaign (36 missions), but save.completed
+ *  also collects job/side/minigame/event ids — feeding its raw length to
+ *  lifeTitles unlocked 'Huyền thoại Vịnh Dương' for any 36 completions.
+ *  Count unique campaign ids only. */
+const campaignCompletedCount=(completed:unknown)=>{
+ if(!Array.isArray(completed))return 0;
+ const seen=new Set<string>();
+ for(const id of completed)if(typeof id==='string'&&CAMPAIGN_IDS.has(id))seen.add(id);
+ return seen.size;};
 const QUALITY_LABEL:Record<string,string>={potato:'Potato',verylow:'Very Low',low:'Low',medium:'Medium',high:'High',ultra:'Ultra',cinematic:'Cinematic',custom:'Tùy chỉnh'};
+// Stage kinds that cannot begin from a vehicle (beginBlocker runs
+// 1-2x per fixed step; the inline array literal allocated per call).
+const ON_FOOT_STAGE_KINDS=['sequence','fishing','photo','scan','stealth','coop','hunt','chase','escort','hide-seek'];
 const V3=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
 /** Wrap an angle to [-PI,PI] (head-look relative yaw). */
 export const wrapAngle=(a:number)=>{let r=a%(Math.PI*2);
@@ -81,7 +95,12 @@ export class Game {
  // that mission until the player leaves the radius (E still restarts).
  private campaignAutoSuppressId='';
  waypointLabel=''; waypointSource:'manual'|'shared'|'run'|null=null;
- private displacedWaypoint:{x:number;z:number;label:string;source:'manual'|'shared'}|null=null;
+ private displacedWaypoint:{x:number;z:number;label:string;source:'manual'|'shared';shared?:boolean}|null=null;
+ // Only a manual pin actually broadcast to the partner may broadcast its
+ // clear: internal navigation pins (launder/hospital/home/...) are also
+ // source 'manual' but were never shared, and their arrival clear used
+ // to wipe the partner's real shared pin (r45).
+ private waypointShared=false;
  netError=''; reconCorrections=0;
  private pendingSeat:{vehicleId:string|null;seat:number;seq:number;until:number}|null=null;
  // Online driver/passenger swap is a two-sided handshake: pressing R only
@@ -112,6 +131,14 @@ export class Game {
  private audioMusicScratch:any={};
  private audioVehScratch:any={};
  private trafficEmitScratch:any[]=[];
+ // keyText single-entry cache (r44): updateRun rewrites the activity
+ // objective through keyText every fixed step; remapKeyText pays
+ // sanitizeKeybinds (object + Set) + 10 regex passes per call
+ // (measured 2.57us) for a string that changes per metre at most.
+ // Keybinds are only ever replaced wholesale (constructor, main.ts
+ // remap/reset via input.setKeybinds), never mutated in place, so
+ // object identity is an exact invalidation key.
+ private keyTextCache:{binds:any;text:string;out:string}|null=null;
  private lifeCache:LifeState|null=null; private storyCache:any=null;
  private streamAt=0; private streamX=1e9; private streamZ=1e9; private streamLod=-1; private streamWasPending=false;
  private visibleChunks=0; private npcAcc=0; private npcGovernor=new NpcRateGovernor();
@@ -122,10 +149,18 @@ export class Game {
  // qa8h-r13: per-preset exposure parity scale (applyQuality sets it,
  // loopFrame re-applies pre-render so main's 240ms exposure smoothing
  // cannot undo it) + measured fixed-step cost EMA for simStepBudget.
- private exposureScale=1; private exposureKey=''; private exposureValue=1.05; private simStepMsEma=2;
+ private exposureScale=1; private exposureValue=1.05; private simStepMsEma=2;
+ // r33: exposure/lamp caches compare primitives, not a string key built
+ // every rendered frame (qa8h-r32 note); bench sample reuses one scratch
+ // object (Benchmark copies fields into typed arrays, never retains it).
+ private expLevel=''; private expPost=false; private expRefl=false;
+ private expWeather=''; private expMinute=-1;
+ private benchScratch={frameSec:0,drawCalls:0,triangles:0,simMs:0,
+  renderMs:0,memoryMB:null as number|null,networkBytes:0};
  private collScratch={x:0,z:0};
  private qualityLoadScratch={drawCalls:0,triangles:0,p95FrameMs:0};
- private lampGlowKey=''; private heistObjStage:any=null; private heistObjCapture=-1;
+ private lampWeather=''; private lampBucket=-1;
+ private heistObjStage:any=null; private heistObjCapture=-1;
  // Camera boom angular-snap state (rotateBoomOffset): previous
  // yaw/pitch/focus the rendered camera was solved against.
  private camBoomInit=false; private camPrevYaw=0; private camPrevPitch=0;
@@ -198,7 +233,7 @@ export class Game {
  private sirenTimer=0; private alarmTimer=0; private theftTick=0; private theftSeq=0;
  private ringPool:THREE.Group[]=[]; private crate:THREE.Group|null=null; private padMeshes:THREE.Group[]=[];
  private guardMeshes:THREE.Group[]=[]; private escortChar:Character|null=null; private runnerMesh:THREE.Group|null=null;
- private lastRunDef:any=null; private syncSeq=0; fixed=new FixedTimestep(1/60,4); lod=new LODManager(); physics=new PhysicsWorld(); streamer=new ChunkStreamer(90,3); bench=new Benchmark(); benchmarkReport:any=null;
+ private lastRunDef:any=null; private syncSeq=0; fixed=new FixedTimestep(1/60,4); physics=new PhysicsWorld(); streamer=new ChunkStreamer(90,3); bench=new Benchmark(); benchmarkReport:any=null;
  constructor(private container:HTMLElement,prebuilt?:{env?:Environment;city?:CityBuilder;npcs?:NPCSystem;renderer?:THREE.WebGLRenderer}){
   // Round7: main.ts constructs env/city/npcs/renderer in separate
   // yielded tasks (field initializers + WebGL context creation were
@@ -213,6 +248,7 @@ export class Game {
   this.save.settings.keybinds=this.input.setKeybinds(this.save.settings.keybinds);
   if(this.save.position.y>30){const hd=[...HOMES].sort((a,b)=>Math.hypot(a.x-this.save.position.x,a.z-this.save.position.z)-Math.hypot(b.x-this.save.position.x,b.z-this.save.position.z))[0];this.save.position={x:hd.x,y:0,z:hd.z+2.4};}this.appearance=reconcileWornAppearance(sanitizeAppearance(this.save.appearance),this.life());this.save.appearance={...this.appearance};
   this.money=this.save.money;this.xp=this.save.xp;this.level=this.save.level;this.pos.set(this.save.position.x,this.save.position.y,this.save.position.z);
+  this.restoreDowned();
   this.quality=new QualityManager(this.save.settings.quality||'auto',this.save.settings.customQuality,this.save.settings.autoLevel);this.fpsCap=Math.min(240,Math.max(0,Math.round(this.save.settings.fpsCap||0)));this.audio.configure({music:this.save.settings.music,sfx:this.save.settings.sfx,ambient:this.save.settings.ambientVolume,master:this.save.settings.masterVolume,muted:this.save.settings.audioMuted},false);this.audio.onSettingsChanged=a=>{this.save.settings.music=a.music;this.save.settings.sfx=a.sfx;this.save.settings.ambientVolume=a.ambient;this.save.settings.masterVolume=a.master;this.save.settings.audioMuted=a.muted;this.persist();};
   this.renderer=prebuilt?.renderer??new THREE.WebGLRenderer({antialias:true,stencil:false,powerPreference:'high-performance'});this.renderer.domElement.className='game';
   this.renderer.shadowMap.enabled=true;this.renderer.shadowMap.type=THREE.PCFSoftShadowMap;this.renderer.toneMapping=THREE.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.05;
@@ -408,6 +444,7 @@ export class Game {
  // instead of as one preset-change / HDRI-adoption frame hitch.
  private warmItems:any[]=[]; private warmQueue:Generator<string,void,void>[]=[];
  private hdriWarmDone=false; private hdriWarmQueued=false; private hdriWaitSince=0;
+ private warmPumpAt=0; // menu warm-queue pump throttle (see loopFrame)
  private pendingShadowRefresh=0;
  /** Sliced shader/texture warmup for the materials visible at the
   *  menu plaza + save spawn, run as the last boot stage so entry
@@ -807,7 +844,7 @@ export class Game {
   const wait0=performance.now();
   while(req.reflection&&!this.env.hdriTex&&this.env.hdriRequested
    &&performance.now()-wait0<30000)
-   yield 'shaders';
+   yield 'wait'; // sentinel: pump must not spin its budget re-asking
   const tmp=new THREE.Scene();tmp.fog=this.env.scene.fog;
   tmp.environment=req.reflection
    ?(this.env.hdriTex||this.envTex||this.env.scene.environment)
@@ -881,7 +918,11 @@ export class Game {
   const budget=(this.inMenu||this.paused)?10:0;
   const t0=performance.now();
   try{do{const r=this.warmQueue[0].next();
-    if(r.done)this.warmQueue.shift();}
+    if(r.done)this.warmQueue.shift();
+    // Head pass is waiting on the HDRI download: each next() returns
+    // instantly, so without this break the do-while spun ~26k times
+    // burning the whole budget every pump (measured) doing nothing.
+    else if(r.value==='wait')break;}
    while(this.warmQueue.length&&performance.now()-t0<budget);}
   catch{this.warmQueue.shift();/* warmup is never a blocker */}}
  private precompileShaders(delayMs=5000){
@@ -986,8 +1027,8 @@ export class Game {
   *  newcomers never got it at all, and mouse-look was never mentioned. */
  onboardingToast(){if(this.save.completed.includes('c1m1'))return;
   this.toast('Vịnh Dương mở cửa. WASD di chuyển · chuột nhìn quanh · E tương tác · F lên/xuống xe · Tab mở LUMA. Theo điểm sáng làm nhiệm vụ đầu, hoặc xe đậu ven đường bẻ khóa được ngay từ chương 1 (đứng cạnh, giữ E) — coi chừng còi và cảnh sát.');}
- startSolo(){this.resetWaypoint();this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);this.leaveInteriorToDoorstep();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='solo';this.playing=true;this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.audio.resume();this.onSceneTransition();this.onboardingToast();}
- startOnline(){this.resetWaypoint();this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);this.leaveInteriorToDoorstep();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='online';this.playing=true;this.netError='';this.lastServerMoney=null;this.lastServerXp=null;this.lastHost=null;this.pendingSeat=null;this.pendingSwap=null;this.voiceCalledFor='';this.audio.resume();this.onSceneTransition();}
+ startSolo(){this.resetSessionState();this.resetWaypoint();this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);this.leaveInteriorToDoorstep();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='solo';this.playing=true;this.restoreChopHold();this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.audio.resume();this.onSceneTransition();this.onboardingToast();if(this.downed)this.toast('Bạn vẫn đang ngất — xe cấp cứu sắp đưa bạn tới bệnh viện.');}
+ startOnline(){this.resetSessionState();this.resetWaypoint();this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);this.leaveInteriorToDoorstep();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.resetRoomSnapSync();this.mode='online';this.playing=true;this.restoreChopHold();this.netError='';this.lastServerMoney=null;this.lastServerXp=null;this.lastHost=null;this.pendingSeat=null;this.pendingSwap=null;this.voiceCalledFor='';this.audio.resume();this.onSceneTransition();if(this.downed)this.toast('Bạn vẫn đang ngất! Đồng đội tới gần bấm E để hồi sức, hoặc cấp cứu đưa tới bệnh viện.');}
  stopToMenu(forget=false){this.flushPersist();this.cancelPlacement();
   // Flush shared progress + housing guest state before leaving; forget
   // (rời hẳn/xóa phòng) drops the persisted guest state with the room —
@@ -999,22 +1040,35 @@ export class Game {
   this.voice.disable();
   const delivered=this.mode==='online'?this.net.leave(forget):true;
   if(forget&&delivered){delete (this.save as any).housingGuest;try{this.saveSys.store(this.save);}catch{}}
-  this.leaveInteriorToDoorstep();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.housingQueue=[];this.clearRun(false);this.playing=false;this.mode='menu';this.netError='';this.resetRoomSnapSync();this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.currentVehicle=null;this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);this.pendingSeat=null;this.pendingSwap=null;this.resetWaypoint();this.audio.setEngine(false);this.audio.setVoiceActive(false,false);this.audio.setMusicContext({mode:'menu',playing:false});document.exitPointerLock?.();this.onSceneTransition();return delivered;}
+  this.leaveInteriorToDoorstep();this.pendingInvite=null;this.guestPass=null;this.invitedGuest=null;this.housingQueue=[];this.clearRun(false);this.playing=false;this.mode='menu';this.netError='';this.resetRoomSnapSync();this.clearRemote();this.snapshot=null;this.coopMission=null;this.mission=this.campaignMission;this.currentVehicle=null;this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);this.resetSessionState();this.resetWaypoint();this.audio.setEngine(false);this.audio.setVoiceActive(false,false);this.audio.setMusicContext({mode:'menu',playing:false});document.exitPointerLock?.();this.onSceneTransition();return delivered;}
+ /** Room-session state dies with the room on every menu/solo/online
+  *  transition: seat claims left in vehicleState made a locked car
+  *  enterable as a ghost passenger in solo (and un-lockpickable),
+  *  partnerRun blocked world events for a partner who no longer
+  *  exists, and stale vehicleTargets dragged veh-* to the old
+  *  room's positions before the new room's first snapshot. A real
+  *  rejoin re-seats/re-targets from that snapshot. */
+ private resetSessionState(){this.partnerRun=null;this.partnerLife=null;
+  this.vehicleTargets.clear();this.seat=0;this.pendingSeat=null;this.pendingSwap=null;
+  for(const st of this.vehicleState.values())if(st){st.driver=null;st.passenger=null;}}
  private clearRemote(){for(const r of this.remote.values()){this.env.scene.remove(r.char.group);r.char.dispose();}this.remote.clear();}
- private resetWaypoint(){this.waypoint=null;this.waypointLabel='';this.waypointSource=null;this.displacedWaypoint=null;}
+ private resetWaypoint(){this.waypoint=null;this.waypointLabel='';this.waypointSource=null;this.displacedWaypoint=null;this.waypointShared=false;}
  private handleSignal(from:string,data:any){
   if(data?.kind==='waypoint'){const x=Number(data.x),z=Number(data.z);
    if(Number.isFinite(x)&&Number.isFinite(z)){
     const label=String(data.label||'Điểm đến của đồng đội').slice(0,60);
     const cx=THREE.MathUtils.clamp(x,-1150,1150),cz=THREE.MathUtils.clamp(z,-1150,1150);
     // A shared pin must not hijack the objective marker mid-run: park it as
-    // the displaced waypoint and restore it when the run ends.
-    if(this.run&&this.waypointSource==='run'){
+    // the displaced waypoint and restore it when the run ends. A manual
+    // detour pin active mid-run is still the run's marker slot — the
+    // shared pin used to replace it and overwrite the pre-run displaced
+    // pin, losing both.
+    if(this.run){
      this.displacedWaypoint={x:cx,z:cz,label,source:'shared'};
      this.toast('Đồng đội đã chia sẻ điểm đến: '+label+' (sẽ hiện sau việc đang làm)');}
     else{if(this.waypoint&&this.waypointSource==='manual')
-      this.displacedWaypoint={x:this.waypoint.x,z:this.waypoint.z,label:this.waypointLabel,source:'manual'};
-     this.waypoint=V3(cx,0,cz);this.waypointLabel=label;this.waypointSource='shared';
+      this.displacedWaypoint={x:this.waypoint.x,z:this.waypoint.z,label:this.waypointLabel,source:'manual',shared:this.waypointShared};
+     this.waypoint=V3(cx,0,cz);this.waypointLabel=label;this.waypointSource='shared';this.waypointShared=false;
      this.toast('Đồng đội đã chia sẻ điểm đến: '+label);}}}
   else if(data?.kind==='waypoint-clear'){
    // Only a shared pin is the partner's to clear: clearing must never wipe
@@ -1030,21 +1084,41 @@ export class Game {
   // A run objective displaces (never destroys) a manual/shared pin; the
   // newest displaced pin wins so it can be restored after the run.
   if(source==='run'&&this.waypoint&&this.waypointSource&&this.waypointSource!=='run')
-   this.displacedWaypoint={x:this.waypoint.x,z:this.waypoint.z,label:this.waypointLabel,source:this.waypointSource};
+   this.displacedWaypoint={x:this.waypoint.x,z:this.waypoint.z,label:this.waypointLabel,source:this.waypointSource,shared:this.waypointShared};
   this.waypoint=V3(x,0,z);this.waypointLabel=label;this.waypointSource=source;
-  if(share&&source==='manual'&&this.mode==='online')
+  this.waypointShared=!!(share&&source==='manual'&&this.mode==='online');
+  if(this.waypointShared)
    this.net.send({type:'signal',data:{kind:'waypoint',x,z,label}});}
+ /** Collect-in-person pin (deferred theft/chop ack): never hijack the
+  *  run objective marker (updateRun only re-pins on target change)
+  *  and never broadcast it as a shared pin — park it as the displaced
+  *  waypoint mid-run, exactly like acceptInvite's doorstep. */
+ private parkCollectWaypoint(x:number,z:number,label:string){
+  if(this.run&&this.waypointSource==='run')
+   this.displacedWaypoint={x,z,label,source:'manual'};
+  else this.setWaypoint(x,z,label,false);}
+ /** Manual/shared pin arrival: XZ within 6m AND on the pin's own level.
+  *  XZ-only cleared the pin while crossing the 3.6m bridge deck above
+  *  it (or under a pass pin) without ever reaching the place. Level =
+  *  surface at the pin (deck pins stay deck pins, pass pins read the
+  *  terrain); 2.6 tolerance matches stage/checkpoint Y gates and the
+  *  pass slope inside 6m is under 1m. Run objectives never auto-clear. */
+ private waypointArrived(){return !!this.waypoint&&!!this.waypointSource
+   &&this.waypointSource!=='run'&&!this.inside
+   &&Math.hypot(this.pos.x-this.waypoint.x,this.pos.z-this.waypoint.z)<6
+   &&Math.abs(this.pos.y-surfaceHeight(this.waypoint.x,this.waypoint.z))<=2.6;}
  clearWaypoint(share=true){
-  const wasSource=this.waypointSource;
-  this.waypoint=null;this.waypointLabel='';this.waypointSource=null;
+  const wasSource=this.waypointSource,wasShared=this.waypointShared;
+  this.waypoint=null;this.waypointLabel='';this.waypointSource=null;this.waypointShared=false;
   // A pin displaced by a shared pin (outside a run) comes back once the
   // shared pin is cleared/arrived at, instead of being silently lost.
   if(!this.run&&this.displacedWaypoint){const back=this.displacedWaypoint;this.displacedWaypoint=null;
-   this.waypoint=V3(back.x,0,back.z);this.waypointLabel=back.label;this.waypointSource=back.source;}
+   this.waypoint=V3(back.x,0,back.z);this.waypointLabel=back.label;this.waypointSource=back.source;
+   this.waypointShared=!!back.shared;}
   // Clearing a manual/shared detour mid-run must bring the stage objective
   // back on the next updateRun instead of falling back to the mission pin.
   if(this.run)this.run.wpKey='';
-  if(share&&wasSource==='manual'&&this.mode==='online')
+  if(share&&wasSource==='manual'&&wasShared&&this.mode==='online')
    this.net.send({type:'signal',data:{kind:'waypoint-clear'}});}
  /** The one navigation target every surface (3D marker, minimap, HUD chip)
   * agrees on. Null when the primary mission is already complete, so a
@@ -1089,17 +1163,75 @@ export class Game {
  }
  /** Customize-panel edit: keep `worn` honest about what is on screen. */
  customizeAppearance(a:Appearance,changed:readonly string[]){
+  // Pause-menu customize (incl. its full outfit preset row) bypassed
+  // applyOutfitPreset's guard: instant full disguise swap mid-pursuit /
+  // mid-heist / while downed. Menu/lobby customize stays free.
+  if(this.playing&&(this.downed||this.pursuitActive||this.run?.source==='heist')){
+   this.toast('Đang ngất/bị cảnh sát bám/đang phi vụ — cắt đuôi và tỉnh lại rồi mới thay đổi ngoại hình được.');return;}
   const clean=sanitizeAppearance(a);const l=this.life();
   l.worn=wornAfterManualCustomize(l.worn,clean,changed);
   this.setAppearance(clean);
  }
  setNameAvatar(name:string,avatar:string){this.save.name=name;this.save.avatar=avatar;if(this.player){this.player.setName(name);this.player.nameTag.visible=false;}this.persist();}
- private syncSaveFields(){this.stateCache=null;this.syncStolenPositions();this.syncHousingGuestSave();this.save.money=this.money;this.save.xp=this.xp;this.save.level=this.level;this.save.position=this.inside?(()=>{const hd=this.homeDef(this.inside.homeId)!;return{x:hd.x,y:0,z:hd.z+2.4};})():{x:this.pos.x,y:Math.min(this.pos.y,25),z:this.pos.z};this.save.appearance=this.appearance;}
+ /** Downed state rides in records (numeric timestamps survive save
+  *  migration and the claim: prefix wins records-cap retention; a top-level field would be stripped by its closed
+  *  shape). Without it, reloading the tab during the 45s downed
+  *  window woke the player at 1hp in place — normalizeLife clamps
+  *  health 0->1 — skipping the hospital fee, dirty-money
+  *  confiscation, wanted fine and death count entirely. Synced at
+  *  the persist funnel so every downedConfiscated mutation site
+  *  (heist capture / police bust) is covered without touching them. */
+ private syncDownedSave(){const rec=this.records();
+  if(this.downed){if(!Number.isFinite(rec['claim:downed:at']))rec['claim:downed:at']=Date.now();
+   if(this.downedConfiscated)rec['claim:downed:confiscated']=rec['claim:downed:at'];
+   else delete rec['claim:downed:confiscated'];}
+  else{delete rec['claim:downed:at'];delete rec['claim:downed:confiscated'];}}
+ private restoreDowned(){const rec=this.records();const at=Number(rec['claim:downed:at']);
+  if(!Number.isFinite(at)||at<=0)return;
+  const l=this.life();
+  // A stale/forged marker on a healthy save must never trap the
+  // player: a real downed save always has health 0 (clamped to 1).
+  if(l.health>1){delete rec['claim:downed:at'];delete rec['claim:downed:confiscated'];return;}
+  this.downed=true;this.anim='fall';l.health=0;l.injured=true;
+  this.downedConfiscated=!!rec['claim:downed:confiscated'];
+  // Time away counts: coming back tomorrow means the ambulance
+  // outcome lands right after entry, not a fresh 45s to be revived.
+  this.downedT=Math.max(.5,Math.min(45,45-(Date.now()-at)/1000));}
+ private syncSaveFields(){this.stateCache=null;this.syncStolenPositions();this.syncHousingGuestSave();this.syncDownedSave();this.save.money=this.money;this.save.xp=this.xp;this.save.level=this.level;this.save.position=this.safeSavePosition();this.save.appearance=this.appearance;}
+ /** Reload spawn must be survivable: the raw position mid-sea (swimming
+  *  or on a boat that will not be there), or mid-plummet, overwrote the
+  *  last safe spot every periodic persist — reload woke the player
+  *  swimming far from shore or falling into the damage they had not
+  *  taken yet. Unsafe spots keep the previous dry position (the dock
+  *  you sailed from); only a save with no dry spot at all ring-searches
+  *  to the nearest dry ground. Inside a home still saves the doorstep,
+  *  never the instance height. */
+ private safeSavePosition(){
+  if(this.inside){const hd=this.homeDef(this.inside.homeId);
+   if(hd)return {x:hd.x,y:0,z:hd.z+2.4};}
+  const wet=(x:number,z:number,y:number)=>
+   this.isWater(x,z)&&surfaceHeight(x,z,y)<.3;
+  // NaN/Infinity pos (a physics NaN) passed wet() — every NaN
+  // comparison is false — and was written straight into the save:
+  // reload spawned at NaN forever, and each periodic persist kept
+  // re-saving it. Non-finite pos is unsafe exactly like mid-sea.
+  const finitePos=Number.isFinite(this.pos.x)&&Number.isFinite(this.pos.y)
+   &&Number.isFinite(this.pos.z);
+  if(finitePos&&!this.fallingFast()&&!wet(this.pos.x,this.pos.z,this.pos.y))
+   return {x:this.pos.x,y:Math.min(Math.max(this.pos.y,0),25),z:this.pos.z};
+  const prev=this.save.position;
+  if(prev&&Number.isFinite(prev.x)&&Number.isFinite(prev.y)
+   &&Number.isFinite(prev.z)&&prev.y>=0&&prev.y<=30&&!wet(prev.x,prev.z,prev.y))
+   return {x:prev.x,y:prev.y,z:prev.z};
+  // dryPoint(NaN) ring-searches NaN candidates and returns NaN: seed
+  // the search from the plaza when pos itself is not finite.
+  const dry=this.dryPoint(finitePos?this.pos:{x:0,z:36});
+  return {x:dry.x,y:surfaceHeight(dry.x,dry.z),z:dry.z};}
  persist(){this.syncSaveFields();
   // Achievement feedback: titles are derived, so diff them at the one
   // funnel every earning path (heist/wardrobe/revive/chop/photo/merge)
   // already passes through. First persist only takes the baseline.
-  try{const titles=lifeTitles(this.life(),this.save.completed.length,this.save.collections.length);
+  try{const titles=lifeTitles(this.life(),campaignCompletedCount(this.save.completed),this.save.collections.length);
    if(this.knownTitles===null)this.knownTitles=new Set(titles);
    else for(const t of titles)if(!this.knownTitles.has(t)){
      this.knownTitles.add(t);this.toast('Danh hiệu mới: '+t+'! Xem ở app Thành tích.');}
@@ -1145,6 +1277,11 @@ export class Game {
   if(res.applied&&all.length)
    this.toast('Tiến trình phòng đã đồng bộ. Một phần lựa chọn/nhà ở giữ bản đã ghi trước để tránh ghi đè lẫn nhau.');}
  applySnapshot(s:RoomSnapshot){this.snapshot=s;this.time=s.world.time;this.weather=s.world.weather;
+  // Resolve a heist-split hold whose ack/reject was lost (throttled
+  // inside; this gate just keeps the records read off the hot path).
+  {const nowMs=Date.now();
+   if(nowMs-(this.heistSplitCheckAt||0)>5000){this.heistSplitCheckAt=nowMs;
+    this.resendHeistSplitClaims(nowMs);}}
   if(Number.isFinite(s.world.npcSeed))this.npcs.setSeed(s.world.npcSeed);
   // Coop mission (server authority) is tracked separately from the local
   // campaign so a snapshot can never clobber campaign progress/target.
@@ -1257,7 +1394,9 @@ export class Game {
   // players; canonical veh-* and local owned-* vehicles are never removed.
   for(const [id,v] of [...this.vehicles]){
    if(id.startsWith('stolen-traffic-')&&!snapshotVehicleIds.has(id)){
-    if(this.currentVehicle===id)this.currentVehicle=null;
+    // Bare null reseated us next snapshot (server still claimed the
+    // seat) into a disposed vehicle: use the pendingSeat handshake.
+    if(this.currentVehicle===id)this.forcedExitVehicle();
     this.env.scene.remove(v.group);v.dispose();this.vehicles.delete(id);
     this.vehicleState.delete(id);this.vehicleTargets.delete(id);}}
  }
@@ -1345,11 +1484,18 @@ export class Game {
   *  simulated in menu, so they were frozen statues anyway), and the loop
   *  caps menu at 30fps. Entering the game restores the real preset. */
  private get inMenu(){return this.mode==='menu'&&!this.playing;}
- private menuSettingsCache:{key:string;q:any}|null=null;
+ private menuSettingsCache:{src:any;q:any}|null=null;
  private renderSettings(){const q=this.quality.settings;
   if(!this.inMenu)return q;
-  const key=this.quality.mode+'/'+this.quality.level+'/'+this.quality.trim+'/'+this.quality.trimBudget;
-  if(this.menuSettingsCache?.key===key)return this.menuSettingsCache.q;
+  // Cache by settings-object identity, not mode/level/trim: a Custom
+  // preset edited from the menu settings keeps mode='custom', the
+  // same level and trims 1/1, so the old key never changed and the
+  // backdrop kept rendering at the previous scale/shadow/LOD (and
+  // applyQuality read the stale reflection/bloom) until the user
+  // switched preset. Every real change replaces the settings object
+  // (frozen preset, fresh trim cache, fresh custom), so identity is
+  // exact and allocation-free.
+  if(this.menuSettingsCache?.src===q)return this.menuSettingsCache.q;
   // Backdrop cost is capped at roughly the Low preset whatever the game
   // preset is: on a weak machine (smooth only on Low) a Medium/High menu
   // backdrop missed the 30fps cap and the camera arc juddered. 0.92 scale
@@ -1359,18 +1505,24 @@ export class Game {
    shadow:Math.min(q.shadow,512),
    shadowDist:Math.min(q.shadowDist,40),lod:Math.min(q.lod,76),
    scale:Math.min(q.scale,.92),maxPixelRatio:Math.min(q.maxPixelRatio,1)};
-  this.menuSettingsCache={key,q:mq};return mq;}
+  this.menuSettingsCache={src:q,q:mq};return mq;}
  /** Tone-mapping exposure = time-of-day grade x preset parity scale,
   * capped so night Low (1.34 x ~1.27) cannot blow out. Called from
   * applyQuality and every loopFrame pre-render: main.ts also smooths
   * exposure on a 240ms UI tick toward the unscaled grade, so a one-off
   * write in applyQuality would be undone within a quarter second. */
  private applyExposure(){
-  // Cached per game-minute/preset/weather: called every rendered frame.
-  const key=this.quality.level+'|'+this.quality.settings.post+'|'
-   +this.quality.settings.reflection+'|'+this.weather+'|'
-   +Math.round(this.time*60);
-  if(key!==this.exposureKey){this.exposureKey=key;
+  // Cached per game-minute/preset/weather: called every rendered frame,
+  // so the cache check itself must not allocate (r33: primitive fields
+  // instead of a concatenated string key per frame).
+  const minute=Math.round(this.time*60);
+  if(minute!==this.expMinute||this.weather!==this.expWeather
+   ||this.quality.level!==this.expLevel
+   ||this.quality.settings.post!==this.expPost
+   ||this.quality.settings.reflection!==this.expRefl){
+   this.expMinute=minute;this.expWeather=this.weather;
+   this.expLevel=this.quality.level;this.expPost=this.quality.settings.post;
+   this.expRefl=this.quality.settings.reflection;
    this.exposureScale=qualityExposureScale(this.quality.level,
     this.quality.settings.post,this.quality.settings.reflection,this.time);
    this.exposureValue=Math.min(1.6,
@@ -1462,9 +1614,13 @@ export class Game {
    import('three/addons/postprocessing/OutputPass.js'),
    import('three/addons/postprocessing/SSAOPass.js'),
   ]).then(([ec,rp,ub,smaa,op,ssao])=>{
-   this.composerLoading=false;
    // Quality changed (or game disposed) while the chunk was in flight:
-   // never install a stale chain.
+   // never install a stale chain. A superseded load must not clear
+   // composerLoading either: disposeComposer already reset it and a
+   // newer load may be in flight — clearing it here let applyQuality
+   // start a duplicate load that invalidated the newer one.
+   if(gen!==this.composerGen)return;
+   this.composerLoading=false;
    if(this.disposed||gen!==this.composerGen)return;
    // Chain shape follows the gameplay preset even when prebuilt from
    // the menu (renderSettings there is the capped backdrop profile).
@@ -1509,11 +1665,21 @@ export class Game {
    const rq=this.renderSettings();
    this.postReady=rq.post&&this.composerKey===`post:${rq.aa&&!(rq.msaa>0)?'smaa':'noaa'}:${rq.ao?'ao':'noao'}:msaa${rq.msaa||0}`;
    this.precompileShaders(1200);
-  }).catch(err=>{this.composerLoading=false;this.postReady=false;
+  }).catch(err=>{if(gen!==this.composerGen)return; // superseded: newer load owns the flag
+   this.composerLoading=false;this.postReady=false;
    console.warn('[veloura] post chain failed to load, rendering direct',err);});
  }
  private disposeComposer(){
   this.composerGen++; // invalidate any in-flight load
+  // Reset the loading flag too: a context restore (or preset key
+  // change) landing while the post chunk was still importing left
+  // composerLoading=true, applyQuality skipped starting a fresh
+  // load, the stale promise returned on the gen check — and post
+  // stayed off (direct render) until the next resize/quality
+  // change, however long that took. The gen-guarded flag clear in
+  // loadComposer keeps the stale promise from clobbering a newer
+  // load started after this reset.
+  this.composerLoading=false;
   if(this.composer){
    for(const pass of this.composer.passes){try{(pass as any).dispose?.();}catch{}
     // qa8h-final: SSAOPass.dispose() frees its RTs/materials but NOT
@@ -1522,12 +1688,26 @@ export class Game {
     // upstream dispose misses (SMAA area/search are covered upstream,
     // listed here so a three bump cannot silently re-leak them;
     // double-dispose of a texture is a no-op in the renderer).
+    // r44 audit (three 0.180, dispose-event count over the whole
+    // chain graph): SSAOPass.dispose() also misses ssaoMaterial and
+    // UnrealBloomPass.dispose() misses materialHighPassFilter. An
+    // undisposed material never fires onMaterialDispose, so its
+    // program refcount in the renderer cache only ever grows — one
+    // leaked ref per chain rebuild (context restore / preset key
+    // change), pinning both programs for the session. RT-owned
+    // textures need no entry here: RT.dispose() makes the renderer
+    // deallocate the RT, its colour texture and depth texture.
     const p=pass as any;
     for(const t of[p.noiseTexture,p._areaTexture,p._searchTexture])
-     try{t?.dispose?.();}catch{}}
+     try{t?.dispose?.();}catch{}
+    for(const m of[p.ssaoMaterial,p.materialHighPassFilter])
+     try{m?.dispose?.();}catch{}}
    try{this.composer.dispose();}catch{}
-   this.composer=null;this.bloom=null;this.composerKey='';this.postReady=false;
+   this.composer=null;
   }
+  // Unconditional: bloom/key/postReady must not outlive the chain
+  // even if dispose ran with no composer installed.
+  this.bloom=null;this.composerKey='';this.postReady=false;
  }
  setQuality(mode:any){if(this.benchmarkUntil)this.finishBenchmark(true); // one preset per benchmark report
   this.quality.setMode(mode);this.save.settings.quality=this.quality.mode;
@@ -1541,7 +1721,24 @@ export class Game {
  setFpsCap(v:number){if(this.benchmarkUntil)this.finishBenchmark(true);
   const cap=Number.isFinite(v)?Math.min(240,Math.max(0,Math.round(v))):0;
   this.fpsCap=cap;this.save.settings.fpsCap=cap;this.pacer.reset();this.profiler.reset();this.persist();}
- teleport(x:number,z:number){if(this.inside)this.exitHome(true);this.currentVehicle=null;this.lockpick=null;this.pendingTheft=null;this.pos.set(x,surfaceHeight(x,z),z);this.visualY=this.pos.y;this.vel.set(0,0,0);
+ /** Snap camera south of the player (camYaw=0, default pitch) at the
+  *  exact boom updateCamera lerps toward. exitHome/respawnHospital used
+  *  to place the camera at z+7 without resetting camYaw, so the lerp
+  *  swept it in an arc through the house/player to the opposite side;
+  *  goHome teleported without touching the camera at all (city-wide
+  *  swoop through culled districts, same class as teleport r10). */
+ private snapCameraSouth(){this.camYaw=0;this.camPitch=.32;this.camBoomInit=false;
+  if(!this.camera)return; // headless fixtures reach goHome before camera exists
+  const cp=Math.cos(this.camPitch);
+  this.camera.position.set(this.pos.x,
+   Math.max(this.pos.y+1.65+Math.sin(this.camPitch)*this.camDist,this.pos.y+1.1),
+   this.pos.z+cp*this.camDist);
+  this.camera.lookAt(this.pos.x,this.pos.y+1.65,this.pos.z);}
+ teleport(x:number,z:number){if(this.inside)this.exitHome(true);
+  // Seat release via the pendingSeat handshake, not a bare null: a
+  // stale snapshot reseated the player in the car left behind and
+  // the engine loop kept running at the teleport destination.
+  this.forcedExitVehicle();this.lockpick=null;this.pendingTheft=null;this.pos.set(x,surfaceHeight(x,z),z);this.visualY=this.pos.y;this.vel.set(0,0,0);
   // Snap the camera with the player (r10): updateCamera lerps toward
   // the new focus, so the camera used to swoop across the map through
   // districts streaming had already culled — a void/floating-geometry
@@ -1561,6 +1758,15 @@ export class Game {
   // still toasted success. Refuse up front instead.
   if(this.mode==='online'&&this.snapshot&&!this.snapshot.players.find(p=>p.id===this.net.playerId)?.host){
    this.toast('Chỉ chủ phòng mới đổi được thời gian/thời tiết của phòng.');return false;}
+  // r33: NaN/Infinity time poisoned this.time forever (fixedUpdate
+  // adds dt to NaN; sky/lamps/exposure stuck) and an empty weather
+  // string silently cleared rain state. Refuse, keep the old sky.
+  if(!Number.isFinite(time)||typeof weather!=='string'||!weather.trim())
+   return false;
+  // One sky per benchmark report, like setQuality/setFpsCap: rain
+  // starting (or night falling by hand) mid-measurement changes
+  // particles/lighting/draw calls inside the sampled window.
+  if(this.benchmarkUntil)this.finishBenchmark(true);
   this.time=((time%24)+24)%24;this.weather=weather;this.weatherHoldUntil=performance.now()+5*60_000; // manual choice is not overridden by the solo weather cycle right away
   this.env.setTimeWeather(this.time,this.weather); // apply now: in menu/pause fixedUpdate does not run and the sky lagged the setting
   if(this.mode==='online')this.net.send({type:'interact',target:'world',action:'time',data:{time:this.time}}),this.net.send({type:'interact',target:'world',action:'weather',data:{weather}});
@@ -1575,6 +1781,10 @@ export class Game {
   if(this.downed)return {kind:'life',action:'none',
    label:'Bạn đang ngất — chờ đồng đội hoặc cấp cứu…'};
   if(this.inside)return this.housingPrompt();
+  // Revive outranks the run prompt: a partner downed beside the
+  // fishing pier / basketball hoop could not be revived at all — E
+  // kept hooking fish / timing shots until the activity was abandoned.
+  const lp0=this.lifePrompt();if(lp0?.action==='revive')return lp0;
   // Run/life prompts own E first: a locked car parked beside a job
   // pickup, hospital door or revive target used to steal the E press
   // and start a lockpick instead of the action the player aimed at.
@@ -1587,12 +1797,15 @@ export class Game {
   if(this.campaignAutoSuppressId&&!this.run&&!this.currentVehicle
    &&this.pos.distanceTo(this.campaignMission.target)<8)
    return {kind:'mission',label:'Làm lại nhiệm vụ'};
-  const lp=this.lifePrompt();if(lp)return lp;
+  if(lp0)return lp0;
   const hp=this.housingPrompt();if(hp)return hp;
   const tp=this.theftPrompt();if(tp&&(this.lockpick||tp.kind==='chop'
    ||(tp.candidate?.distance??99)<4.4))return tp;
   const npc=this.npcs.nearest(this.pos,4.2);if(npc)return {kind:'npc',label:`Nói chuyện với ${npc.def.name}`,npc};
-  let best:any=null,bd=5.2;for(const it of this.city.interactables){const d=Math.hypot(it.x-this.pos.x,it.z-this.pos.z);if(d<bd){bd=d;best={kind:'place',label:it.label,it};}}
+  let best:any=null,bd=5.2;for(const it of this.city.interactables){const d=Math.hypot(it.x-this.pos.x,it.z-this.pos.z);
+   // XZ-only leaked through roofs/decks above the point (life/housing/
+   // theft prompts already Y-gate): require the point's own level.
+   if(d<bd&&Math.abs(this.pos.y-surfaceHeight(it.x,it.z))<2.6){bd=d;best={kind:'place',label:it.label,it};}}
   if(!this.currentVehicle)for(const [id,v] of this.vehicles){
    if(this.isVehicleSold(id))continue;
    const locked=isTheftVehicleKind(v.spec.kind)&&!this.isOwnedVehicle(id)&&!this.isHotVehicle(id)
@@ -1602,15 +1815,17 @@ export class Game {
    if(d<4.6&&d<bd+1)best={kind:'vehicle',
     label:`Lên ${v.spec.name}${this.isHotVehicle(id)?' (xe bẩn)':''}`,id};}
   if(this.currentVehicle)best={kind:'exit',label:'Xuống phương tiện'};
-  if(best?.kind!=='vehicle'&&best?.kind!=='theft'&&best?.kind!=='chop'
+  // 'exit' excluded too: E in a car near the campaign target started
+  // the mission instead of getting out (F still worked, E lied).
+  if(best?.kind!=='vehicle'&&best?.kind!=='theft'&&best?.kind!=='chop'&&best?.kind!=='exit'
    &&(this.pos.distanceTo(this.mission.target)<6||this.pos.distanceTo(this.campaignMission.target)<8))best={kind:'mission',label:'Thực hiện mục tiêu nhiệm vụ'};
   return best;}
- interact(){if(this.downed)return;const n=this.nearestInteract();if(!n)return;this.audio.resume();this.audio.pickup();
-  if(n.kind==='run'){this.runInteract(n.action);return;}
-  if(n.kind==='life'){this.lifeInteract(n.action);return;}
-  if(n.kind==='housing'){this.housingInteract(n.action,n.homeId);return;}
-  if(n.kind==='theft'){if(!this.lockpick&&n.candidate)this.beginLockpick(n.candidate);return;}
-  if(n.kind==='chop'){this.sellStolenVehicle();return;}
+ interact(){if(this.downed)return false;const n=this.nearestInteract();if(!n)return false;this.audio.resume();this.audio.pickup();
+  if(n.kind==='run'){this.runInteract(n.action);return true;}
+  if(n.kind==='life'){this.lifeInteract(n.action);return true;}
+  if(n.kind==='housing'){this.housingInteract(n.action,n.homeId);return true;}
+  if(n.kind==='theft'){if(!this.lockpick&&n.candidate)this.beginLockpick(n.candidate);return true;}
+  if(n.kind==='chop'){this.sellStolenVehicle();return true;}
   if(n.kind==='npc'){const hint=this.runNpcHint(n.npc);
    if(hint){// A hint is still a conversation: record it in talk memory.
     const rec=this.records();const talkKey='npc-talk:'+n.npc.def.id;
@@ -1619,7 +1834,7 @@ export class Game {
     this.npcs.seedMemory(n.npc,talks,prior.lastProgress);
     rec[talkKey]={count:talks,lastAt:Date.now(),lastProgress:n.npc.memory.lastProgress};
     this.persist();
-    this.events.emit('dialogue',{name:`${n.npc.def.name} • ${n.npc.def.job}`,text:hint,kind:'npc',x:n.npc.char.group.position.x,z:n.npc.char.group.position.z});return;}
+    this.events.emit('dialogue',{name:`${n.npc.def.name} • ${n.npc.def.job}`,text:hint,kind:'npc',x:n.npc.char.group.position.x,z:n.npc.char.group.position.z});return true;}
    // Persistent talk memory is keyed by NPC id (names collide: crowd
    // 'Bà Sáu Nhỏ'/'Chị Lan Anh' are not Bà Sáu/Chị Lan) and seeded back
    // into the NPC so its line matches the save-side count after reload.
@@ -1647,7 +1862,7 @@ export class Game {
   else if(n.kind==='exit')this.exitVehicle();
   else if(n.kind==='mission')this.advanceLocalMission(true);
   else if(n.kind==='place')this.startPlaceRun(n.it);
- }
+  return true;}
  private placeText(kind:string,label:string){return ({photo:'Góc này rất đẹp. Hai người đứng gần nhau sẽ có một tấm ảnh đáng nhớ.',shop:'Không gian ấm, mùi cà phê và bánh mới nướng. Đây là điểm hẹn quen của người Vịnh Dương.',job:'Công việc đã sẵn sàng. Hoàn thành cẩn thận sẽ nhận tiền và kinh nghiệm.',secret:'Một nơi ít người biết, lưu giữ dấu vết cũ của thành phố.',activity:'Hoạt động đang mở. Rủ đồng đội cùng tham gia để vui hơn.',boat:'Thuyền đã sẵn sàng ở bến. Lên thuyền bằng phím F khi đứng gần.'} as any)[kind]||label;}
  award(money:number,xp:number,msg:string){money=Number.isFinite(money)?Math.round(money):0;xp=Number.isFinite(xp)?Math.round(xp):0;
   // Caps match save migration (100M): uncapped xp/money silently
@@ -1657,7 +1872,7 @@ export class Game {
   this.xp=Math.min(100_000_000,Math.max(0,this.xp+xp));
   this.level=1+Math.floor(this.xp/300);
   this.audio.success();if(msg)this.toast(msg);
-  if(this.level>prevLevel)this.toast('Lên cấp '+this.level+'! Mở thêm nhà, xe và trang phục theo cấp.');
+  if(this.level>prevLevel)this.toast('Lên cấp '+this.level+'! Mở thêm nhà, nội thất và trang phục theo cấp.'); // VEHICLES has no level field: cars are price-gated only, never promise them here
   this.persist();}
  // Persistent per-activity records (best score / completions / claimed keys)
  // ride inside the save object; SaveSystem spreads unknown fields through
@@ -1708,6 +1923,12 @@ story(){const raw=(this.save as any).story;
    chapterIntro:CHAPTER_INTROS[CAMPAIGN[Math.max(0,Math.min(Math.floor(this.save.campaign?.mission||0),CAMPAIGN.length-1))].chapter]};}
  private applyRel(rel:any){applyRelDelta(this.story(),rel);}
  payMarketDebt(useDirty:boolean){const st=this.story();const l=this.life();
+  // Same escape-hatch rule as launderMoney: paying the debt with dirty
+  // money mid-pursuit / mid-heist-escape / while downed converted the
+  // confiscatable take into a settled story beat before the bust or
+  // hospital custody could seize it.
+  if(this.downed||this.pursuitActive||this.run?.source==='heist'){
+   this.toast('Đang ngất/bị cảnh sát bám/đang phi vụ — cắt đuôi và tỉnh lại rồi mới trả nợ chợ được.');return false;}
   const r=payMarketDebtRule(st,l,this.money,useDirty);
   if(r.alreadyPaid){this.toast(r.reason);return true;}
   if(!r.ok){this.toast(r.reason);return false;}
@@ -1758,6 +1979,14 @@ story(){const raw=(this.save as any).story;
   const ownHome=(this.save as any).home;
   if(s.housing&&(s.housing as any).uid!==ownHome?.uid){
    s.housing=local.housing;conflicts.push('housing:local-kept');}
+  // Standing inside our own home, we are the housing authority: a
+  // partner broadcast composed before our just-placed furniture
+  // reached the server carries a newer savedAt, so wholesale adoption
+  // deleted the paid item from the save (inside.decor still showed
+  // it). Keep local housing until we step out; the next snapshot
+  // after exit adopts the room copy as usual.
+  else if(s.housing&&this.inside&&!this.inside.guest){
+   s.housing=local.housing;conflicts.push('housing:local-kept');}
   this.save.campaign=s.campaign;
   this.save.completed=s.completed;
   this.save.collections=s.collections;
@@ -1802,12 +2031,14 @@ story(){const raw=(this.save as any).story;
    wanted:l.wanted,wardrobe:[...l.wardrobe],worn:[...l.worn],presets:l.presets,
    disguise:disguiseScore(l.wardrobe,l.worn),heistDone:l.heistDone,heistGhost:l.heistGhost,
    deaths:l.deaths,revives:l.revives,treated:l.treated,
-   titles:lifeTitles(l,this.save.completed.length,this.save.collections.length),
+   titles:lifeTitles(l,campaignCompletedCount(this.save.completed),this.save.collections.length),
    banks:BANKS.map(b=>({id:b.id,name:b.name,district:b.district,x:b.x,z:b.z,payout:b.payout,
      guards:b.guards,variant:b.variant,cooldownLeft:heistCooldownLeft(l,b,now)})),
    hospitals:HOSPITALS,shop:CLOTHING_SHOP,
    launderCooldownLeft:launderCooldownLeft(l,now),partnerLife:this.partnerLife,
-   equipment:this.jobEquipment(),choice:this.save.campaign?.choices||{},theft:this.theftState()};}
+   equipment:this.jobEquipment(),
+   jobBonus:Object.fromEntries(JOBS.map(j=>[j.id,this.jobLevelBonusPct(j.id)])),
+   choice:this.save.campaign?.choices||{},theft:this.theftState()};}
  private setWanted(n:number){const l=this.life();l.wanted=Math.max(0,Math.min(5,Math.round(n)));
   l.wantedAt=Date.now();this.persist();
   if(l.wanted>0)this.toast('Mức truy nã: '+'★'.repeat(l.wanted)+' — tránh xa ngân hàng/cảnh sát, đổi trang phục và chờ nguội.');}
@@ -1881,13 +2112,13 @@ story(){const raw=(this.save as any).story;
    if(Math.abs(v.group.position.y-this.pos.y)>2.2)continue; // deck above/below is not reachable
    const d=v.group.position.distanceTo(this.pos);
    if(d<5.4)out.push({id,source:'parked',sourceId:'',kind:v.spec.kind,
-    x:v.group.position.x,z:v.group.position.z,yaw:v.group.rotation.y,
+    x:v.group.position.x,z:v.group.position.z,y:v.group.position.y,yaw:v.group.rotation.y,
     color:v.color,plate:v.plate,name:v.spec.name,distance:d});}
   for(const t of this.npcs.stoppedTrafficNear(this.pos,5.4,1.15)){
    const id='stolen-'+t.id;
    if(this.isVehicleSold(id)||this.isVehicleSold(t.id)||this.isHotVehicle(id))continue;
    if(Math.abs(t.y-this.pos.y)>2.2)continue;
-   out.push({id,source:'traffic',sourceId:t.id,kind:t.kind,x:t.x,z:t.z,yaw:t.yaw,
+   out.push({id,source:'traffic',sourceId:t.id,kind:t.kind,x:t.x,z:t.z,y:t.y,yaw:t.yaw,
     color:t.color,plate:'VD-'+(3100+Number(t.id.split('-')[1]||0)),
     name:VEHICLES[t.kind].name,distance:t.distance});}
   if(!out.length)return out;
@@ -1910,11 +2141,13 @@ story(){const raw=(this.save as any).story;
    if(v&&this.isHotVehicle(id)){
     const shop=CHOP_SHOPS.map(s=>({s,d:Math.hypot(s.x-v.group.position.x,s.z-v.group.position.z)}))
      .sort((a,b)=>a.d-b.d)[0];
-    if(shop&&shop.d<15){
+    if(shop&&shop.d<15&&this.atStageLevel(shop.s.x,shop.s.z,v.group.position.y)){
      const rec=this.theftRecord(id);const left=chopCooldownLeft(this.life(),Date.now());
      const quote=rec?chopQuote(rec,{wanted:this.life().wanted}):null;
      return {kind:'chop',action:'chop',id,shopId:shop.s.id,
-      label:Math.abs(v.speed)>2.5?`Dừng xe để bán tháo tại ${shop.s.name}`
+      label:this.pursuitActive||this.run?.source==='heist'
+       ?'Cảnh sát đang bám/đang phi vụ — cắt đuôi xong xưởng mới nhận xe'
+       :Math.abs(v.speed)>2.5?`Dừng xe để bán tháo tại ${shop.s.name}`
        :left>0?`Xưởng đang tản hàng · chờ ${Math.ceil(left/60)} phút`
        :quote&&!quote.ok?quote.reason
        :`Bán tháo xe bẩn · ~${quote?.dirty.toLocaleString('vi-VN')} xu bẩn (E)`};}}}
@@ -1926,6 +2159,11 @@ story(){const raw=(this.save as any).story;
     :`Giữ E bẻ khóa ${c.name}${c.source==='traffic'?' đang dừng':''} · rủi ro còi/chủ xe`};}
  private beginLockpick(candidate:any){
   if(this.lockpick||this.pendingTheft||this.currentVehicle||this.downed)return false;
+  // Frozen stage (sequence/fishing/photo/choice/blind/countdown) owns
+  // E and movement: E-hold lockpicked the car beside it while the
+  // stage's own E action scored at the same time. Theft during a
+  // non-frozen run stays legal sandbox.
+  if(this.runFrozen()){this.toast('Đang tập trung làm việc — xong công đoạn này rồi mới bẻ khóa được.');return false;}
   const left=vehicleLockoutLeft(this.life(),candidate.id,Date.now());
   if(left>0){this.toast(`Khóa xe vừa bị kích hoạt, chờ ${left} giây rồi thử lại.`);return false;}
   const witnesses=this.witnessesNear(candidate.x,candidate.z,26);
@@ -2006,12 +2244,26 @@ story(){const raw=(this.save as any).story;
   *  A confirmed-but-not-ready ack is deferred (waypoint + collect in
   *  person), never dropped — the server already stole/sold the vehicle. */
  private theftAckReady(rec:any){
+  // XZ-only collected (and auto-seated into) the car from the deck
+  // above it; the ack recheck must be on the car's own level.
+  const vy=this.vehicles.get(rec.id)?.group.position.y??groundHeight(rec.x,rec.z);
   return !this.downed&&!this.inside&&!this.currentVehicle
-   &&Math.hypot(this.pos.x-rec.x,this.pos.z-rec.z)<=12;}
+   &&Math.hypot(this.pos.x-rec.x,this.pos.z-rec.z)<=12
+   &&Math.abs(this.pos.y-vy)<=2.6;}
  private chopAckReady(pending:any){
   const v=this.vehicles.get(pending.id);
   if(this.downed||this.inside)return false;
+  // Deferred collection is still a chop transaction: the conditions
+  // sellStolenVehicle refuses (pursuit alongside / mid-heist) must
+  // defer the payout, not pay dirty money through them — and a
+  // wanted-5 / cooldown refusal inside applyChopSale at collect time
+  // cleared the pending while the shop already owned the car, losing
+  // the money for good. Acked pendings have no expiry: wait it out.
+  if(this.pursuitActive||this.run?.source==='heist')return false;
+  if(this.life().wanted>=5||chopCooldownLeft(this.life(),Date.now())>0)
+   return false;
   if(Math.hypot(this.pos.x-pending.shop.x,this.pos.z-pending.shop.z)>18)return false;
+  if(!this.atStageLevel(pending.shop.x,pending.shop.z))return false; // no collecting chop money from the deck above the shop
   if(this.currentVehicle===pending.id)
    return !!v&&Math.abs(v.speed)<=4
     &&Math.hypot(v.group.position.x-pending.shop.x,v.group.position.z-pending.shop.z)<=20;
@@ -2031,16 +2283,19 @@ story(){const raw=(this.save as any).story;
    if(this.chopAckReady(this.pendingChop)){
     const pending=this.pendingChop;this.pendingChop=null;
     this.finalizeChop(pending.id,pending.shop,pending.partnerDirty);}}
-  else if(this.pendingChop&&performance.now()>this.pendingChop.until){
-   this.pendingChop=null;this.toast('Xưởng chưa xác nhận giao dịch, xe bẩn vẫn còn nguyên.');}
+  else if(this.pendingChop&&performance.now()>this.pendingChop.until)
+   this.resolveChopTimeout();
   const lp=this.lockpick;if(!lp||this.pendingTheft)return;
   if(lp.source==='traffic'){
    const t=this.npcs.stoppedTrafficNear(V3(lp.x,0,lp.z),7,3)
     .find(x=>x.id===lp.sourceId);
    if(!t){this.failLockpick('Xe đang dừng đã chạy mất trước khi mở được khóa.',lp.alarm);return;}
-   lp.x=t.x;lp.z=t.z;lp.yaw=t.yaw;}
+   lp.x=t.x;lp.z=t.z;lp.y=t.y;lp.yaw=t.yaw;}
   const dist=Math.hypot(this.pos.x-lp.x,this.pos.z-lp.z);
-  if(this.downed||this.currentVehicle||dist>6){
+  // XZ-only kept the lockpick running from the deck above the car
+  // (candidate search Y-gates, the hold itself did not).
+  if(this.downed||this.currentVehicle||dist>6
+   ||Math.abs(this.pos.y-(lp.y??this.pos.y))>2.6){
    this.failLockpick(lp.alarm?'Bạn bỏ chạy khi còi đang kêu.':'Bạn rời khỏi xe, bẻ khóa bị hủy.',lp.alarm);
    return;}
   if(lp.alarm&&this.npcs.crimeOwnerDistance(this.pos)<2.25){
@@ -2057,12 +2312,163 @@ story(){const raw=(this.save as any).story;
     this.failLockpick('Bạn thả tay khi còi báo động đang kêu.');return;}
    lp.progress=Math.max(0,lp.progress-dt*.32);
    if(lp.progress<=0&&lp.releaseT>1.2)this.lockpick=null;}}
+ /** Chop-hold (r59): the server sells the car + records the cooldown
+  *  BEFORE acking the seller, and that ack is a direct send with no
+  *  queue (unlike the partner split, ack-queued since r52). A lost ack
+  *  or a reload while collection was deferred used to drop the RAM-only
+  *  pendingChop — car gone, partner paid, seller paid nothing. Persist
+  *  the claim in records (sanitizer-safe fields, claim: retention) and
+  *  flush BEFORE the claim leaves, like the heist-split hold (r42):
+  *  best=partnerDirty, count=shop index+1, completions=acked,
+  *  at=claim sent, lastAt=last resend, rank=room code. */
+ private writeChopHold(pending:any){
+  const shopIdx=CHOP_SHOPS.findIndex(s=>s.id===pending.shop?.id);
+  this.records()['claim:chop-hold:'+pending.id]={
+   best:Math.max(0,Math.floor(pending.partnerDirty)||0),
+   count:shopIdx+1,completions:pending.acked?1:0,
+   at:pending.sentAt||Date.now(),lastAt:pending.resentAt||0,
+   rank:String(pending.room||'').slice(0,8)};}
+ private clearChopHold(id:string){
+  delete this.records()['claim:chop-hold:'+id];}
+ /** Late-ack marker (r61, residual r60B): hold hết hạn 25 phút
+  *  (solo/mất mạng) phải thôi chặn bán tháo, nhưng server đã bán +
+  *  queue ack giao lại khi vào phòng (r60) — xóa sạch hold thì ack
+  *  giao lại không khớp pending nào, Game bỏ qua mà NetClient vẫn
+  *  split-ack retire phía server, tiền mất vĩnh viễn. Marker cùng
+  *  shape hold nhưng KHÔNG khôi phục thành pending chặn bán; chỉ
+  *  ack tới muộn (hoặc marker đã acked) mới dựng lại pending thu
+  *  tiền. completions=acked như hold. */
+ private writeChopLate(pending:any,acked=false){
+  const shopIdx=CHOP_SHOPS.findIndex(s=>s.id===pending.shop?.id);
+  if(shopIdx<0)return;
+  this.records()['claim:chop-late:'+pending.id]={
+   best:Math.max(0,Math.floor(pending.partnerDirty)||0),
+   count:shopIdx+1,completions:acked?1:0,
+   at:pending.sentAt||Date.now(),lastAt:pending.resentAt||0,
+   rank:String(pending.room||'').slice(0,8)};}
+ private clearChopLate(id:string){
+  delete this.records()['claim:chop-late:'+id];}
+ /** Hold/marker còn lưu cho một xe: nguồn dựng lại pending khi ack
+  *  tới lúc không có pendingChop (hết hạn solo, ack ở menu...). */
+ private chopClaimRecord(id:string){
+  const rec=this.records();
+  for(const prefix of ['claim:chop-hold:','claim:chop-late:']){
+   const v=rec[prefix+id];
+   if(!v||typeof v!=='object')continue;
+   const shop=CHOP_SHOPS[Math.floor(v.count)-1];
+   if(!shop||!/^(veh-\d|stolen-traffic-\d{1,3})$/.test(id))continue;
+   return {shop,late:prefix.includes('late'),
+    partnerDirty:Math.min(Math.floor(CHOP_MAX_DIRTY/2),
+     Math.max(0,Math.floor(v.best)||0)),
+    acked:!!v.completions,
+    sentAt:Number.isFinite(v.at)?v.at:Date.now(),
+    resentAt:Number.isFinite(v.lastAt)?v.lastAt:0,
+    room:typeof v.rank==='string'?v.rank:''};}
+  return null;}
+ /** Re-entry (solo or online): an acked hold is money already owed —
+  *  collect in person at the shop; an unacked hold re-arms the timeout
+  *  resolution instead of letting the same car be sold twice. */
+ private restoreChopHold(){
+  if(this.pendingChop)return;
+  for(const [k,v] of Object.entries(this.records())){
+   if(!k.startsWith('claim:chop-hold:')||!v||typeof v!=='object')continue;
+   const id=k.slice('claim:chop-hold:'.length);
+   const shop=CHOP_SHOPS[Math.floor(v.count)-1];
+   if(!shop||!/^(veh-\d|stolen-traffic-\d{1,3})$/.test(id)
+    ||!this.life().stolenVehicles[id]){
+    delete this.records()[k];continue;} // stale: already paid/impounded
+   this.pendingChop={id,shop,
+    partnerDirty:Math.min(Math.floor(CHOP_MAX_DIRTY/2),
+     Math.max(0,Math.floor(v.best)||0)),
+    acked:!!v.completions,
+    sentAt:Number.isFinite(v.at)?v.at:Date.now(),
+    resentAt:Number.isFinite(v.lastAt)?v.lastAt:0,
+    room:typeof v.rank==='string'?v.rank:'',
+    until:performance.now()+7000};
+   if(this.pendingChop.acked){
+    this.parkCollectWaypoint(shop.x,shop.z,shop.name);
+    this.toast(`Xưởng ${shop.name} đang giữ tiền bán tháo của bạn — quay lại để nhận.`);}
+   return;}
+  // Marker ack muộn đã xác nhận (ack tới lúc đang bán xe khác, r61):
+  // tiền đã owed, khôi phục pending acked thu tại xưởng. Marker chưa
+  // ack giữ nguyên chờ ack giao lại, không chặn bán tháo; marker của
+  // xe không còn record (đã thu solo/tịch thu) là stale, xóa để ack
+  // replay không dựng lại giao dịch đã xong.
+  for(const [k,v] of Object.entries(this.records())){
+   if(!k.startsWith('claim:chop-late:')||!v||typeof v!=='object')continue;
+   const id=k.slice('claim:chop-late:'.length);
+   const claim=this.chopClaimRecord(id);
+   if(!claim||!this.life().stolenVehicles[id]){
+    delete this.records()[k];continue;}
+   if(!claim.acked)continue;
+   this.clearChopLate(id);
+   this.pendingChop={id,shop:claim.shop,
+    partnerDirty:claim.partnerDirty,acked:true,
+    sentAt:claim.sentAt,resentAt:claim.resentAt,room:claim.room,
+    until:performance.now()+7000};
+   this.writeChopHold(this.pendingChop);
+   this.parkCollectWaypoint(claim.shop.x,claim.shop.z,claim.shop.name);
+   this.toast(`Xưởng ${claim.shop.name} đang giữ tiền bán tháo của bạn — quay lại để nhận.`);
+   return;}}
+ /** Confirmed sale, collect in person: step out of / hide the sold car
+  *  and pin the shop (shared by the ack path and lost-ack recovery). */
+ private deferChopCollect(pending:any){
+  const id=pending.id;
+  if(this.currentVehicle===id){const v=this.vehicles.get(id);
+   if(v){const side=new THREE.Vector3(1.8,0,0).applyAxisAngle(UP,v.group.rotation.y);
+    this.pos.copy(v.group.position).add(side);
+    this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;
+    v.speed=0;v.group.visible=false;}
+   this.forcedExitVehicle();}
+  else{const v=this.vehicles.get(id);
+   // Deferred while downed/on foot (goDown already forced the seat
+   // release): the sold car stayed visible and driveable until
+   // collection. The shop owns it — hide it whoever sat in it.
+   if(v){v.speed=0;v.group.visible=false;}}
+  this.parkCollectWaypoint(pending.shop.x,pending.shop.z,pending.shop.name);
+  this.toast(`Xưởng đã nhận xe — quay lại ${pending.shop.name} để nhận tiền bán tháo.`);}
+ /** No ack within the wait window. Never drop the pending on a guess:
+  *  (1) snapshot soldUntil ~ claim time + 20min proves the sale went
+  *  through and only the ack was lost — defer-collect like an ack;
+  *  (2) otherwise re-send the claim in the SAME room, throttled — a
+  *  claim that never arrived acks/rejects for real, one that already
+  *  sold answers theft-reject missing (ignored here, no double mint);
+  *  (3) after 25min with neither, expire so selling is not blocked
+  *  forever (evidence window is gone by then either way). */
+ private resolveChopTimeout(){
+  const pending=this.pendingChop;if(!pending)return;
+  const now=Date.now();
+  const soldUntil=this.vehicleState.get(pending.id)?.soldUntil||0;
+  if(soldUntil&&Math.abs(soldUntil-((pending.sentAt||0)+20*60_000))<=180_000){
+   pending.acked=true;this.writeChopHold(pending);
+   this.deferChopCollect(pending);return;}
+  if(now-(pending.sentAt||now)>25*60_000){
+   // Hết hạn chặn bán, nhưng để lại marker ack muộn (r61): server có
+   // thể đã bán + queue ack giao lại khi vào phòng (r60), ack đó
+   // phải dựng lại được giao dịch thay vì bị bỏ qua rồi retire mất.
+   this.writeChopLate(pending);
+   this.pendingChop=null;this.clearChopHold(pending.id);
+   this.toast('Xưởng chưa xác nhận giao dịch bán tháo cũ — nếu xác nhận tới muộn, tiền vẫn được giữ tại xưởng cho bạn.');
+   this.persist();return;}
+  if(this.mode==='online'&&this.net.connected
+   &&(pending.room||'')===(this.net.code||'')
+   &&(!pending.resentAt||now-pending.resentAt>=60_000)){
+   pending.resentAt=now;this.writeChopHold(pending);
+   this.net.send({type:'interact',target:pending.id,action:'theft-chop',
+    data:{partnerDirty:pending.partnerDirty}});}
+  pending.until=performance.now()+5000;}
  private sellStolenVehicle(){
   const id=this.currentVehicle;if(!id||this.pendingChop)return false;
+  // Same escape-hatch rule as launder/hospital/clothes: the shop took
+  // the hot car (and paid dirty money) with patrol units alongside or
+  // mid-heist-escape — chopQuote only refused at wanted>=5, so a
+  // wanted-4 chase ended by selling the evidence in front of police.
+  if(this.pursuitActive||this.run?.source==='heist'){
+   this.toast('Cảnh sát đang bám/đang phi vụ — cắt đuôi xong xưởng mới nhận xe.');return false;}
   const v=this.vehicles.get(id),rec=this.theftRecord(id);
   if(!v||!rec){this.toast('Xe sở hữu hợp pháp không bán tháo được.');return false;}
   if(Math.abs(v.speed)>2.5){this.toast('Dừng hẳn xe trong sân xưởng rồi bấm E bán tháo.');return false;}
-  const shop=CHOP_SHOPS.find(s=>Math.hypot(s.x-v.group.position.x,s.z-v.group.position.z)<15);
+  const shop=CHOP_SHOPS.find(s=>Math.hypot(s.x-v.group.position.x,s.z-v.group.position.z)<15&&this.atStageLevel(s.x,s.z,v.group.position.y));
   if(!shop){this.toast('Đưa xe bẩn tới kho cảng Đông Thành hoặc xưởng hẻm Vĩnh An.');return false;}
   const left=chopCooldownLeft(this.life(),Date.now());
   if(left>0){this.toast(`Xưởng đang tản hàng, quay lại sau ${Math.ceil(left/60)} phút.`);return false;}
@@ -2070,11 +2476,19 @@ story(){const raw=(this.save as any).story;
    recentSales:this.life().chopLastAt&&Date.now()-this.life().chopLastAt<3600_000?1:0});
   if(!quote.ok){this.toast(quote.reason);return false;}
   const st=this.vehicleState.get(id);
+  // Split only with a partner who can actually receive it: a disconnected
+  // teammate's seat claim survives for reconnect, but the peerNotice
+  // carrying their half only reaches connected players — splitting with
+  // the ghost seat halved the seller's payout into the void.
   const partnerAboard=!!st&&[st.driver,st.passenger]
-   .some(p=>p&&p!==this.net.playerId);
+   .some(p=>p&&p!==this.net.playerId&&this.remote.get(p)?.connected);
   const partnerDirty=partnerAboard?Math.floor(quote.dirty/2):0;
   if(this.mode==='online'){
-   this.pendingChop={id,shop,partnerDirty,until:performance.now()+7000};
+   this.pendingChop={id,shop,partnerDirty,until:performance.now()+7000,
+    sentAt:Date.now(),room:this.net.code||''};
+   // Hold + synchronous flush BEFORE the claim leaves: a disconnect or
+   // reload in the ack window must not lose a sale the server records.
+   this.writeChopHold(this.pendingChop);this.flushPersist();
    this.net.send({type:'interact',target:id,action:'theft-chop',data:{partnerDirty}});
    this.subtitle(shop.name,'Đợi xưởng kiểm tra biển số và đồng bộ với đồng đội…',
     shop.x,shop.z);
@@ -2085,13 +2499,14 @@ story(){const raw=(this.save as any).story;
   const r=applyChopSale(this.life(),id,Date.now(),{splitWithPartner:partnerDirty>0});
   this.pendingChop=null;
   if(!r.ok){this.toast(r.reason);return false;}
+  this.clearChopHold(id);this.clearChopLate(id);
   if(this.currentVehicle===id){
-   const side=new THREE.Vector3(1.8,0,0).applyAxisAngle(UP,v?.group.rotation.y||0);
-   if(v)this.pos.copy(v.group.position).add(side);
+   if(v){const spot=this.vehicleExitSpot(v);this.pos.set(spot.x,spot.y,spot.z);}
    this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;
-   this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);
-   if(this.mode==='online')this.pendingSeat={vehicleId:null,seat:0,
-    seq:this.sendInput(true),until:performance.now()+6000};}
+   // Handshake, not a bare null + hand-rolled pendingSeat: the manual
+   // release never cleared vehicleState driver/passenger, so the sold
+   // car kept claiming our seat in every later snapshot merge.
+   this.forcedExitVehicle();}
   if(v){v.speed=0;v.group.visible=false;
    if(id.startsWith('stolen-traffic-')&&this.mode!=='online'){
     this.env.scene.remove(v.group);v.dispose();this.vehicles.delete(id);
@@ -2100,10 +2515,13 @@ story(){const raw=(this.save as any).story;
    `Xe ${rec?.plate||''} đã tháo xong. Nhận ${r.dirty.toLocaleString('vi-VN')} xu bẩn${r.partnerDirty?`, đồng đội nhận ${r.partnerDirty.toLocaleString('vi-VN')}`:''}. Tiền này phải rửa mới tiêu được.`,
    shop?.x??this.pos.x,shop?.z??this.pos.z);
   this.toast(`Bán tháo xong: +${r.dirty.toLocaleString('vi-VN')} xu bẩn · xưởng nghỉ ${Math.ceil(r.cooldownLeft/60)} phút.`);
-  this.audio.success();this.persist();return true;}
+  this.audio.success();this.persist();
+  // Ack muộn đã xác nhận của xe khác (r61) nổi lên ngay khi giao
+  // dịch này xong, không phải chờ vào lại game mới thu được.
+  this.restoreChopHold();return true;}
  private impoundStolenVehicle(id:string,notifyServer=true){
   const rec=this.theftRecord(id);const v=this.vehicles.get(id);
-  if(this.currentVehicle===id)this.currentVehicle=null;
+  if(this.currentVehicle===id)this.forcedExitVehicle();
   if(v){v.speed=0;v.group.visible=false;
    if(id.startsWith('stolen-traffic-')&&this.mode!=='online'){
     this.env.scene.remove(v.group);v.dispose();this.vehicles.delete(id);}}
@@ -2182,8 +2600,10 @@ story(){const raw=(this.save as any).story;
    this.collide(this.pos,PLAYER_RADIUS);}
   const r=applyPoliceBust(this.life(),this.money,Date.now(),id);
   this.money=r.money;
+  // Release the seat (pendingSeat handshake) BEFORE impound clears
+  // currentVehicle, or a stale snapshot reseats us in the seized car.
+  this.forcedExitVehicle();
   if(id)this.impoundStolenVehicle(id,true);
-  this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);
   this.stopPursuit(false);
   this.subtitle('Cảnh sát Vịnh Dương',
    `Bị chặn bắt.${id?' Xe bẩn bị tịch thu,':''} phạt ${r.paid.toLocaleString('vi-VN')} xu và tịch thu ${r.confiscated.toLocaleString('vi-VN')} xu bẩn.`);
@@ -2224,7 +2644,13 @@ story(){const raw=(this.save as any).story;
    const yawBefore=unit.veh.group.rotation.y;
    unit.veh.group.rotation.y+=THREE.MathUtils.clamp(dy,-dt*1.25,dt*1.25);
    unit.veh.steer=THREE.MathUtils.clamp(dy*1.6,-1,1);
-   const dist=Math.hypot(this.pos.x-p.x,this.pos.z-p.z);
+   // XZ-only nearest arrested through floors: standing on a deck/roof
+   // metres above the patrol car filled the capture meter like
+   // standing beside it. A different level is not alongside — count
+   // it as far (pressure decays, escape can complete) until the
+   // player comes back down to the unit's level.
+   const xzDist=Math.hypot(this.pos.x-p.x,this.pos.z-p.z);
+   const dist=Math.abs(this.pos.y-p.y)>3.2?Math.max(xzDist,60):xzDist;
    nearest=Math.min(nearest,dist);if(dist===nearest)nearestPos=p;
    const want=policeWantSpeed({dist,targetSpeed,wanted:l.wanted,index:i});
    unit.speed+=THREE.MathUtils.clamp(want-unit.speed,-dt*13,dt*8.5);
@@ -2238,14 +2664,16 @@ story(){const raw=(this.save as any).story;
      const bx=p.x,bz=p.z,wasDeep=this.deepWater(bx,bz,unit.veh.floorY);
      const nx=bx+Math.sin(unit.veh.group.rotation.y)*unit.speed*sdt;
      const nz=bz+Math.cos(unit.veh.group.rotation.y)*unit.speed*sdt;
-     if(!wasDeep&&this.deepWater(nx,nz,unit.veh.floorY))
+     if(!wasDeep&&this.vehicleDeepAt(nx,nz,unit.veh.group.rotation.y,
+      unit.speed,unit.veh.spec,unit.veh.floorY))
       unit.speed=Math.min(unit.speed,1.5);
      else{p.x=nx;p.z=nz;}
      p.x=THREE.MathUtils.clamp(p.x,-1150,1150);p.z=THREE.MathUtils.clamp(p.z,-1150,1150);
      unit.veh.floorY=surfaceHeight(p.x,p.z,unit.veh.floorY,VEHICLE_STEP_UP,true);
      const contact=this.resolveVehicleContacts(unit.veh);
      if(contact.staticHit||contact.pairHit)unit.speed*=.55;
-     if(contact.overlap||(!wasDeep&&this.deepWater(p.x,p.z,unit.veh.floorY))){
+     if(contact.overlap||(!wasDeep&&this.vehicleDeepAt(p.x,p.z,
+      unit.veh.group.rotation.y,unit.speed,unit.veh.spec,unit.veh.floorY))){
       p.x=bx;p.z=bz;unit.speed*=.4;
       this.clampVehicleYaw(unit.veh,yawBefore,unit.veh.group.rotation.y);
       break;}}
@@ -2293,7 +2721,7 @@ story(){const raw=(this.save as any).story;
    chopShops:CHOP_SHOPS,chopCooldownLeft:chopCooldownLeft(l,now),
    theftDone:l.theftDone,theftFailed:l.theftFailed,theftBusted:l.theftBusted,
    chopDone:l.chopDone};}
- damageHealth(n:number,why=''){if(n<=0||this.downed||!this.playing)return;const l=this.life();
+ damageHealth(n:number,why=''){if(!Number.isFinite(n)||n<=0||this.downed||!this.playing)return; /* NaN slipped past n<=0, poisoning health/save */ const l=this.life();
   l.health=Math.max(0,Math.round(l.health-n));
   if(l.health<45)l.injured=true;
   if(why)this.toast(why+' (máu '+l.health+'%)');
@@ -2302,10 +2730,34 @@ story(){const raw=(this.save as any).story;
  private syncHealth(){if(this.mode!=='online')return;const now=performance.now();
   if(now-this.healthSyncAt<1500)return;this.healthSyncAt=now;
   this.syncMech('health',String(Math.round(this.life().health))+(this.downed?':down':''));}
+ /** Forced seat release (downed / police bust / hospital wake): the
+  *  exitVehicle pendingSeat handshake, not a bare currentVehicle=null.
+  *  Without it, a snapshot generated before the server processed a
+  *  null-vehicle input (66ms snapshots vs 33ms inputs + ping) reseated
+  *  the player via applySnapshot's else-branch, later inputs then kept
+  *  claiming the seat — a downed driver kept throttle for 45s, a busted
+  *  driver drove the impounded car, and respawnHospital's wake pos was
+  *  overwritten by updateVehicleStep's pos.copy(vehicle)+seat. */
+ private forcedExitVehicle(){if(!this.currentVehicle)return;
+  const state=this.vehicleState.get(this.currentVehicle);
+  if(state){if(state.driver===this.net.playerId)state.driver=null;
+   if(state.passenger===this.net.playerId)state.passenger=null;}
+  this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);
+  if(this.mode==='online')this.pendingSeat={vehicleId:null,seat:0,
+   seq:this.sendInput(true),
+   until:performance.now()+Math.max(6000,this.net.ping*4+2500)};}
  private goDown(){if(this.downed)return;this.downed=true;this.downedT=45;this.vel.set(0,0,0);
-  this.lockpick=null;this.pendingTheft=null;this.pendingChop=null;this.stopPursuit(false);
+  // A lockpick already sent to the server (pendingTheft) and a chop
+  // awaiting its ack are confirmed transactions, not attempts: wiping
+  // them here dropped the ack when it landed during the downed
+  // window (handler found no pending), losing the car/money and
+  // leaving the stolen record stale. theftAckReady/chopAckReady
+  // already defer collection while downed; keep the pendings (and
+  // the lockpick fail/finalize need) alive for them.
+  if(!this.pendingTheft)this.lockpick=null;
+  this.stopPursuit(false);
   this.downedConfiscated=false;
-  this.currentVehicle=null;this.pendingSwap=null;this.anim='fall';
+  this.forcedExitVehicle();this.anim='fall';
   this.toast(this.mode==='online'?'Bạn đã ngất! Đồng đội tới gần bấm E để hồi sức trong 45 giây.'
    :'Bạn đã ngất! Xe cấp cứu sẽ đưa bạn tới bệnh viện.');
   this.syncMech('downed','ngat');this.audio.crash(.6);this.persist();}
@@ -2324,14 +2776,28 @@ story(){const raw=(this.save as any).story;
   this.money=r.money;
   if(r.custody)this.toast(`Bị giữ tại bệnh viện: tịch thu ${r.confiscated.toLocaleString('vi-VN')} xu bẩn, phạt truy nã.`);
   const paid=r.paid;
+  // Wake on foot even if a seat somehow survived the downed window
+  // (expired pendingSeat while disconnected): otherwise the first
+  // updateVehicleStep teleports the patient back into the car.
+  this.forcedExitVehicle();
+  // Placement ghost belongs to the home instance being left: without
+  // cancelling, housingPrompt offered 'Đặt … tại đây' on the street
+  // after waking and E was swallowed by a confirm that cannot run.
+  this.cancelPlacement();
   this.downed=false;this.downedT=0;this.downedConfiscated=false;this.inside=null;this.clearInterior();
   const spot=this.dryPoint(h); // never wake inside the building collider
   this.pos.set(spot.x,surfaceHeight(spot.x,spot.z),spot.z);this.visualY=this.pos.y;this.vel.set(0,0,0);this.grounded=true;
-  this.camera.position.set(this.pos.x,this.pos.y+3.2,this.pos.z+7);
+  this.snapCameraSouth();
   this.toast(`Tỉnh dậy tại ${h.name}. Viện phí ${paid.toLocaleString('vi-VN')} xu. Máu 70%, còn chấn thương — điều trị tiếp để hồi hẳn.`);
   this.syncMech('revive','benh-vien');this.persist();this.syncHealth();}
  revivePartner(){const pp=this.partnerPos();
-  if(this.downed||!this.partnerLife?.downed||!pp||Math.hypot(pp.x-this.pos.x,pp.z-this.pos.z)>4.5){
+  // XZ-only reach revived through floors: inside a home instance
+  // (same street x/z, y 48-76) or seated in a car alongside, the
+  // partner outside/below was revived without ever reaching them.
+  // Same Y gate tagHideSeek/nearPlace already use.
+  if(this.downed||this.inside||this.currentVehicle||!this.partnerLife?.downed||!pp
+   ||Math.hypot(pp.x-this.pos.x,pp.z-this.pos.z)>4.5
+   ||Math.abs(pp.y-this.pos.y)>3){
    this.toast('Đồng đội chưa ngất hoặc chưa đủ gần để hồi sức.');return false;}
   this.partnerLife={health:45,downed:false};this.life().revives++;
   this.syncMech('revive','hoi-suc');this.toast('Đã hồi sức cho đồng đội!');this.persist();return true;}
@@ -2340,6 +2806,21 @@ story(){const raw=(this.save as any).story;
   this.toast('Đồng đội đã hồi sức cho bạn. Máu 45%, còn chấn thương.');this.persist();}
  treatAtHospital(){const l=this.life();
   if(this.downed){this.toast('Bạn đang ngất — chờ đồng đội hồi sức hoặc cấp cứu đưa tới bệnh viện.');return false;}
+  // Same escape-hatch rule as launder/payMarketDebt: a full heal at the
+  // hospital door mid-pursuit / mid-heist-escape (runPrompt returns null
+  // on checkpoint stages, so E fell through to this) erased the chase's
+  // injury pressure without ever cutting the tail.
+  if(this.pursuitActive||this.run?.source==='heist'){
+   this.toast('Đang bị cảnh sát bám/đang phi vụ — cắt đuôi xong mới điều trị được.');return false;}
+  // Treatment happens at a hospital (the E prompt's 5m, widened to a
+  // generous forecourt radius like the other place transactions):
+  // the method itself healed to 100% from anywhere — mid-pursuit,
+  // mid-heist, inside a home instance sharing the street x/z.
+  const hosp=[...HOSPITALS].sort((a,b)=>Math.hypot(a.x-this.pos.x,a.z-this.pos.z)-Math.hypot(b.x-this.pos.x,b.z-this.pos.z))[0];
+  if(!hosp||!this.nearPlace(hosp.x,hosp.z,18)){
+   if(hosp){this.setWaypoint(hosp.x,hosp.z,hosp.name,false);
+    this.toast(`Điều trị trực tiếp tại ${hosp.name} (cách ${Math.round(Math.hypot(hosp.x-this.pos.x,hosp.z-this.pos.z))} m, đã đặt điểm đến).`);}
+   return false;}
   const r=applyTreatment(l,this.money);this.money=r.money;
   if(r.ok&&r.paid===0){this.toast(r.reason);return true;}
   if(!r.ok){this.toast(r.reason+(r.healed>0
@@ -2360,10 +2841,10 @@ story(){const raw=(this.save as any).story;
   // new item is a shop transaction — no instant disguise delivery to a
   // pursuit/heist across town. Far tap = waypoint to the shop.
   if(!l.wardrobe.includes(id)){
-   if(this.downed||this.pursuitActive){
-    this.toast('Đang ngất/bị cảnh sát bám — không mua đồ mới được lúc này.');return false;}
+   if(this.downed||this.pursuitActive||this.run?.source==='heist'){
+    this.toast('Đang ngất/bị cảnh sát bám/đang phi vụ — không mua đồ mới được lúc này.');return false;}
    if(!this.nearPlace(CLOTHING_SHOP.x,CLOTHING_SHOP.z,CLOTHING_SHOP_RADIUS)){
-    this.setWaypoint(CLOTHING_SHOP.x,CLOTHING_SHOP.z,CLOTHING_SHOP.name);
+    this.setWaypoint(CLOTHING_SHOP.x,CLOTHING_SHOP.z,CLOTHING_SHOP.name,false);
     this.toast(`Mua đồ mới tại ${CLOTHING_SHOP.name} (cách ${Math.round(Math.hypot(CLOTHING_SHOP.x-this.pos.x,CLOTHING_SHOP.z-this.pos.z))} m, đã đặt điểm đến). Đồ đã có thì mặc ở đâu cũng được.`);return false;}}
   // debtFavor help-market promises 'Chợ giảm giá đồ cho bạn từ nay' —
   // that discount must exist; the preserve-market discount likewise
@@ -2377,6 +2858,11 @@ story(){const raw=(this.save as any).story;
   this.money=r.money;this.persist();
   this.toast(`Đã mua ${item.name}. Đang mặc thử ngay.`);return this.wearClothing(id);}
  wearClothing(id:string){const item=CLOTHING.find(c=>c.id===id);const l=this.life();
+  // Single-item wear was the odd path out: preset + customize already
+  // refuse downed/pursuit/heist, but the wardrobe list still swapped
+  // the outfit instantly in all three (unconscious included).
+  if(this.playing&&(this.downed||this.pursuitActive||this.run?.source==='heist')){
+   this.toast('Đang ngất/bị cảnh sát bám/đang phi vụ — cắt đuôi và tỉnh lại rồi mới thay đồ được.');return false;}
   const r=wearClothingRule(l,id,Date.now(),{coolWanted:!this.pursuitActive&&!this.downed});
   if(!r.ok||!item){this.toast(r.reason);return false;}
   this.setAppearance({...this.appearance,...item.patch} as Appearance);
@@ -2391,18 +2877,233 @@ story(){const raw=(this.save as any).story;
   l.presets.push({name:clean,items:[...l.worn],appearance:{...this.appearance}});
   l.presets=l.presets.slice(-6);
   this.toast('Đã lưu bộ trang phục: '+clean);this.persist();return true;}
- applyOutfitPreset(name:string){const l=this.life();const preset=l.presets.find(p=>p.name===name);
+ applyOutfitPreset(name:string){
+  // A preset swaps every slot at once: mid-pursuit / mid-heist /
+  // while downed it was an instant full disguise change from the
+  // phone, stronger than the single-item wearClothing path whose
+  // wanted-cooling is already denied under pursuit.
+  if(this.downed||this.pursuitActive||this.run?.source==='heist'){
+   this.toast('Đang ngất/bị cảnh sát bám/đang phi vụ — cắt đuôi và tỉnh lại rồi mới thay cả bộ trang phục được.');return false;}
+  const l=this.life();const preset=l.presets.find(p=>p.name===name);
   if(!preset){this.toast('Không có bộ trang phục này.');return false;}
+  const wornBefore=new Set(l.worn);
   l.worn=preset.items.filter(id=>l.wardrobe.includes(id));
   this.setAppearance(outfitPresetAppearance(this.appearance,preset,l.wardrobe));
-  this.toast('Đã mặc bộ trang phục: '+name);this.persist();return true;}
+  this.toast('Đã mặc bộ trang phục: '+name);
+  // Same disguise cooling as wearing one item (wearClothingRule):
+  // swapping the whole outfit for a newly-worn disguise>=2 piece kept
+  // wanted untouched and never stamped the cooldown, so the preset
+  // path silently denied the benefit the item desc promises. Guard
+  // above already excludes downed/pursuit/heist, matching coolWanted.
+  const nowMs=Date.now();
+  if(!Number.isFinite(l.wantedCoolAt)||l.wantedCoolAt<0)l.wantedCoolAt=0;
+  if(l.wantedCoolAt>nowMs)l.wantedCoolAt=l.wantedCoolAt-nowMs>WANTED_COOL_COOLDOWN_MS
+   ?nowMs-WANTED_COOL_COOLDOWN_MS:nowMs;
+  const changedDisguise=l.worn.some(id=>!wornBefore.has(id)
+   &&(CLOTHING.find(c=>c.id===id)?.disguise??0)>=2);
+  if(changedDisguise&&Number.isFinite(l.wanted)&&l.wanted>0
+   &&nowMs-l.wantedCoolAt>=WANTED_COOL_COOLDOWN_MS){
+   l.wanted=Math.max(0,Math.round(l.wanted)-1);l.wantedAt=nowMs;l.wantedCoolAt=nowMs;
+   this.toast(`Đổi trang phục kín đáo: truy nã giảm còn ${l.wanted}★.`);}
+  this.persist();return true;}
  buyJobEquipment(jobId:string){const job=JOBS.find(j=>j.id===jobId);if(!job)return false;
+  // Buying the 40%-damage-reduction kit mid-run of that same job (or
+  // while unconscious) applied it to the cargo already in hand.
+  if(this.downed||this.pursuitActive||this.run?.source==='heist'||this.run?.jobId===jobId){
+   this.toast(this.downed?'Bạn đang ngất — tỉnh lại rồi mới mua trang bị được.'
+    :this.pursuitActive||this.run?.source==='heist'?'Đang bị cảnh sát bám/đang phi vụ — cắt đuôi xong mới mua trang bị được.'
+    :'Đang làm nghề này — xong chuyến rồi mua trang bị cho chuyến sau.');return false;}
   const rec=this.records();const key='equip:'+jobId;
-  if(rec[key]){this.toast('Đã có trang bị nghề '+job.name+' (giảm hư hại hàng/khách 40%).');return true;}
+  // Benefit text must match the mechanic that actually reads the kit:
+  // damageIntegrity only ever fires on fragile/taxi/transport/speedCap/
+  // carrying stages, so photo/tour/fishing/lost/repair kits were 1.200 xu
+  // for nothing while the toast promised 40% less damage. Those five now
+  // get the same 40% inside their own mechanic (see jobEquipped uses).
+  const benefit=({
+   repair:'vùng xanh sửa xe rộng hơn 40%',
+   photo:'góc căn khung dễ đạt hơn 40%',
+   tour:'điểm kể chuyện xong nhanh hơn, khách chịu đựng tốt hơn 40%',
+   fishing:'cá cắn chờ lâu hơn 40%, dây đứt chậm hơn 40%',
+   lost:'vùng tìm rộng hơn 40%, đào/tìm nhanh hơn',
+  } as Record<string,string>)[jobId]||'hư hại hàng/khách giảm 40%';
+  if(rec[key]){this.toast('Đã có trang bị nghề '+job.name+' ('+benefit+').');return true;}
   const cost=1200;if(this.money<cost){this.toast(`Trang bị nghề ${job.name} giá ${cost.toLocaleString('vi-VN')} xu.`);return false;}
   this.money-=cost;rec[key]={at:Date.now()};
-  this.toast(`Đã mua trang bị nghề ${job.name}: hư hại khi làm nghề giảm 40%.`);this.persist();return true;}
+  this.toast(`Đã mua trang bị nghề ${job.name}: ${benefit}.`);this.persist();return true;}
  jobEquipment(){return JOBS.filter(j=>this.records()['equip:'+j.id]).map(j=>j.id);}
+ /** Kit applies only to its own job's run — never to minigame/campaign
+  *  stages that reuse the same mechanic (photo/fishing/sequence/hunt). */
+ private jobEquipped(jobId:string){
+  return this.run?.jobId===jobId&&!!this.records()['equip:'+jobId];}
+ /** Job level finally read somewhere (r40C noted nothing consumed
+  *  save.jobs.level): +2% job reward per level above 1, capped +10%
+  *  at level 6. Measured against the r39 repeat-farm cap: the best
+  *  repeat tier (side-rescue-6) pays 3.024 xu/h at its 600s cooldown,
+  *  so +10% here stacked with the +10% oldTown rebuild bonus is
+  *  3.659/h — still under the 4.200/h cap. Money only, so it never
+  *  stacks with the equipment kit's 40% mechanic tolerance. */
+ jobLevelBonusPct(jobId:string){
+  const raw=this.save.jobs?.[jobId]?.level;
+  const level=Number.isFinite(raw)?Math.max(1,Math.min(99,Math.floor(raw))):1;
+  return Math.min(10,(level-1)*2);}
+ // ---- Heist partner split, client side (server mirror round 41) ----
+ // The server emits §M|heist-split|bank|share|attempt|server to the
+ // partner (queued for a held offline seat) and §M|heist-split-ack to
+ // the runner, whose settle already credited the FULL dirty take —
+ // crediting the partner without deducting the runner would mint
+ // +50%. So an online runner with a partner seat holds the share back
+ // at settle (pending record persisted + flushed synchronously before
+ // the claim is sent, so a reload in between cannot resurrect the full
+ // take while the partner still gets paid), the ack confirms the hold,
+ // and a reject refunds it — except 'duplicate', which means the
+ // server already split that attempt (ack lost) and the partner has
+ // the money, so the hold must stay deducted. Reject notices carry no
+ // attempt/share (server format), so they resolve the oldest pending
+ // hold for that bank. Solo/offline and online-alone keep full payout.
+ // Storage shapes must survive sanitizeRecords on reload (systems.ts):
+ // array entries and unknown object fields are dropped there, which
+ // would erase the pending hold (ack after reload deducts twice) and
+ // the credit marker. So: seen = 'claim:heist-split:<attempt>'
+ // timestamp numbers (claim: keys are retention-prioritized), pending
+ // = one plain object per attempt using only fields the sanitizer
+ // keeps — best=share held, count=total dirty claimed,
+ // completions=bank index+1, at=held since, lastAt=last claim resend,
+ // rank=room code (<=8 chars).
+ private heistSplitSeen(attempt:string){
+  return !!this.records()['claim:heist-split:'+attempt];}
+ private markHeistSplitSeen(attempt:string){
+  const rec=this.records();
+  rec['claim:heist-split:'+attempt]=Date.now();
+  const keys=Object.keys(rec)
+   .filter(k=>k.startsWith('claim:heist-split:'))
+   .sort((a,b)=>(rec[a]||0)-(rec[b]||0));
+  for(const k of keys.slice(0,Math.max(0,keys.length-64)))delete rec[k];}
+ private heistSplitPending():any[]{
+  const out:any[]=[];
+  for(const [k,v] of Object.entries(this.records())){
+   if(!k.startsWith('heist-split-hold:')||!v||typeof v!=='object')continue;
+   const attempt=k.slice('heist-split-hold:'.length);
+   const bank=BANKS[Math.floor(v.completions)-1]
+    ||BANKS.find(b=>attempt.startsWith('heist-'+b.id+'-'));
+   if(!bank||!/^[A-Za-z0-9-]{1,80}$/.test(attempt))continue;
+   const share=Math.floor(v.best),dirtyClaim=Math.floor(v.count);
+   if(!(share>0)||!(dirtyClaim>0))continue;
+   out.push({attempt,bankId:bank.id,share,dirty:dirtyClaim,
+    room:typeof v.rank==='string'?v.rank:'',
+    at:Number.isFinite(v.at)?v.at:0,
+    resentAt:Number.isFinite(v.lastAt)?v.lastAt:0});}
+  return out.sort((a,b)=>a.at-b.at).slice(-8);}
+ private setHeistSplitPending(list:any[]){
+  const rec=this.records();
+  for(const k of Object.keys(rec))
+   if(k.startsWith('heist-split-hold:'))delete rec[k];
+  for(const p of list.slice(-8))
+   rec['heist-split-hold:'+p.attempt]={best:p.share,count:p.dirty,
+    completions:BANKS.findIndex(b=>b.id===p.bankId)+1,
+    at:p.at||Date.now(),lastAt:p.resentAt||0,
+    rank:String(p.room||'').slice(0,8)};}
+ /** A partner seat exists server-side (connected or held offline —
+  *  the split queues for the seat either way, unlike the chop relay). */
+ private partnerSeatPresent(){return this.mode==='online'
+  &&(!!this.snapshot?.players?.some(p=>p.id!==this.net.playerId)
+   ||this.remote.size>0);}
+ /** Hold the partner share back at heist settle; returns xu held. */
+ private holdHeistSplit(bank:BankDef,attemptId:string,dirty:number){
+  if(!this.partnerSeatPresent())return 0;
+  const attempt=String(attemptId||'');
+  if(!/^[A-Za-z0-9-]{1,80}$/.test(attempt)
+   ||this.heistSplitSeen(attempt))return 0;
+  // Same formula the server settles: floor(min(dirty,payout)/2).
+  const share=Math.floor(Math.min(dirty,bank.payout)/2);
+  if(share<=0)return 0;
+  const l=this.life();
+  const held=Math.min(share,Math.max(0,Math.floor(l.dirtyMoney)||0));
+  if(held<=0)return 0;
+  l.dirtyMoney-=held;
+  const pending=this.heistSplitPending()
+   .filter(p=>p.attempt!==attempt);
+  pending.push({attempt,bankId:bank.id,share:held,dirty,
+   room:this.net.code||'',at:Date.now()});
+  this.setHeistSplitPending(pending);
+  // Synchronous flush BEFORE the heist-done claim leaves: the deferred
+  // persist would let a fast reload restore the full take from disk
+  // while the server still pays the partner (mint).
+  this.flushPersist();
+  return held;}
+ private handleHeistSplitNotice(event:string,parts:string[]){
+  const bank=BANKS.find(b=>b.id===parts[2]);
+  if(!bank)return;
+  const l=this.life();
+  if(event==='heist-split-reject'){
+   const why=parts[3]||'';
+   const pending=this.heistSplitPending();
+   const idx=pending.findIndex(p=>p.bankId===bank.id);
+   if(idx<0)return; // nothing held for this bank: nothing to resolve
+   const [hold]=pending.splice(idx,1);
+   this.setHeistSplitPending(pending);
+   if(why==='duplicate'){
+    // Already split server-side; partner has the money. Keep the
+    // deduction and mark resolved so a late ack cannot deduct again.
+    this.markHeistSplitSeen(hold.attempt);
+    this.toast(`Đã chia cho đồng đội ${hold.share.toLocaleString('vi-VN')} xu bẩn từ phi vụ ${bank.name}.`);
+   }else{
+    l.dirtyMoney=Math.min(10_000_000,Math.max(0,l.dirtyMoney)+hold.share);
+    const reason=why==='no-partner'?'không có đồng đội trong phòng'
+     :why==='cooldown'?'ngân hàng đang tăng cường an ninh sau vụ trước'
+     :'máy chủ không xác nhận được phi vụ';
+    this.toast(`Chưa chia được tiền phi vụ (${reason}) — phần giữ lại ${hold.share.toLocaleString('vi-VN')} xu bẩn đã hoàn vào ví của bạn.`);
+    // Not marked seen: if an ack for this attempt still arrives, the
+    // partner really was paid and the ack path deducts then.
+   }
+   this.flushPersist();return;}
+  const shareRaw=Number(parts[3]);
+  const attempt=parts[4]||'';
+  if(!Number.isInteger(shareRaw)||shareRaw<=0
+   ||!/^[A-Za-z0-9-]{1,80}$/.test(attempt))return;
+  // Mirror the server cap; a larger claim can only be forged/corrupt.
+  const share=Math.min(shareRaw,Math.floor(bank.payout/2));
+  if(this.heistSplitSeen(attempt))return; // exactly once
+  if(event==='heist-split'){
+   // We are the runner for this attempt, never its partner.
+   if(this.heistSplitPending().some(p=>p.attempt===attempt))return;
+   l.dirtyMoney=Math.min(10_000_000,Math.max(0,l.dirtyMoney)+share);
+   this.markHeistSplitSeen(attempt);
+   this.flushPersist();
+   this.toast(`Đồng đội chia phi vụ ${bank.name}: +${share.toLocaleString('vi-VN')} xu bẩn là phần của bạn. Rửa tiền ở đầu mối mới tiêu được.`);
+   return;}
+  // heist-split-ack: reconcile what the server split against what we
+  // held at settle (normally identical). No hold (partner seat was
+  // unknown at settle) deducts now, clamped so the dirty wallet never
+  // goes negative.
+  const pending=this.heistSplitPending();
+  const idx=pending.findIndex(p=>p.attempt===attempt);
+  const held=idx>=0?pending[idx].share:0;
+  if(idx>=0){pending.splice(idx,1);this.setHeistSplitPending(pending);}
+  const diff=share-held;
+  if(diff>0)l.dirtyMoney=Math.max(0,l.dirtyMoney-diff);
+  else if(diff<0)l.dirtyMoney=Math.min(10_000_000,
+   Math.max(0,l.dirtyMoney)-diff);
+  this.markHeistSplitSeen(attempt);
+  this.flushPersist();
+  this.toast(`Đã chia cho đồng đội ${share.toLocaleString('vi-VN')} xu bẩn từ phi vụ ${bank.name} — phần của bạn giữ nguyên số còn lại.`);}
+ /** A pending hold with no ack/reject for 20s+ means the claim or the
+  *  ack was lost (disconnect/reload): re-send the structured claim so
+  *  the server resolves it (ack = split now, duplicate = split
+  *  already, other reject = refund). Only in the SAME room — claiming
+  *  in a new room would reject no-start and refund while the original
+  *  partner may already have been paid. Throttled per hold. */
+ resendHeistSplitClaims(now=Date.now()){
+  if(this.mode!=='online'||!this.net.connected||!this.net.playerId)return;
+  const pending=this.heistSplitPending();let changed=false;
+  for(const hold of pending){
+   if((hold.room||'')!==(this.net.code||''))continue;
+   if(now-(hold.at||0)<20_000)continue;
+   if(hold.resentAt&&now-hold.resentAt<60_000)continue;
+   hold.resentAt=now;changed=true;
+   this.net.send({type:'interact',target:hold.bankId,
+    action:'heist-claim',data:{attemptId:hold.attempt,dirty:hold.dirty}});}
+  if(changed){this.setHeistSplitPending(pending);this.persist();}}
+ private heistSplitCheckAt=0;
  launderMoney(){const l=this.life();
   // Phone laundering is a convenience, not an escape hatch: converting
   // dirty money mid-pursuit / mid-heist-escape dodged confiscation.
@@ -2412,7 +3113,7 @@ story(){const raw=(this.save as any).story;
   // to the nearest contact, it does not convert dirty money remotely.
   const contact=nearestLaunderPoint(this.pos);
   if(!this.nearPlace(contact.x,contact.z,LAUNDER_RADIUS)){
-   this.setWaypoint(contact.x,contact.z,contact.label);
+   this.setWaypoint(contact.x,contact.z,contact.label,false);
    this.toast(`Rửa tiền trực tiếp tại ${contact.label} (cách ${Math.round(contact.distance)} m, đã đặt điểm đến).`);return false;}
   const q=applyLaunder(l,Date.now());
   if(!q.ok){this.toast(q.reason);return false;}
@@ -2422,14 +3123,20 @@ story(){const raw=(this.save as any).story;
  private lifePrompt(){if(this.inside||this.currentVehicle)return null;
   if(this.downed)return {kind:'life',action:'none',label:'Bạn đang ngất — chờ đồng đội hoặc cấp cứu…'};
   const pp=this.partnerPos();
-  if(this.partnerLife?.downed&&pp&&Math.hypot(pp.x-this.pos.x,pp.z-this.pos.z)<4.5)
+  if(this.partnerLife?.downed&&pp&&Math.hypot(pp.x-this.pos.x,pp.z-this.pos.z)<4.5
+   &&Math.abs(pp.y-this.pos.y)<3)
    return {kind:'life',action:'revive',label:'Hồi sức cho đồng đội (E)'};
   // XZ-only checks leaked through roofs/floors (treat/plan from the
   // podium above the point): require roughly the point's own level.
   const near=(x:number,z:number,r:number)=>Math.hypot(x-this.pos.x,z-this.pos.z)<r
    &&Math.abs(this.pos.y-surfaceHeight(x,z))<2.6;
-  for(const h of HOSPITALS)if(near(h.x,h.z,5))
-   return {kind:'life',action:'hospital',label:`Điều trị tại ${h.name} (E)`};
+  // Full health + no injury: treatment is a no-op toast, yet the
+  // prompt outranked NPC/place prompts and ate every E press near
+  // the hospital door (r37C report). Only offer it when it can act.
+  const l0=this.life();
+  if(!this.pursuitActive&&this.run?.source!=='heist')
+   for(const h of HOSPITALS)if(near(h.x,h.z,5)&&(l0.health<100||l0.injured))
+    return {kind:'life',action:'hospital',label:`Điều trị tại ${h.name} (E)`};
   if(near(CLOTHING_SHOP.x,CLOTHING_SHOP.z,5))
    return {kind:'life',action:'shop',label:`${CLOTHING_SHOP.name} — E: mở app Thời trang trên LUMA`};
   // No prompt for an action E would refuse outright: planning a heist
@@ -2461,7 +3168,7 @@ story(){const raw=(this.save as any).story;
   // Planning happens near the bank (scouting radius), not from the phone
   // across the map: a far tap only routes you there.
   if(!this.nearPlace(bank.x,bank.z,HEIST_PLAN_RADIUS)){
-   this.setWaypoint(bank.x,bank.z,bank.name);
+   this.setWaypoint(bank.x,bank.z,bank.name,false);
    this.toast(`Tới gần ${bank.name} để lên kế hoạch phi vụ (cách ${Math.round(Math.hypot(bank.x-this.pos.x,bank.z-this.pos.z))} m, đã đặt điểm đến).`);return false;}
   if(this.currentVehicle){const v=this.vehicles.get(this.currentVehicle);
    if(v&&Math.abs(v.speed)>7){this.toast('Giảm tốc và xuống xe trước khi lên kế hoạch phi vụ.');return false;}
@@ -2586,6 +3293,12 @@ story(){const raw=(this.save as any).story;
    this.toast('Xe đang khóa — giữ E để bẻ khóa, F chỉ lên xe đã mở/sở hữu.');
   return false;}
  enterVehicle(id:string){const v=this.vehicles.get(id);if(!v)return;
+  // Seat entry is a state transition, not just an F-key action: while
+  // downed / inside a home instance / already seated it left the old
+  // vehicle's driver claim stale online and dragged the interior
+  // instance out to the street car. Callers (F/interact/theft-ack)
+  // already gate these; the transition itself must too.
+  if(this.downed||this.inside||this.currentVehicle)return;
   // vehicleOk is a rule, not just par-time math: a foot-delivery / hunt
   // carry (vehicleOk falsy) cannot be driven; vehicleOk cargo can.
   if(this.run?.carrying&&this.run.stage?.vehicleOk!==true){
@@ -2596,20 +3309,43 @@ story(){const raw=(this.save as any).story;
      &&!state?.driver){
    this.toast(`Xe của người dân đang khóa. Đứng cạnh xe và giữ E để bẻ khóa — còi/chủ xe/cảnh sát là rủi ro thật.`);
    return;}
-  if(this.isHotVehicle(id)){this.theftRecord(id);
-   if(state?.driver&&state.driver!==this.net.playerId)
-    this.setWanted(Math.max(this.life().wanted,2));
-   this.startPursuit('hot');}
   const driverOther=state?.driver&&state.driver!==this.net.playerId,passOther=state?.passenger&&state.passenger!==this.net.playerId;
   if(driverOther&&passOther){this.toast('Phương tiện đã đủ 2 người.');return;}
   if(driverOther){if(v.spec.seats<2){this.toast(`${v.spec.name} chỉ có 1 chỗ ngồi.`);return;}seat=1;}
+  // Hot-vehicle consequences only once a seat is actually taken: trying
+  // to board a full / 1-seat hot bike the partner was riding raised
+  // wanted + started a pursuit for a ride that never happened.
+  if(this.isHotVehicle(id)){this.theftRecord(id);
+   if(driverOther)this.setWanted(Math.max(this.life().wanted,2));
+   this.startPursuit('hot');}
   this.currentVehicle=id;this.seat=seat;this.audio.door(true);
   if(state&&this.mode==='online'){if(seat===0)state.driver=this.net.playerId;else state.passenger=this.net.playerId;}
   this.toast(seat===0?`Bạn lái ${v.spec.name}. WASD lái, Space phanh tay, F xuống xe.`:`Bạn ngồi ghế phụ trên ${v.spec.name}.`);
   if(this.mode==='online')this.pendingSeat={vehicleId:id,seat,seq:this.sendInput(true),until:performance.now()+Math.max(6000,this.net.ping*4+2500)};}
+ /** Where stepping out lands: the default +x side unless that side is a
+  *  wall, deep water or a drop off the deck/pier edge — parking tight
+  *  against a building or on a bridge used to place the player inside
+  *  the collider or off the edge while the other side was clear. Boat
+  *  exits prefer a dry pier side but may still swim. */
+ private vehicleExitSpot(v:Vehicle){
+  const yaw=v.group.rotation.y,base=v.group.position;
+  const len=collisionDims(v.spec).length;
+  const offsets=[[1.6,0],[-1.6,0],[0,len/2+.8],[0,-len/2-.8]];
+  let best:{x:number;y:number;z:number}|null=null,bestScore=Infinity;
+  for(const [ox,oz] of offsets){
+   const off=new THREE.Vector3(ox,0,oz).applyAxisAngle(UP,yaw);
+   const x=base.x+off.x,z=base.z+off.z;
+   const y=surfaceHeight(x,z,base.y);
+   let score=0;
+   if(insideAnyCollider(x,z,.42,this.colliders.query(x,z,6),y))score+=4;
+   if(v.spec.kind==='boat'){if(this.isWater(x,z)&&y<.3)score+=1;}
+   else if(this.deepWater(x,z,base.y))score+=4;
+   if(base.y-y>2.6)score+=4;else if(base.y-y>1)score+=1;
+   if(score<bestScore){bestScore=score;best={x,y,z};if(!score)break;}}
+  return best!;}
  exitVehicle(){if(!this.currentVehicle)return;const v=this.vehicles.get(this.currentVehicle);if(!v){this.currentVehicle=null;return;}if(Math.abs(v.speed)>7){this.toast('Hãy giảm tốc trước khi xuống xe.');return;}
   this.syncStolenPositions();
-  const side=new THREE.Vector3(1.6,0,0).applyAxisAngle(UP,v.group.rotation.y);this.pos.copy(v.group.position).add(side);this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;
+  const spot=this.vehicleExitSpot(v);this.pos.set(spot.x,spot.y,spot.z);this.visualY=this.pos.y;
   const state=this.vehicleState.get(this.currentVehicle);
   if(state){if(state.driver===this.net.playerId)state.driver=null;if(state.passenger===this.net.playerId)state.passenger=null;}
   v.updateVisual(0,false,false); // parked car must not keep 2 SpotLights in every shader
@@ -2638,10 +3374,15 @@ story(){const raw=(this.save as any).story;
   *  buyVehicle so a purchase is never charged for a delivery that then
   *  fails (inside a house / downed / pursuit / heist), and an owned-car
   *  summon that fails no longer reports success and closes the garage. */
+ /** Plummeting (not a hop): phone teleport/delivery must not erase
+  *  a fall — open LUMA mid-plummet, teleport home or have a car
+  *  delivered below, and fall damage never lands. */
+ private fallingFast(){return !this.grounded&&this.vel.y<-5;}
  private summonBlocker(kind:VehicleKind):string|null{
   if(!VEHICLES[kind])return 'Loại xe không hợp lệ.';
   if(this.inside)return 'Ra ngoài nhà trước khi triệu hồi xe.';
   if(this.currentVehicle)return 'Xuống phương tiện hiện tại trước khi mua/triệu hồi xe khác.';
+  if(this.fallingFast())return 'Đang rơi — tiếp đất rồi mới mua/triệu hồi xe được.';
   if(this.downed||this.pursuitActive||this.run?.source==='heist')
    return 'Đang ngất/bị cảnh sát bám/đang phi vụ — không triệu hồi xe thoát thân được.';
   // Mid-run summon is a teleporting escape/vehicle: only stages that
@@ -2721,7 +3462,33 @@ story(){const raw=(this.save as any).story;
   v.group.rotation.y=boatSpot?boatSpot.yaw:this.yaw;v.speed=0;v.steer=0;
   if(cfg){v.setAppearance(cfg.color,cfg.plate);v.upgrades={...cfg.upgrades};}
   this.toast(this.mode==='online'?`${v.spec.name} chưa đồng bộ với phòng (máy chủ chưa có xe này), đồng đội sẽ không thấy xe.`:`${v.spec.name} đã sẵn sàng gần bạn.`);return id;}
+ /** Upgrade price by vehicle price tier (was a flat 900+700/level: a
+  *  450-xu bicycle cost 11.500 per category to max, a 260.000 supercar
+  *  the same). The 25-50k tier keeps the old flat price as the economy
+  *  anchor (sedan/hatchback/truck unchanged); full 0->5 per category:
+  *  bicycle 1.400, motorbike 4.750, dirtbike 7.750, sedan 11.500,
+  *  SUV/boat 17.000, sportscar 27.000, supercar 41.000. Public so the
+  *  garage UI can label the same number customizeVehicle charges. */
+ vehicleUpgradeCost(kind:VehicleKind,cur:number):number{
+  const price=VEHICLES[kind]?.price||0;
+  const [base,step]=price<1000?[120,80]:price<10000?[350,250]
+   :price<25000?[650,450]:price<50000?[900,700]:price<100000?[1400,1000]
+   :price<200000?[2200,1600]:[3400,2400];
+  return base+step*Math.max(0,Math.min(4,Math.floor(cur)||0));}
  customizeVehicle(kind:VehicleKind,color:string,plate:string,upgrade?:string):boolean{
+  // Garage is reachable anywhere, so it needs the summon guards: an
+  // engine/brake/tire upgrade bought mid-pursuit, mid-heist-escape or
+  // mid-race applied to the live vehicle instantly (entry.upgrades
+  // below) — a faster escape car / race car from a paused modal.
+  // Same fallingFast pattern as summon/goHome: a suspension upgrade
+  // bought mid-plummet applies to the live vehicle instantly and cuts
+  // the landing crash damage (8%/level) before touchdown.
+  if(this.fallingFast()){this.toast('Đang rơi — tiếp đất rồi mới vào gara độ xe được.');return false;}
+  if(this.downed||this.pursuitActive||this.run?.source==='heist'
+   ||(upgrade&&this.run)){
+   this.toast(upgrade&&this.run&&!this.downed&&!this.pursuitActive
+    ?'Đang làm việc — xong hoặc bỏ (G) rồi mới nâng cấp xe được.'
+    :'Đang ngất/bị cảnh sát bám/đang phi vụ — cắt đuôi xong mới vào gara được.');return false;}
   if(!VEHICLES[kind]||!canUseLegalGarage(this.life(),'owned-'+kind,kind,this.save.ownedVehicles)){
    this.toast('Gara hợp pháp chỉ nhận xe bạn sở hữu. Xe bẩn không lưu, không độ, không đổi biển tại gara.');
    return false;}
@@ -2734,9 +3501,13 @@ story(){const raw=(this.save as any).story;
   let cost=0;
   if(upgrade){
    if(!UP_NAME[upgrade]){this.toast('Hạng mục nâng cấp không hợp lệ.');return false;}
+   // A boat has no tires and the boat branch of vehicleTurnRateRaw
+   // ignores grip entirely: a tire level here was money for nothing.
+   if(kind==='boat'&&upgrade==='tire'){
+    this.toast('Thuyền không có lốp để nâng — nâng động cơ, phanh hoặc giảm xóc thay vào đó.');return false;}
    const cur=cfg.upgrades[upgrade]||0;
    if(cur>=5){this.toast(`Nâng cấp ${UP_NAME[upgrade]} đã tối đa cấp 5.`);return false;}
-   cost=900+cur*700;
+   cost=this.vehicleUpgradeCost(kind,cur);
    if(this.money<cost){this.toast(`Chưa đủ tiền nâng cấp ${UP_NAME[upgrade]} (cần ${cost.toLocaleString('vi-VN')} xu).`);return false;}}
   cfg.color=/^#[0-9a-fA-F]{6}$/.test(color||'')?color.toLowerCase():(cfg.color||VEHICLES[kind].color);
   cfg.plate=normalizePlate(plate)||cfg.plate||'VD-2026';
@@ -2755,7 +3526,24 @@ story(){const raw=(this.save as any).story;
   if(this.mode!=='online'||!this.coopMission)this.mission=this.campaignMission;}
  // Reaching the campaign target now *starts* the mission's real mechanic;
  // the chapter only advances when the run is completed (completeCampaign).
- private advanceLocalMission(manual=false){if(this.mode==='online'){this.net.send({type:'interact',target:'mission',action:'mission'});}
+ private advanceLocalMission(manual=false){
+  // Auto-start polls every frame on the target: while downed there,
+  // startRun's guard rejected the run but this still emitted the
+  // mission dialogue (re-queued after each subtitle expiry), the
+  // downed toast, and an online mission interact per frame for the
+  // whole 45s. Unconscious = no mission start attempt at all; the
+  // ambulance/revive path resumes normal auto-start afterwards.
+  if(this.downed)return;
+  // Same auto-poll hazard while lockpicking on the campaign target:
+  // startRun now refuses, but the dialogue + online interact would
+  // re-fire every frame until the lockpick ends.
+  if(this.lockpick||this.pendingTheft)return;
+  // Auto-start is an invitation, not a hijack (same rule as world
+  // events' eventFree): driving through the target as a passenger, or
+  // fleeing a pursuit across it, must not seize the objective and
+  // open mission dialogue mid-chase. Manual E stays the player's call.
+  if(!manual&&(this.pursuitActive||this.currentVehicle))return;
+  if(this.mode==='online'){this.net.send({type:'interact',target:'mission',action:'mission'});}
   const idx=Math.max(0,Math.min(Math.floor(this.save.campaign?.mission||0),CAMPAIGN.length-1));const m=CAMPAIGN[idx];if(!m)return;
   if(this.run){if(manual)this.toast('Đang làm: '+this.run.title+' — xong hoặc bỏ (phím G) rồi quay lại.');return;}
   // Auto-start must not re-fire a completed mission the player is still
@@ -2772,8 +3560,13 @@ story(){const raw=(this.save as any).story;
    text:(beat?beat.before+'\n\n':'')+m.npc+': "'+m.dialogue+'"',kind:'mission'});
   this.startRun(this.campaignRunDef(m,idx));}
  private completeCampaign(m:any,idx:number){const first=!this.save.completed.includes(m.id);
-  if(first){this.save.completed.push(m.id);
-   const st=this.story();
+  if(first)this.save.completed.push(m.id);
+  // Beat applies exactly once (applyStoryBeat dedupes by beatsSeen),
+  // independent of first-clear: a save/snapshot that already lists the
+  // mission completed without its beat seen (pre-story save, merged
+  // completed) lost the clue/keepsake/rel forever — replaying paid 0
+  // and still never applied it. Reward stays first-clear only.
+  {const st=this.story();
    const beat=applyStoryBeat(st,m.id);
    const isFinale=idx>=CAMPAIGN.length-1;
    if(beat.applied){
@@ -2783,8 +3576,8 @@ story(){const raw=(this.save as any).story;
     // instead of being overwritten by it in the same modal.
     if(!isFinale)this.events.emit('dialogue',{name:'Vịnh Dương',text:beat.after||''});}
    const next=CAMPAIGN[idx+1];
-   if(next&&next.chapter!==m.chapter)this.toast(CHAPTER_INTROS[next.chapter]);
-   if(idx>=CAMPAIGN.length-1){const l=this.life();
+   if(first&&next&&next.chapter!==m.chapter)this.toast(CHAPTER_INTROS[next.chapter]);
+   if(isFinale&&(first||beat.applied)){const l=this.life();
     const ending=computeEnding({choices:this.save.campaign?.choices||{},rel:st.rel,
      debtPaid:st.debtPaid,heistDone:l.heistDone,heistGhost:l.heistGhost,wanted:l.wanted});
     st.ending=ending.title;
@@ -2830,7 +3623,10 @@ story(){const raw=(this.save as any).story;
    // Solo weather must actually change or rain-conditioned world events
    // (cầu vồng/suối dâng/giao hàng mưa) can never occur outside the
    // settings panel; online the server is the weather authority.
-   this.weatherTimer-=dt;
+   // r33: hold the rotation while a benchmark samples (rain starting
+   // mid-measure mixes two skies in one report); the timer is not
+   // consumed, so the change lands right after the measurement.
+   if(!this.benchmarkUntil)this.weatherTimer-=dt;
    if(this.weatherTimer<=0){this.weatherTimer=200+Math.random()*160;
     // No 'bão' exemption: a manually chosen storm used to block the cycle
     // forever solo (the pool never contains it, so it could never rotate
@@ -2848,6 +3644,7 @@ story(){const raw=(this.save as any).story;
    const dist=districtAt(this.pos.x,this.pos.z);const envScratch=this.audioEnvScratch;envScratch.inside=!!this.inside;envScratch.playerPos=this.pos;this.audio.setEnvironment(this.weather,dist.ambient,this.time,envScratch);const veh=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;const mc=this.audioMusicScratch;mc.mode=this.mode;mc.playing=this.playing;mc.paused=this.paused;mc.inside=!!this.inside;mc.runSource=this.run?.source;mc.runState=this.run?.state;mc.stageKind=this.run?.stage?.kind;mc.timerRatio=this.run?.stage?.timeLimit?Math.max(0,this.run.stage.timer/this.run.stage.timeLimit):undefined;mc.combo=this.run?.combo||0;mc.speed=veh?Math.abs(veh.speed):Math.hypot(this.vel.x,this.vel.z);mc.inVehicle=!!veh;mc.wanted=this.life().wanted;mc.pursuit=this.pursuitActive;this.audio.setMusicContext(mc);this.audio.setVoiceActive(this.voice.speaking,this.voice.remoteSpeaking);}
   if(this.input.hit('KeyN'))this.toast(this.audio.toggleMute()?'Đã tắt tiếng (N để bật lại).':'Đã bật tiếng.');
   if(this.emoteTimer>0)this.emoteTimer-=dt;
+  let eActed=false;
   if(this.placement){this.updateGhost();
    if(this.input.hit('KeyR'))this.rotatePlacement();
    else if(this.input.hit('KeyE'))this.confirmPlacement();
@@ -2857,14 +3654,16 @@ story(){const raw=(this.save as any).story;
    else if(this.input.hit('KeyZ'))this.moveFurniture();
    else if(this.input.hit('KeyX'))this.deleteFurniture();
    else if(this.input.hit('KeyE'))this.interact();}
-  else if(this.input.hit('KeyE'))this.interact();
-  if(this.input.hit('KeyF')&&!this.inside&&!this.downed){if(this.currentVehicle)this.exitVehicle();else this.enterNearestVehicle();}
-  if(this.input.hit('KeyR')&&this.currentVehicle)this.swapDriver();if(this.input.hit('KeyB')&&this.currentVehicle){const hv=this.vehicles.get(this.currentVehicle);this.audio.horn(hv?.spec.kind,hv?.group.position);this.npcs.notifyHorn(this.vehicles.get(this.currentVehicle)?.group.position??this.pos);}
+  else if(this.input.hit('KeyE'))eActed=this.interact();
+  // E+F (or E+R) in one tick both fired: E exited the car and F
+  // immediately re-entered it, E entered and F/R undid it — the
+  // chord cancelled itself. An acted E owns this tick's vehicle
+  // keys; F/R still work when E had no prompt.
+  if(!eActed&&this.input.hit('KeyF')&&!this.inside&&!this.downed){if(this.currentVehicle)this.exitVehicle();else this.enterNearestVehicle();}
+  if(!eActed&&this.input.hit('KeyR')&&this.currentVehicle)this.swapDriver();if(this.input.hit('KeyB')&&this.currentVehicle){const hv=this.vehicles.get(this.currentVehicle);this.audio.horn(hv?.spec.kind,hv?.group.position);this.npcs.notifyHorn(this.vehicles.get(this.currentVehicle)?.group.position??this.pos);}
   if(this.inside)this.updateHousingAnim(performance.now()/1000);
   if(performance.now()>this.rentCheckAt){this.rentCheckAt=performance.now()+5000;this.refreshDoorGlow();
-   if(this.inside&&!this.inside.guest&&!this.homeAccess(this.inside.homeId).access){
-    this.toast('Thuê nhà đã hết hạn. Nội thất được giữ nguyên, gia hạn trong app Nhà đất để vào lại.');
-    this.exitHome(true);}}
+   this.checkInsideAccess();}
   const seqKeys=this.run?.stage?.kind==='sequence';
   if(!seqKeys&&this.input.hit('Digit1')){this.emote='wave';this.emoteTimer=2;}if(!seqKeys&&this.input.hit('Digit2')){this.emote='dance';this.emoteTimer=3;}
   if(!seqKeys&&this.input.hit('Digit3')){this.emote='photo';this.emoteTimer=2.4;}if(!seqKeys&&this.input.hit('Digit4')){this.emote='highfive';this.emoteTimer=1.6;}
@@ -2986,8 +3785,7 @@ story(){const raw=(this.save as any).story;
   // Arrival clears a manual/shared GPS pin so the objective marker comes
   // back instead of
   // 'Đã tới nơi' sticking forever. Run objectives are never auto-cleared.
-  if(this.waypoint&&this.waypointSource&&this.waypointSource!=='run'&&!this.inside
-   &&Math.hypot(this.pos.x-this.waypoint.x,this.pos.z-this.waypoint.z)<6){
+  if(this.waypointArrived()){
    const arrivedLabel=this.waypointLabel;this.clearWaypoint(true); // manual: partner drops their shared copy; shared: local only
    if(arrivedLabel)this.toast('Đã tới điểm đến: '+arrivedLabel);}
   {const nav=this.navTarget(this.navScratch);
@@ -3102,6 +3900,21 @@ story(){const raw=(this.save as any).story;
   *  (floor above .3 from the vehicle's own height) stays driveable. */
  private deepWater(x:number,z:number,refY?:number){
   return this.isWater(x,z)&&surfaceHeight(x,z,refY,VEHICLE_STEP_UP,true)<.3;}
+ /** Centre + leading end (r33): centre-only checking let half a sedan
+  *  (nose 2.3m ahead) sink into the sea/canal while the centre was
+  *  still dry, then blocked only once the cabin was over water. The
+  *  leading point follows travel direction, so reversing away from a
+  *  nose-over-water park stays legal; a flooded centre (wasDeep at
+  *  the call sites) still crawls out. Bridge decks stay driveable:
+  *  deepWater reads the deck surface from the vehicle's floorY. */
+ private vehicleDeepAt(x:number,z:number,yaw:number,speed:number,
+  spec:{kind:string;length:number;width:number;height:number},floorY?:number){
+  if(this.deepWater(x,z,floorY))return true;
+  const lead=collisionDims(spec).length/2-.3;
+  if(lead<=0)return false;
+  const sgn=speed<-.1?-1:1;
+  return this.deepWater(x+Math.sin(yaw)*lead*sgn,
+   z+Math.cos(yaw)*lead*sgn,floorY);}
  /** Boat hull vs shore: the leading end (bow forward, stern in
   *  reverse) including its corners must stay on water. Centre-only
   *  checking let half the 6.2 m hull beach onto the pier. A boat
@@ -3275,7 +4088,15 @@ story(){const raw=(this.save as any).story;
  /** Is this exact footprint clear of statics/vehicles/water (land)? */
  private vehicleSpotClear(x:number,z:number,yaw:number,spec:{length:number;width:number;height?:number;kind?:string},exclude?:Vehicle){
   const y=spec.kind==='boat'?.12:surfaceHeight(x,z,undefined,VEHICLE_STEP_UP,true);
-  if(spec.kind!=='boat'&&this.deepWater(x,z,y))return false;
+  // Centre-only deepWater let a summoned/spawned car park with its nose
+  // (or tail) hanging over the sea/canal while the centre was dry —
+  // same leading-end check as driving (vehicleDeepAt r33), both ends
+  // because a parked car has no travel direction. Bridge decks stay
+  // legal: deepWater reads the deck surface from the centre height.
+  if(spec.kind!=='boat'){const vs={kind:spec.kind||'',length:spec.length,
+    width:spec.width,height:spec.height??1.6};
+   if(this.vehicleDeepAt(x,z,yaw,1,vs,y)
+    ||this.vehicleDeepAt(x,z,yaw,-1,vs,y))return false;}
   const dims=collisionDims({kind:spec.kind||'',length:spec.length,
    width:spec.width,height:spec.height??1.6});
   const cx=x+Math.sin(yaw)*dims.center,cz=z+Math.cos(yaw)*dims.center;
@@ -3314,13 +4135,15 @@ story(){const raw=(this.save as any).story;
   const bx=before.x,bz=before.z;
   p.addScaledVector(dir,v.speed*dt);
   if(spec.kind==='boat'){if(this.boatBlocked(v)){p.copy(before);v.speed*=.35;}}
-  else if(!wasDeep&&this.deepWater(p.x,p.z,v.floorY)){p.copy(before);v.speed*=.3;}
+  else if(!wasDeep&&this.vehicleDeepAt(p.x,p.z,v.group.rotation.y,
+   v.speed,spec,v.floorY)){p.copy(before);v.speed*=.3;}
   else v.floorY=surfaceHeight(p.x,p.z,v.floorY,VEHICLE_STEP_UP,true);
   // Statics AND vehicles: a coasting car used to roll through parked
   // cars/traffic/police and the on-foot player.
   const contact=this.resolveVehicleContacts(v);
   if(contact.staticHit||contact.pairHit)v.speed*=.4;
-  if(contact.overlap||(spec.kind!=='boat'&&!wasDeep&&this.deepWater(p.x,p.z,v.floorY))){
+  if(contact.overlap||(spec.kind!=='boat'&&!wasDeep
+   &&this.vehicleDeepAt(p.x,p.z,v.group.rotation.y,v.speed,spec,v.floorY))){
    p.x=bx;p.z=bz;v.speed*=.3;}
   p.x=THREE.MathUtils.clamp(p.x,-1150,1150);p.z=THREE.MathUtils.clamp(p.z,-1150,1150);
   v.speed*=Math.exp(-dt*(spec.kind==='boat'?.5:1.15));
@@ -3384,7 +4207,8 @@ story(){const raw=(this.save as any).story;
       this.toast('Mũi thuyền chạm bờ/cầu tàu — lùi ra mặt nước trống.');}}
     else if(!this.isWater(v.group.position.x,v.group.position.z))
      v.speed=THREE.MathUtils.clamp(v.speed,-2.5,2.5); // beached: crawl back to water
-   }else if(!wasDeep&&this.deepWater(v.group.position.x,v.group.position.z,v.floorY)){
+   }else if(!wasDeep&&this.vehicleDeepAt(v.group.position.x,
+    v.group.position.z,v.group.rotation.y,v.speed,spec,v.floorY)){
     // Land vehicles used to drive across the sea/canal on the flat
     // waterline floor. The shoreline is a crash, not a road.
     v.group.position.copy(before);this.registerCrash(v,.3);
@@ -3408,7 +4232,8 @@ story(){const raw=(this.save as any).story;
    // than the body: revert this substep instead of clipping through.
    const contact=this.resolveVehicleContacts(v,true);
    if(contact.overlap||(spec.kind!=='boat'&&!wasDeep
-     &&this.deepWater(v.group.position.x,v.group.position.z,v.floorY))){
+     &&this.vehicleDeepAt(v.group.position.x,v.group.position.z,
+      v.group.rotation.y,v.speed,spec,v.floorY))){
     v.group.position.x=before.x;v.group.position.z=before.z;
     // Yaw reverts/clamps with the position: keeping the new yaw let
     // a pocketed car rotate in place through the wall/other vehicle.
@@ -3539,7 +4364,12 @@ story(){const raw=(this.save as any).story;
    // Free-look (hold C) aside, auto-align must keep up at speed: the
    // fixed dt*.55 rate left the camera side-on through fast turns and
    // its step varied with frame rate. Exponential, speed-scaled.
-   const rate=.55+Math.min(1.7,Math.abs(v.speed)*.07);
+   // r33: the .55 floor also fought the mouse while PARKED — looking
+   // around a stopped car (no C held) was dragged back behind it in
+   // ~2s. Scale the whole rate by speed: parked/creeping keeps the
+   // player's angle, driving aligns exactly as before.
+   const rate=(.55+Math.min(1.7,Math.abs(v.speed)*.07))
+    *Math.min(1,Math.abs(v.speed)/4);
    this.camYaw+=d*(1-Math.exp(-dt*rate));}
   const dist=this.currentVehicle?this.camDist+3.5:this.inside?Math.min(this.camDist,6.2):this.camDist;const offset=this.tmpV2.set(Math.sin(this.camYaw)*Math.cos(this.camPitch),Math.sin(this.camPitch),Math.cos(this.camYaw)*Math.cos(this.camPitch)).multiplyScalar(dist);
   const desired=this.tmpV3.copy(focus).add(offset);desired.y=Math.max(desired.y,surfaceHeight(desired.x,desired.z,focus.y-1.65,2.5)+1.1);
@@ -3625,6 +4455,15 @@ story(){const raw=(this.save as any).story;
   }};
  private loopFrame=(ts?:number)=>{
   if(this.disposed)return;
+  // A benchmark measures live gameplay only. Pausing (Esc/phone/
+  // result modal) froze the sim while `active` stayed true via
+  // benchmarkUntil, so the remaining seconds sampled a static scene
+  // at the full user cap and reported it as gameplay; leaving to the
+  // menu stranded benchmarkUntil behind the menu early-return, and
+  // the first gameplay frame after entry finished a 1-frame report.
+  // Interrupt like visibility/resize/quality changes already do.
+  if(this.benchmarkUntil&&(this.paused||!this.playing))
+   this.finishBenchmark(true);
   // RAF timestamp (vsync time), not performance.now() inside the callback:
   // callback queue delay (boot slice, GC) must not jitter the pacer phase.
   const now=ts??performance.now();
@@ -3653,6 +4492,20 @@ story(){const raw=(this.save as any).story;
   // shader warmup already ran as a boot slice under the backdrop.
   if(this.inMenu){const gap=now-this.last;this.last=now;
    if(gap>0&&gap<1000)this.frameEmaMs=this.frameEmaMs*.85+gap*.15;
+   // Drain the background shader-variant queue here: pumpWarmQueue's
+   // menu budget existed but this early return made it dead code, and
+   // the gameplay gate (frameEma>=20) blocks pumping exactly on the
+   // weak machines the warmup protects — so neighbour/night/HDRI
+   // variants never compiled and landed as a preset-switch / HDRI-
+   // adoption recompile hitch instead. Menu renders nothing, so the
+   // slices are free; throttle to ~30Hz so the 10ms budget is spent
+   // per menu frame, not per display-refresh RAF. Queue the HDRI
+   // warm here too when the texture lands during menu idle, instead
+   // of starting it on the first gameplay frame.
+   if(now-this.warmPumpAt>=33){this.warmPumpAt=now;
+    if(this.env.hdriTex&&!this.hdriWarmDone&&!this.hdriWarmQueued)
+     this.queueHdriWarm();
+    this.pumpWarmQueue();}
    return;}
   // Paused/lobby/intro: sim frozen behind an overlay, so render at
   // most 30fps (effectiveRenderCap) instead of burning the weak GPU
@@ -3726,8 +4579,9 @@ story(){const raw=(this.save as any).story;
   // Lamp glow changes over game-minutes, not frames: re-solve only
   // when weather or the 30-game-second bucket changes (the factor
   // itself string-scans the weather; setLampGlow also thresholds).
-  {const lk=this.weather+'|'+Math.round(this.time*120);
-   if(lk!==this.lampGlowKey){this.lampGlowKey=lk;
+  {const lb=Math.round(this.time*120);
+   if(lb!==this.lampBucket||this.weather!==this.lampWeather){
+    this.lampBucket=lb;this.lampWeather=this.weather;
     this.city.setLampGlow(lampGlowFactor(this.time,this.weather));}}this.env.update(frame,this.inMenu?this.tmpV3.set(0,0,24):this.pos,this.camera,this.inMenu);{const fwd=this.tmpV1.set(0,0,-1).applyQuaternion(this.camera.quaternion);const up=this.tmpV2.set(0,1,0).applyQuaternion(this.camera.quaternion);this.audio.setListener(this.camera.position,fwd,up);}this.audio.update(rawFrame);this.updateParticles(frame);
   const lodNow=this.renderSettings().lod;
   // Menu backdrop looks at the plaza: stream/shadow around it, not around
@@ -3777,13 +4631,19 @@ story(){const raw=(this.save as any).story;
   // HDRI arrives async: adopt it once its program variants are
   // cached (queueHdriWarm), not the frame it lands — immediate
   // adoption recompiled every lit program in one frame. Bounded
-  // wait: a stalled warm queue must not block reflections forever.
+  // wait: a stalled warm queue must not block reflections forever —
+  // but the forced adoption is itself that recompile hitch, so on a
+  // slow gameplay frame (where the pump gate also blocks draining)
+  // it waits for pause/headroom instead of spiking mid-drive; the
+  // canvas env keeps reflections meanwhile. Menu/pause pumping
+  // normally finishes the warm long before this matters.
   if(this.env.hdriTex&&!this.hdriWarmDone&&!this.hdriWarmQueued)
    this.queueHdriWarm();
   if(this.renderSettings().reflection&&this.env.hdriTex
    &&this.env.scene.environment!==this.env.hdriTex){
    if(!this.hdriWaitSince)this.hdriWaitSince=now;
-   if(this.hdriWarmDone||now-this.hdriWaitSince>15000)
+   if(this.hdriWarmDone
+    ||((this.paused||this.frameEmaMs<20)&&now-this.hdriWaitSince>15000))
     this.env.scene.environment=this.env.hdriTex;}
   // Trim small GLB casters once the player/remote assets land (accessory
   // rebuilds on appearance change reset the flag via setAppearance).
@@ -3805,10 +4665,15 @@ story(){const raw=(this.save as any).story;
   (this as any)._visibleChunks=visibleChunks;
   if(this.benchmarkUntil){
    const mem=(performance as any).memory;
-   this.bench.sampleRaw({frameSec:rawFrame,drawCalls:info.render.calls,triangles:info.render.triangles,
-    simMs:cpuMs,renderMs,
-    memoryMB:mem?Math.round(mem.usedJSHeapSize/1048576):null,
-    networkBytes:this.net.bytesIn+this.net.bytesOut});
+   // Reused scratch (r33): a fresh sample object per frame allocated
+   // inside the measurement it must not perturb; sampleRaw copies the
+   // fields into preallocated typed arrays and retains nothing.
+   const bs=this.benchScratch;
+   bs.frameSec=rawFrame;bs.drawCalls=info.render.calls;
+   bs.triangles=info.render.triangles;bs.simMs=cpuMs;bs.renderMs=renderMs;
+   bs.memoryMB=mem?Math.round(mem.usedJSHeapSize/1048576):null;
+   bs.networkBytes=this.net.bytesIn+this.net.bytesOut;
+   this.bench.sampleRaw(bs);
    if(now>=this.benchmarkUntil)this.finishBenchmark(false);
   }
   // The extrapolated vehicle offset is render-only: restore the sim
@@ -3834,6 +4699,7 @@ story(){const raw=(this.save as any).story;
    this.visualY+this.renderLead.y,this.pos.z+this.renderLead.z);
  }
  private finishBenchmark(interrupted:boolean){
+  if(!this.benchmarkUntil)return this.benchmarkReport; // already finished: no duplicate toast/history entry
   this.benchmarkUntil=0;
   const report=this.bench.report();
   this.benchmarkReport=report?{...report,interrupted,
@@ -3962,13 +4828,23 @@ story(){const raw=(this.save as any).story;
     hd=[...HOMES].sort((a,b)=>Math.hypot(a.x-lx,a.z-lz)-Math.hypot(b.x-lx,b.z-lz))[0];
     lx=lx-hd.x;lz=lz-hd.z;}
    if(!Number.isFinite(lx))lx=0;if(!Number.isFinite(lz))lz=0;
-   lx=THREE.MathUtils.clamp(lx,-hd.w/2+.7,hd.w/2-.7);
-   lz=THREE.MathUtils.clamp(lz,-hd.d/2+.7,hd.d/2-.7);
+   // Footprint-aware clamp (same bounds placementValid enforces):
+   // the old flat 0.7m centre clamp pulled paintings 0.56m off the
+   // wall (floating mid-room after every reload) while a sofa centre
+   // at the bound still poked 0.45m through the wall. Wall items
+   // keep their snap offset: the thin axis gets the small margin.
+   const rot=Number.isFinite(it.rot)?it.rot:0;
+   const fp=this.footprint(def,rot);
+   const mx=def.wall&&fp.hw<.2?.02:.15,mz=def.wall&&fp.hd<.2?.02:.15;
+   const bx=Math.max(0,hd.w/2-mx-fp.hw),bz=Math.max(0,hd.d/2-mz-fp.hd);
+   lx=THREE.MathUtils.clamp(lx,-bx-fp.ox,bx-fp.ox);
+   lz=THREE.MathUtils.clamp(lz,-bz-fp.oz,bz-fp.oz);
    let uid=typeof it.uid==='string'&&it.uid?it.uid:'f'+this.hashStr(def.id+hd.id+i).toString(36);
-   if(seenUid.has(uid))uid=uid+'-'+i;seenUid.add(uid);
+   // Suffix can itself collide (a-2, a, a -> a-2 twice): loop until free.
+   while(seenUid.has(uid))uid=uid+'-'+i;seenUid.add(uid);
    return {uid,
     kind:def.id,name:def.name,home:hd.id,x:Math.round(lx*100)/100,z:Math.round(lz*100)/100,
-    rot:Number.isFinite(it.rot)?it.rot:0,
+    rot,
     color:THREE.MathUtils.clamp(Math.floor(Number(it.color)||0),0,def.colors.length-1),
     owner:String(it.owner||this.save.name||'')};}).filter(Boolean);
   return home;}
@@ -3982,16 +4858,25 @@ story(){const raw=(this.save as any).story;
  private instanceY(ownerUid:string){return 48+(this.hashStr(ownerUid)%280)/10;}
  private doorstep(hd:any){return {x:hd.x,z:hd.z+2.4};}
  buyHome(id:string){const hd=this.homeDef(id);if(!hd)return false;
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới mua nhà được.');return false;}
   const acc=this.homeAccess(id);
   if(acc.owned){this.goHome(id);return true;}
+  // Same escape-hatch rule as every other LUMA transaction: buying a
+  // house mid-pursuit/mid-heist deducted up to 98.000 xu and then
+  // goHome only set a waypoint — the one big purchase with no guard.
+  if(this.pursuitActive||this.run?.source==='heist'){
+   this.toast('Đang bị cảnh sát bám/đang phi vụ — cắt đuôi xong mới mua nhà được.');return false;}
   if(this.level<hd.level){this.toast(`Cần cấp ${hd.level} để mua ${hd.name} (bạn đang cấp ${this.level}). Làm việc/nhiệm vụ để lên cấp.`);return false;}
   if(this.money<hd.price){this.toast(`Chưa đủ tiền mua ${hd.name}: ${hd.price.toLocaleString('vi-VN')} xu (bạn có ${this.money.toLocaleString('vi-VN')}). Có thể thuê ${RENT_DAYS} ngày với ${hd.rent.toLocaleString('vi-VN')} xu.`);return false;}
   this.money-=hd.price;this.save.home.owned.push(id);this.persist();this.refreshDoorGlow();
   this.audio.success();this.toast(`Đã sở hữu ${hd.name}. Tới cửa nhà và bấm E để vào trang trí.`);
   this.goHome(id);return true;}
  rentHome(id:string){const hd=this.homeDef(id);if(!hd||!hd.rent)return false;
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới thuê nhà được.');return false;}
   const acc=this.homeAccess(id);
   if(acc.owned){this.toast('Bạn đã sở hữu nhà này, không cần thuê.');return false;}
+  if(this.pursuitActive||this.run?.source==='heist'){
+   this.toast('Đang bị cảnh sát bám/đang phi vụ — cắt đuôi xong mới thuê nhà được.');return false;}
   if(this.level<hd.level){this.toast(`Cần cấp ${hd.level} để thuê ${hd.name} (bạn đang cấp ${this.level}).`);return false;}
   if(this.money<hd.rent){this.toast(`Chưa đủ tiền thuê ${hd.name}: ${hd.rent.toLocaleString('vi-VN')} xu/${RENT_DAYS} ngày.`);return false;}
   this.money-=hd.rent;
@@ -4012,14 +4897,16 @@ story(){const raw=(this.save as any).story;
    :this.pursuitActive||this.life().wanted>=3?`Cảnh sát đang bám/truy nã cao — đã đặt điểm đến ${hd.name}, không dịch chuyển trốn được. Cắt đuôi trước.`
    :this.lockpick?`Đang bẻ khóa xe — đã đặt điểm đến ${hd.name}.`
    :this.currentVehicle&&Math.abs(this.vehicles.get(this.currentVehicle)?.speed||0)>3?`Xe đang chạy — đã đặt điểm đến ${hd.name}. Dừng và xuống xe rồi về nhà.`
+   :this.fallingFast()?`Đang rơi — đã đặt điểm đến ${hd.name}. Tiếp đất rồi về nhà.`
    :this.mode==='online'?`Đã đặt điểm đến ${hd.name} (khi chơi cùng phòng không dịch chuyển tức thời được — lái/đi bộ tới cửa rồi bấm E).`:'';
   // Blocked = waypoint only. In particular the player is NOT kicked out
   // of the home they are currently inside just for tapping another home
   // while a run/pursuit blocks the teleport.
-  if(blocked){this.setWaypoint(ds.x,ds.z,hd.name);this.toast(blocked);return false;}
+  if(blocked){this.setWaypoint(ds.x,ds.z,hd.name,false);this.toast(blocked);return false;}
   if(this.inside)this.exitHome(true);
   if(this.currentVehicle)this.exitVehicle();this.pos.set(ds.x,surfaceHeight(ds.x,ds.z),ds.z);this.visualY=this.pos.y;this.vel.set(0,0,0);
-  this.yaw=Math.PI;this.toast('Đã về trước cửa '+hd.name+'. Bấm E để vào nhà.');return true;}
+  this.yaw=Math.PI;this.snapCameraSouth();
+  this.toast('Đã về trước cửa '+hd.name+'. Bấm E để vào nhà.');return true;}
  enterHome(id:string){const hd=this.homeDef(id);if(!hd||this.inside)return false;
   if(this.downed){this.toast('Bạn đang ngất — chờ hồi sức/cấp cứu, không tự vào nhà được.');return false;}
   // A home is not a pursuit escape hatch: entering despawned the chase
@@ -4031,7 +4918,7 @@ story(){const raw=(this.save as any).story;
   const ds=this.doorstep(hd);
   if(Math.hypot(this.pos.x-ds.x,this.pos.z-ds.z)>3.4
    ||Math.abs(this.pos.y-surfaceHeight(ds.x,ds.z))>=2.6){
-   this.setWaypoint(ds.x,ds.z,hd.name);
+   this.setWaypoint(ds.x,ds.z,hd.name,false);
    this.toast(`Hãy tới cửa ${hd.name} rồi bấm E để vào (đã đặt điểm đến).`);return false;}
   const acc=this.homeAccess(id);
   // Guest pass wins over own access: everyone owns the starter room, so
@@ -4082,9 +4969,24 @@ story(){const raw=(this.save as any).story;
   // footprint, where colliders then shove the player unpredictably.
   {const ds=this.doorstep(hd);this.pos.set(ds.x,surfaceHeight(ds.x,ds.z),ds.z);this.visualY=this.pos.y;}
   this.vel.set(0,0,0);this.grounded=true;
-  this.camera.position.set(this.pos.x,this.pos.y+3.2,this.pos.z+7);
+  this.snapCameraSouth();
   if(wasGuest&&this.mode==='online')this.net.sendHousing({kind:'leave',homeIndex:HOMES.indexOf(hd)});
   this.toast('Đã ra ngoài '+hd.name+'.');return true;}
+ /** Periodic inside-access gate (5s rent check): an expired rental
+  *  already evicted its owner, but a guest whose 30-minute pass
+  *  expired while standing inside stayed forever — revoke evicted,
+  *  expiry did not. A pass from the same owner (accepted for their
+  *  next home while still inside this one) still counts as valid. */
+ private checkInsideAccess(){if(!this.inside)return;
+  if(this.inside.guest){
+   const pass=this.guestPass;
+   if(!pass||pass.ownerUid!==this.inside.ownerUid||!(pass.expires>Date.now())){
+    this.toast('Lời mời vào nhà đã hết hạn. Chủ nhà mời lại thì bạn vào tiếp được.');
+    this.exitHome(true);}
+   return;}
+  if(!this.homeAccess(this.inside.homeId).access){
+   this.toast('Thuê nhà đã hết hạn. Nội thất được giữ nguyên, gia hạn trong app Nhà đất để vào lại.');
+   this.exitHome(true);}}
  // ---- Mời bạn + đồng bộ decor qua progress/notice ----
  private pumpHousingQueue(){const now=performance.now();
   if(this.decorSyncAt&&now>=this.decorSyncAt){this.decorSyncAt=0;
@@ -4163,6 +5065,15 @@ story(){const raw=(this.save as any).story;
   const partner=this.snapshot?.players.find(p=>p.id!==this.net.playerId&&p.connected);
   if(!partner){this.toast('Đồng đội chưa kết nối trong phòng. Gửi link mời phòng trước nhé.');return false;}
   if(!this.net.connected){this.toast('Bạn đang mất kết nối máy chủ — lời mời chưa gửi được. Đợi nối lại rồi mời lại.');return false;}
+  // Moving the invitation to another home revokes the old one first:
+  // the guest kept a valid pass (and could stay inside) at the old
+  // home while decor sync already followed the new home, and a later
+  // revoke of the new home no longer evicted them from the old one.
+  if(this.invitedGuest&&this.invitedGuest.homeId!==homeId){
+   const old=this.homeDef(this.invitedGuest.homeId);
+   if(old&&!this.net.sendHousing({kind:'revoke',homeIndex:HOMES.indexOf(old)})){
+    this.toast('Chưa thu hồi được lời mời nhà cũ vì kết nối vừa rớt — đợi nối lại rồi mời sang nhà mới nhé.');
+    return false;}}
   this.invitedGuest={homeId,at:Date.now()};
   const name=String(this.save.name||'Chủ nhà').replace(/[|§]/g,'').slice(0,18);
   this.reinvitedFor=partner.id+':'+homeId;
@@ -4191,17 +5102,31 @@ story(){const raw=(this.save as any).story;
     return;}}
   this.invitedGuest=null;this.reinvitedFor='';this.persist();this.toast('Đã thu hồi lời mời vào '+hd.name+'.');}
  acceptInvite(){const inv=this.pendingInvite;if(!inv)return false;
+  // pendingInvite.at was never checked: accepting hours later minted
+  // a fresh 30-minute guest pass from stale decor / possibly-expired
+  // rent. Same 30-minute window the pass itself gets.
+  if(!Number.isFinite(inv.at)||Date.now()-inv.at>30*60000){
+   this.pendingInvite=null;this.persist();
+   this.toast('Lời mời vào nhà đã hết hạn — nhờ chủ nhà mời lại nhé.');return false;}
   const hd=this.homeDef(inv.homeId)!;
   this.guestPass={...inv,expires:Date.now()+30*60000,decor:inv.decor||[]};
   this.pendingInvite=null;
   if(this.mode==='online')this.net.sendHousing({kind:'accept',homeIndex:HOMES.indexOf(hd)});
   this.persist();
-  const ds=this.doorstep(hd);this.setWaypoint(ds.x,ds.z,hd.name+' của '+inv.ownerName);
-  this.toast(`Đã nhận lời mời. Tới cửa ${hd.name} (đã đặt điểm đến) rồi bấm E để vào nhà của ${inv.ownerName}.`);
+  const ds=this.doorstep(hd);
+  // A manual pin mid-run hijacked the objective marker (updateRun only
+  // re-pins when the target changes): park the doorstep as the displaced
+  // pin, restored when the run ends, like a shared partner pin.
+  if(this.run&&this.waypointSource==='run'){
+   this.displacedWaypoint={x:ds.x,z:ds.z,label:hd.name+' của '+inv.ownerName,source:'manual'};
+   this.toast(`Đã nhận lời mời vào ${hd.name} của ${inv.ownerName}. Điểm đến cửa nhà sẽ hiện sau việc đang làm.`);}
+  else{this.setWaypoint(ds.x,ds.z,hd.name+' của '+inv.ownerName,false);
+   this.toast(`Đã nhận lời mời. Tới cửa ${hd.name} (đã đặt điểm đến) rồi bấm E để vào nhà của ${inv.ownerName}.`);}
   return true;}
  declineInvite(){const inv=this.pendingInvite;if(!inv)return;
   this.pendingInvite=null;this.persist();
-  if(this.mode==='online')this.net.sendHousing({kind:'decline',homeIndex:HOMES.findIndex(h=>h.id===inv.homeId)});
+  const homeIndex=HOMES.findIndex(h=>h.id===inv.homeId);
+  if(this.mode==='online'&&homeIndex>=0)this.net.sendHousing({kind:'decline',homeIndex});
   this.toast('Đã từ chối lời mời vào nhà.');}
  private handleHousingData(fromId:string,data:any){
   const hd=HOMES[Number(data?.homeIndex)];if(!hd||!fromId||fromId===this.net.playerId)return;
@@ -4239,11 +5164,21 @@ story(){const raw=(this.save as any).story;
    // Only assemble a set received in one burst: chunks retained from an
    // earlier decor layout must not mix with a newer partial set when a
    // chunk is dropped (rate limit / packet loss) — the guest would see
-   // a layout that never existed. A dropped chunk keeps the old decor
-   // whole until the next invite/edit re-sends the full set.
-   target.chunkAt=target.chunkAt||{};target.chunkAt[idx]=Date.now();
-   const fresh=Array.from({length:total},(_,i)=>target.chunkAt[i]||0);
-   if(Math.min(...fresh)>Date.now()-15000){
+   // a layout that never existed. The old 15s freshness window still
+   // mixed bursts seconds apart (owner decorating while the guest
+   // watches: edit, chunk dropped, next edit). The sender emits chunk
+   // 0 first in every burst over the ordered socket, so chunk 0 opens
+   // a new burst generation and only chunks tagged with it assemble;
+   // a stray later chunk whose chunk 0 was dropped belongs to a burst
+   // that can never complete and is ignored. A dropped chunk keeps
+   // the old decor whole until the next invite/edit re-sends the set.
+   if(idx===0){target.burst=(target.burst||0)+1;target.chunkBurst={};}
+   else if(target.assembledBurst===(target.burst||0))return;
+   target.chunkBurst=target.chunkBurst||{};
+   target.chunkBurst[idx]=target.burst||0;
+   if(Array.from({length:total},(_,i)=>target.chunkBurst[i])
+     .every(b=>b===(target.burst||0))){
+    target.assembledBurst=target.burst||0;
     target.decor=Array.from({length:total},(_,i)=>target.chunks[i]||[]).flat().slice(0,hd.slots);
     if(this.inside?.guest&&this.inside.homeId===hd.id){
      this.inside.decor=target.decor;this.buildInterior();}
@@ -4260,14 +5195,14 @@ story(){const raw=(this.save as any).story;
    return;}
   if(kind==='rev'){const fromId=parts[3]||'';
    if(this.guestPass&&this.guestPass.fromId===fromId&&this.guestPass.homeId===hd.id){
-    const wasInside=this.inside?.guest&&this.inside.homeId===hd.id;
+    // The pass may already point at the owner's NEXT home (accepted
+    // while still inside the previous one): a revoke from that owner
+    // must still put the guest out of whichever of their homes they
+    // are standing in, not only the pass's current homeId.
+    const wasInside=this.inside?.guest&&(this.inside.homeId===hd.id
+     ||this.inside.ownerUid===this.guestPass.ownerUid);
     this.guestPass=null;
-    if(wasInside){this.exitHome(true);
-     // Land on the doorstep, not at ground level inside the building
-     // footprint where the interior x/z happened to be.
-     const ds=this.doorstep(hd);this.pos.set(ds.x,surfaceHeight(ds.x,ds.z),ds.z);this.visualY=this.pos.y;
-     this.vel.set(0,0,0);this.grounded=true;
-     this.camera.position.set(this.pos.x,this.pos.y+3.2,this.pos.z+7);}
+    if(wasInside){this.exitHome(true);} // exitHome lands on the doorstep + snaps camera
     this.persist();this.toast('Chủ nhà đã thu hồi lời mời vào '+hd.name+'.');}
    if(this.pendingInvite&&this.pendingInvite.fromId===fromId)this.pendingInvite=null;
    return;}}
@@ -4302,15 +5237,33 @@ story(){const raw=(this.save as any).story;
   if(!this.inside||this.inside.guest)return false;
   const hd=this.homeDef(this.inside.homeId)!;const def=this.furnDef(kind);if(!def)return false;
   const fp=this.footprint(def,rot);const cx=x+fp.ox,cz=z+fp.oz;
-  if(Math.abs(cx)+fp.hw>hd.w/2-.15||Math.abs(cz)+fp.hd>hd.d/2-.15)return false;
+  // Wall items snap 0.14m off the wall with a 0.06m half-depth, so
+  // the flat 0.15m margin on every axis made EVERY wall invalid and
+  // paintings could never be placed. The thin (wall-normal) axis
+  // gets a small margin; the along-wall axis keeps 0.15m.
+  const mx=def.wall&&fp.hw<.2?.02:.15,mz=def.wall&&fp.hd<.2?.02:.15;
+  if(Math.abs(cx)+fp.hw>hd.w/2-mx||Math.abs(cz)+fp.hd>hd.d/2-mz)return false;
   // vùng cấm: cửa ra vào (nam) + bếp góc tây-bắc
   const zones=[{x0:-1.1,x1:1.1,z0:hd.d/2-1.5,z1:hd.d/2},
    {x0:-hd.w/2,x1:-hd.w/2+1.05,z0:-hd.d/2,z1:Math.min(hd.d/2,-hd.d/2+4.35)}];
   if(def.wall){ // tranh không che cửa ra vào / tường bếp
    if(z>hd.d/2-.3&&Math.abs(x)<1.25)return false;
    if(x<-hd.w/2+.3&&z<-hd.d/2+4.3)return false;
+   // No stacking on another wall item (coplanar z-fight at the same
+   // snap height); side-by-side on the same wall stays legal.
+   for(const it of this.ownItems(hd.id)){if(it.uid===ignoreUid)continue;
+    const od=this.furnDef(it.kind);if(!od?.wall)continue;
+    const ofp=this.footprint(od,it.rot);
+    if(Math.abs(cx-(it.x+ofp.ox))<fp.hw+ofp.hw-.07
+     &&Math.abs(cz-(it.z+ofp.oz))<fp.hd+ofp.hd-.07)return false;}
    return true;}
-  if(def.flat)return true; // thảm không chiếm lối đi
+  if(def.flat){ // thảm không chiếm lối đi, nhưng không chồng thảm khác (z-fight cùng cao độ)
+   for(const it of this.ownItems(hd.id)){if(it.uid===ignoreUid)continue;
+    const od=this.furnDef(it.kind);if(!od?.flat)continue;
+    const ofp=this.footprint(od,it.rot);
+    if(Math.abs(cx-(it.x+ofp.ox))<fp.hw+ofp.hw-.07
+     &&Math.abs(cz-(it.z+ofp.oz))<fp.hd+ofp.hd-.07)return false;}
+   return true;}
   if(zones.some(zn=>cx+fp.hw>zn.x0&&cx-fp.hw<zn.x1&&cz+fp.hd>zn.z0&&cz-fp.hd<zn.z1))return false;
   for(const it of this.ownItems(hd.id)){if(it.uid===ignoreUid)continue;
    const od=this.furnDef(it.kind);if(!od||od.flat||od.wall)continue;
@@ -4327,6 +5280,7 @@ story(){const raw=(this.save as any).story;
   s.x=THREE.MathUtils.clamp(s.x,-hd.w/2+.8,hd.w/2-.8);
   s.z=THREE.MathUtils.clamp(s.z,-hd.d/2+.8,hd.d/2-.8);return s;}
  startPlacement(kind:string,color=0,uid:string|null=null){
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới trang trí nhà được.');return false;}
   if(!this.inside){this.toast('Vào nhà của bạn trước rồi mới đặt nội thất.');return false;}
   if(this.inside.guest){this.toast('Bạn là khách — chỉ chủ nhà mới sửa được nội thất.');return false;}
   const def=this.furnDef(kind);if(!def)return false;
@@ -4343,7 +5297,7 @@ story(){const raw=(this.save as any).story;
   if(uid&&(!existing||existing.kind!==kind)){
    this.toast('Món nội thất này không còn trong nhà.');return false;}
   this.cancelPlacement();
-  this.placement={kind,color:existing?existing.color:THREE.MathUtils.clamp(color,0,def.colors.length-1),
+  this.placement={kind,color:existing?existing.color:THREE.MathUtils.clamp(Number.isFinite(color)?Math.floor(color):0,0,def.colors.length-1), // NaN/1.5 colour crashed confirm on def.colors[color].name
    rot:existing?existing.rot:this.yaw,uid,valid:false,
    x:existing?existing.x:0,z:existing?existing.z:0};
   this.buildGhost();this.updateGhost();
@@ -4363,7 +5317,7 @@ story(){const raw=(this.save as any).story;
     // textured item orphans its texture+material on the GPU. Shared
     // HM-cache materials stay alive for the real interior.
     const prev=m.material as any;
-    if(prev?.userData?.own){prev.map?.dispose?.();prev.emissiveMap?.dispose?.();prev.dispose?.();}
+    if(prev?.userData?.own){if(!prev.map?.userData?.shared)prev.map?.dispose?.();if(prev.emissiveMap&&prev.emissiveMap!==prev.map&&!prev.emissiveMap.userData?.shared)prev.emissiveMap.dispose?.();prev.dispose?.();}
     m.material=new THREE.MeshStandardMaterial({color:0x9fd8a8,transparent:true,opacity:.55,depthWrite:false});
     m.material.userData.own=true;}}); // own: clearInterior disposes it if the room rebuilds mid-placement
   const ring=new THREE.Mesh(new THREE.TorusGeometry(Math.max(def.w,def.d)*.62,.035,8,36),
@@ -4393,6 +5347,16 @@ story(){const raw=(this.save as any).story;
  rotatePlacement(){if(!this.placement)return;
   this.placement.rot=(this.placement.rot+Math.PI/4)%(Math.PI*2);this.updateGhost();}
  confirmPlacement(){if(!this.placement||!this.inside)return false;
+  // Re-validate at confirm, not only at startPlacement: going downed
+  // mid-placement (E still routed here), a guest flip, or a room-save
+  // merge filling the slots meanwhile must not buy/place anyway.
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới đặt nội thất được.');return false;}
+  if(this.inside.guest){this.cancelPlacement();
+   this.toast('Bạn là khách — chỉ chủ nhà mới sửa được nội thất.');return false;}
+  if(!this.placement.uid
+   &&this.ownItems(this.inside.homeId).length>=this.homeDef(this.inside.homeId)!.slots){
+   this.cancelPlacement();
+   this.toast('Nhà đã đầy chỗ đặt nội thất. Bán lại món cũ (X) rồi đặt tiếp.');return false;}
   this.updateGhost();const p=this.placement;const def=this.furnDef(p.kind)!;
   const hd=this.homeDef(this.inside.homeId)!;
   if(!p.valid){this.toast('Vị trí này vướng cửa/bếp/món khác hoặc sát tường quá. Đi chỗ khác rồi đặt.');return false;}
@@ -4416,7 +5380,9 @@ story(){const raw=(this.save as any).story;
   for(const it of this.inside.decor){const d=Math.hypot(it.x-lp.x,it.z-lp.z);
    if(d<bd){bd=d;best=it;}}
   return best;}
- rotateFurniture(uid?:string){if(!this.inside||this.inside.guest){
+ rotateFurniture(uid?:string){
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới xoay nội thất được.');return false;}
+  if(!this.inside||this.inside.guest){
    if(this.inside?.guest)this.toast('Khách không sửa được nội thất của chủ nhà.');return false;}
   const hd=this.homeDef(this.inside.homeId)!;
   const it=uid?this.ownItems(hd.id).find((i:any)=>i.uid===uid):this.nearestFurniture();
@@ -4434,7 +5400,9 @@ story(){const raw=(this.save as any).story;
   const it=uid?this.ownItems(this.inside.homeId).find((i:any)=>i.uid===uid):this.nearestFurniture();
   if(!it){this.toast('Đứng gần một món nội thất rồi bấm Z để di chuyển.');return false;}
   return this.startPlacement(it.kind,it.color,it.uid);}
- deleteFurniture(uid?:string){if(!this.inside||this.inside.guest){
+ deleteFurniture(uid?:string){
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới bán nội thất được.');return false;}
+  if(!this.inside||this.inside.guest){
    if(this.inside?.guest)this.toast('Khách không sửa được nội thất của chủ nhà.');return false;}
   const hd=this.homeDef(this.inside.homeId)!;
   const it=uid?this.ownItems(hd.id).find((i:any)=>i.uid===uid):this.nearestFurniture();
@@ -4446,9 +5414,14 @@ story(){const raw=(this.save as any).story;
    return false;}
   this.deleteArm={uid:'',until:0};
   // Remove exactly the sold item: duplicate uids (corrupt/merged save)
-  // made one 40% refund delete every item sharing the uid.
-  const soldIdx=this.save.home.furniture.findIndex((i:any)=>i.uid===it.uid);
-  if(soldIdx>=0)this.save.home.furniture.splice(soldIdx,1);
+  // made one 40% refund delete every item sharing the uid. A stale
+  // decor entry no longer in the save (room-snapshot housing adopted
+  // under us) must not pay the 40% refund for an item that is gone.
+  const soldIdx=this.save.home.furniture.findIndex((i:any)=>i.uid===it.uid
+   &&i.home===hd.id);
+  if(soldIdx<0){this.inside.decor=this.ownItems(hd.id);this.buildInterior();
+   this.toast('Món nội thất này không còn trong nhà.');return false;}
+  this.save.home.furniture.splice(soldIdx,1);
   this.money=Math.min(100_000_000,this.money+refund);this.persist();this.inside.decor=this.ownItems(hd.id);this.buildInterior();
   if(this.invitedGuest?.homeId===hd.id)this.decorSyncAt=performance.now()+900;
   this.toast(`Đã bán lại ${def.name}, nhận ${refund.toLocaleString('vi-VN')} xu.`);return true;}
@@ -4470,10 +5443,20 @@ story(){const raw=(this.save as any).story;
   return this.mesh(new THREE.CylinderGeometry(rt,rb,h,seg),mat,x,y,z,0,rx,rz);}
  private SP(r:number,mat:THREE.Material,x=0,y=0,z=0,sx=1,sy=1,sz=1){
   const m=this.mesh(new THREE.SphereGeometry(r,18,14),mat,x,y,z);m.scale.set(sx,sy,sz);return m;}
- private canvasTex(w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void){
+ // Interior/sign canvas textures are pure functions of a small key
+ // (palette/colour/style): cache them so buildInterior — which runs
+ // on every furniture rotate/confirm/delete — stops redrawing and
+ // re-uploading the floor/sky/painting/rug/TV/PC/sign textures each
+ // time on weak machines. Cached textures are tagged shared so the
+ // interior/ghost dispose paths never free them under the cache.
+ private texCache=new Map<string,THREE.Texture>();
+ private canvasTex(w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void,key?:string){
+  if(key){const hit=this.texCache.get(key);if(hit)return hit;}
   const cv=document.createElement('canvas');cv.width=w;cv.height=h;
   draw(cv.getContext('2d')!);
-  const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;}
+  const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;
+  if(key){t.userData.shared=true;this.texCache.set(key,t);}
+  return t;}
  private signTex(text:string,bg:string,fg='#f2e8d5'){return this.canvasTex(512,112,c=>{
    c.fillStyle=bg;c.fillRect(0,0,512,112);
    c.strokeStyle='rgba(242,232,213,.55)';c.lineWidth=4;c.strokeRect(9,9,494,94);
@@ -4485,7 +5468,7 @@ story(){const raw=(this.save as any).story;
    c.font=`700 ${size}px system-ui,sans-serif`;
    while(size>20&&c.measureText(label).width>462){size-=2;
     c.font=`700 ${size}px system-ui,sans-serif`;}
-   c.fillText(label,256,58);});}
+   c.fillText(label,256,58);},'sign|'+text+'|'+bg+'|'+fg);}
  // Cửa nhà ngoài thế giới: hiên, cột, cửa gỗ, mái che, biển tên, đèn lồng,
  // chậu cây — mỗi nhà một palette. Đèn trên cửa sáng khi bạn có quyền vào
  // hoặc đang được mời.
@@ -4548,7 +5531,7 @@ story(){const raw=(this.save as any).story;
    this.interiorGroup.traverse(o=>{const m=o as THREE.Mesh;
     m.geometry?.dispose?.();
     const mat=m.material as any;
-    if(mat?.userData?.own){mat.map?.dispose?.();mat.dispose?.();}});
+    if(mat?.userData?.own){if(!mat.map?.userData?.shared)mat.map?.dispose?.();if(mat.emissiveMap&&mat.emissiveMap!==mat.map&&!mat.emissiveMap.userData?.shared)mat.emissiveMap.dispose?.();mat.dispose?.();}});
    this.housingGroup.remove(this.interiorGroup);this.interiorGroup=null;}
   this.ghostGroup=null;this.housingAnim=[];}
 
@@ -4571,7 +5554,7 @@ story(){const raw=(this.save as any).story;
     c.fillStyle='rgba(30,20,12,.5)';c.fillRect(0,y,512,3);
     c.fillRect(((i*197)%512),y,3,64);
     for(let k=0;k<26;k++){c.fillStyle=`rgba(60,40,22,${.05+((k*37)%10)/90})`;
-     c.fillRect((k*83+i*31)%512,y+8+((k*53)%48),38,2);}}});
+     c.fillRect((k*83+i*31)%512,y+8+((k*53)%48),38,2);}}},'floor|'+P.floor);
   floorTex.wrapS=floorTex.wrapT=THREE.RepeatWrapping;floorTex.repeat.set(W/3.2,D/3.2);
   plane(W,D,own(new THREE.MeshStandardMaterial({map:floorTex,roughness:.72})),0,0,0,0,-Math.PI/2);
   plane(W,D,this.HM('#e8e0d0',.95),0,H,0,0,Math.PI/2);
@@ -4601,7 +5584,7 @@ story(){const raw=(this.save as any).story;
    c.beginPath();c.moveTo(0,256);c.lineTo(70,168);c.lineTo(150,226);c.lineTo(210,182);c.lineTo(256,220);c.lineTo(256,256);c.fill();
    if(hd.style==='beach'||hd.style==='villa'){c.fillStyle='rgba(46,107,122,.65)';c.fillRect(0,206,256,50);
     c.strokeStyle='rgba(255,255,255,.7)';c.lineWidth=3;
-    for(let i=0;i<4;i++){c.beginPath();c.moveTo(8,218+i*10);c.lineTo(248,214+i*10);c.stroke();}}});
+    for(let i=0;i<4;i++){c.beginPath();c.moveTo(8,218+i*10);c.lineTo(248,214+i*10);c.stroke();}}},'sky|'+hd.style);
   const windowUnit=(x:number,z:number,ry:number,w=1.7)=>{
    const u=new THREE.Group();u.position.set(x,0,z);u.rotation.y=ry;
    const frame=this.HM(P.trim,.7);
@@ -4766,7 +5749,7 @@ story(){const raw=(this.save as any).story;
      c.strokeStyle='rgba(40,40,40,.75)';c.lineWidth=3;
      for(const [bx,by] of [[70,58],[112,44],[150,66]] as const){
       c.beginPath();c.arc(bx-11,by,11,3.4,5.9);c.stroke();
-      c.beginPath();c.arc(bx+11,by,11,3.4,5.9);c.stroke();}});
+      c.beginPath();c.arc(bx+11,by,11,3.4,5.9);c.stroke();}},'painting|'+main);
    const frame=M('#5d4630',.6);
    g.add(this.BX(1.34,.07,.07,frame,0,.46,0));g.add(this.BX(1.34,.07,.07,frame,0,-.46,0));
    for(const sx of[-1,1])g.add(this.BX(.07,.98,.07,frame,sx*.635,0,0));
@@ -4812,7 +5795,7 @@ story(){const raw=(this.save as any).story;
     const cols=['#7ee2a8','#d8c49c','#7fa8c9','#e08a7a','#c9c4b6'];
     for(let r=0;r<11;r++){let x=12+((r*29)%3)*16;
      for(let k=0;k<4;k++){const w=22+((r*41+k*67)%52);
-      c.fillStyle=cols[(r+k)%5];c.fillRect(x,14+r*13,w,5);x+=w+9;if(x>230)break;}}});
+      c.fillStyle=cols[(r+k)%5];c.fillRect(x,14+r*13,w,5);x+=w+9;if(x>230)break;}}},'pc-screen');
    for(const sx of[-.34,.34]){const mon=new THREE.Group();
     mon.position.set(sx,1.08,-.18);mon.rotation.y=sx<0?.22:-.22;
     mon.add(this.RB(.62,.4,.04,.015,M('#1c1e20',.4,.3),0,0,0));
@@ -4863,7 +5846,7 @@ story(){const raw=(this.save as any).story;
      for(let i=0;i<5;i++)for(let j=0;j<3;j++){const x=72+i*60,y=64+j*64;
       c.beginPath();c.moveTo(x,y-22);c.lineTo(x+22,y);c.lineTo(x,y+22);c.lineTo(x-22,y);c.fill();}
      for(let k=0;k<900;k++){c.fillStyle=`rgba(0,0,0,${.03+((k*37)%7)/120})`;
-      c.fillRect((k*97)%384,(k*61)%256,3,2);}});
+      c.fillRect((k*97)%384,(k*61)%256,3,2);}},'rug|'+main);
    const rug=new THREE.Mesh(new RoundedBoxGeometry(2.6,.035,1.8,2,.015),
     new THREE.MeshStandardMaterial({map:tex,roughness:.98}));
    rug.material.userData.own=true;rug.position.y=.02;rug.receiveShadow=true;g.add(rug);
@@ -4884,7 +5867,7 @@ story(){const raw=(this.save as any).story;
      c.fillStyle='rgba(30,46,54,.9)';
      c.beginPath();c.moveTo(0,216);c.lineTo(110,140);c.lineTo(210,190);c.lineTo(300,150);c.lineTo(384,195);c.lineTo(384,216);c.fill();
      c.fillStyle='rgba(255,255,255,.85)';c.font='700 25px system-ui';c.textAlign='center';
-     c.fillText('VỊNH DƯƠNG',192,42);});
+     c.fillText('VỊNH DƯƠNG',192,42);},'tv-screen');
    g.add(this.RB(1.56,.92,.06,.02,M('#14161a',.35,.4),0,1.12,-.05));
    const scr=new THREE.Mesh(new THREE.PlaneGeometry(1.46,.82),
     new THREE.MeshStandardMaterial({map:tex,emissive:new THREE.Color('#ffffff'),
@@ -5118,8 +6101,23 @@ story(){const raw=(this.save as any).story;
   return Math.max(25,Math.round(this.routeDist(pts,pts[0] as any)/sp*1.35));}
  /** Objective text with the player's remapped keys (authored labels
   *  use canonical E/F/Space/WASD). */
- keyText(t:string){return remapKeyText(t||'',this.save.settings.keybinds);}
+ keyText(t:string){const text=t||'',binds=this.save.settings.keybinds;
+  const c=this.keyTextCache;
+  if(c&&c.binds===binds&&c.text===text)return c.out;
+  const out=remapKeyText(text,binds);
+  this.keyTextCache={binds,text,out};return out;}
  startRun(def:any){if(!def)return false;
+  // No run may start while unconscious: campaign auto-start fired
+  // under a downed player standing on the target (and LUMA job/
+  // minigame taps did too), then the ambulance respawn instantly
+  // failed a run the player never chose to begin.
+  if(this.downed){this.toast('Bạn đang ngất — tỉnh lại rồi mới nhận việc được.');return false;}
+  // A run accepted from LUMA mid-lockpick (or while the theft ack is
+  // pending) ran both systems at once: the alarm/wanted/pursuit landed
+  // inside a job/heist stage, and finalizeTheft then tried to seat the
+  // player mid-run. Finish or abandon the lockpick first (walk away).
+  if(this.lockpick||this.pendingTheft){
+   this.toast('Đang bẻ khóa xe — xong hoặc bỏ đi rồi mới nhận việc được.');return false;}
   if(def.source==='campaign')this.campaignAutoSuppressId='';
   if(this.run&&this.run.state!=='done'){this.toast('Đang làm “'+this.run.title+'” — phím G để bỏ trước khi nhận việc mới.');return false;}
   // One reward-cooldown gate for EVERY entry path. Job/minigame/place
@@ -5170,20 +6168,32 @@ story(){const raw=(this.save as any).story;
  /** Snap a gameplay point out of any collider pocket to the nearest
    *  free spot: authored offsets around a bank/building can land deep
    *  inside a solid, where the hold radius is unreachable (kẹt vật). */
+ /** Feet height a snapped point stands at: the walkable surface top
+   *  (pier deck 1.18, quay, rural dock, loading dock), not y=0 — the
+   *  pier body collider (y1=1.16) made every deck point read as
+   *  buried, so dryPoint shoved (236,156)/(236,148) to the deck edge.
+   *  A top more than the 2.6m stage-level tolerance above terrain
+   *  (bridge deck 3.6) stays a ground point under the deck, exactly
+   *  as before: atStageLevel would reject progression up there. */
+ private pointFeetY(x:number,z:number){const gy=groundHeight(x,z);
+  const sy=surfaceHeight(x,z);return sy-gy<=2.6?sy:gy;}
  private freePoint(p:{x:number;z:number}){const q={x:p.x,z:p.z};
   // Demand 0.3m clearance beyond the player radius: a checkpoint centre
   // merely outside a collider but hugging a tree/planter still reads as
   // unreachable and snags steering on the way in.
+  // Colliders are tested at the point's own floor height
+  // (pointFeetY), re-read after each push-out step off a deck.
   for(let i=0;i<6;i++){const cols=this.colliders.queryInto(this.colliderScratch,q.x,q.z,this.colliderQueryR);
-   if(!insideAnyCollider(q.x,q.z,.78,cols,0))break;
-   resolveColliderPocket(q,.78,cols,0);}
+   const y=this.pointFeetY(q.x,q.z);
+   if(!insideAnyCollider(q.x,q.z,.78,cols,y))break;
+   resolveColliderPocket(q,.78,cols,y);}
   // Pocket oscillation (pass checkpoint between two rocks): push-out
   // ping-ponged and still ended inside a collider. Ring-search with a
   // fresh query per candidate for a genuinely free centre.
-  if(insideAnyCollider(q.x,q.z,.5,this.colliders.query(q.x,q.z,6),0)){
+  if(insideAnyCollider(q.x,q.z,.5,this.colliders.query(q.x,q.z,6),this.pointFeetY(q.x,q.z))){
    for(let r=2;r<=32;r+=2)for(let k=0;k<16;k++){const a=k/16*Math.PI*2;
     const c={x:p.x+Math.cos(a)*r,z:p.z+Math.sin(a)*r};
-    if(!insideAnyCollider(c.x,c.z,.5,this.colliders.query(c.x,c.z,6),0))return c;}}
+    if(!insideAnyCollider(c.x,c.z,.5,this.colliders.query(c.x,c.z,6),this.pointFeetY(c.x,c.z)))return c;}}
   return q;}
  /** Nearest dry, collider-free spot: authored/generated offsets can land
   *  in the sea/canal (giao hàng khẩn drop at x=303, coop pads in the An
@@ -5224,8 +6234,10 @@ story(){const raw=(this.save as any).story;
    if(st.returnTo)st.returnTo=this.dryPoint(st.returnTo);
    if(st.from)st.from=this.dryPoint(st.from);
    if(st.to)st.to=this.dryPoint(st.to);
-   if(st.stops)st.stops=st.stops.map((p:any)=>this.dryPoint(p));
-   if(st.route)st.route=st.route.map((p:any)=>this.dryPoint(p));
+   // Spread like st.points: bare dryPoint dropped the stop label,
+   // so the objective could never name the authored tour stop.
+   if(st.stops)st.stops=st.stops.map((p:any)=>({...p,...this.dryPoint(p)}));
+   if(st.route)st.route=st.route.map((p:any)=>({...p,...this.dryPoint(p)}));
    if(st.guards)st.guards=st.guards.map((g:any)=>({...g,...this.dryPoint(g),
     patrol:(g.patrol||[]).map((p:any)=>this.dryPoint(p))})); // guards spawned/patrolled inside buildings
    if((st.kind==='park'||st.kind==='fishing'||st.kind==='sequence')
@@ -5282,12 +6294,24 @@ story(){const raw=(this.save as any).story;
   if(this.crate)this.crate.visible=false;}
  clearRun(notify=true){if(this.run&&notify)this.syncMech('abandon',this.run.title);
   this.cleanupStageProps();this.run=null;this.activity=null;this.crouch=false;
-  if(this.waypointSource==='run'){
+  if(this.waypointSource==='run'||!this.waypointSource){
    const back=this.displacedWaypoint;this.displacedWaypoint=null;
-   if(back){this.waypoint=V3(back.x,0,back.z);this.waypointLabel=back.label;this.waypointSource=back.source;}
-   else{this.waypoint=null;this.waypointLabel='';this.waypointSource=null;}}
-  else this.displacedWaypoint=null;}
- abandonRun(){if(!this.run)return false;const run=this.run;const t=run.title;
+   if(back){this.waypoint=V3(back.x,0,back.z);this.waypointLabel=back.label;this.waypointSource=back.source;
+    this.waypointShared=!!back.shared;}
+   else{this.waypoint=null;this.waypointLabel='';this.waypointSource=null;this.waypointShared=false;}}
+  // A manual/shared detour pin still active at run end keeps the pre-run
+  // displaced pin parked under it: clearWaypoint restores it once the
+  // detour is arrived at/cleared. Nulling it here silently destroyed it.
+  }
+ abandonRun(){if(!this.run)return false;
+  // Unconscious abandon (G / pause / phone all reachable while downed)
+  // cleared a heist run with only the walk-away consequence — wanted
+  // floor 1-2, no applyHeistResult failure confiscation — and the
+  // ambulance respawn then found no run to fail, so custody (wanted>=3)
+  // never triggered either. The downed outcome must settle the run:
+  // partner revive keeps it, hospital timeout fails it (respawnHospital).
+  if(this.downed){this.toast('Bạn đang ngất — không bỏ việc được lúc này. Đồng đội hồi sức thì làm tiếp, cấp cứu tới bệnh viện thì việc bị hủy.');return false;}
+  const run=this.run;const t=run.title;
   // Abandoning a heist is only clean while scouting (stealth stage<3).
   // From the stealth/camera stage on — or any time after a loud alarm —
   // the bank locks down for its full cooldown and a wanted floor stays:
@@ -5304,6 +6328,15 @@ story(){const raw=(this.save as any).story;
   this.clearRun(true);this.toast('Đã bỏ: '+t+'. Không nhận thưởng.'+
    (run.source==='campaign'?' Tới điểm đánh dấu bấm E khi muốn làm lại.':''));return true;}
  retryRun(){if(!this.lastRunDef)return false;const def=this.lastRunDef;
+  // Retry is a result-modal action (run already finished/cleared).
+  // A stale modal over a NEW active run — or a tap while downed —
+  // clearRun()ed that run first and only then hit startHeist/startRun
+  // guards, deleting a live heist with no abandon consequence and no
+  // failure settlement at all. Refuse before touching the live run.
+  if(this.run||this.downed){
+   this.toast(this.downed?'Bạn đang ngất — tỉnh lại rồi mới chơi lại được.'
+    :'Đang làm việc khác — xong hoặc bỏ (G) rồi mới chơi lại được.');
+   return false;}
   // Heist retry must go through startHeist: replaying the raw def
   // bypassed the bank cooldown after a failure (records.lastAt only
   // stamps success), the downed/level gates, and reused stage objects
@@ -5328,9 +6361,9 @@ story(){const raw=(this.save as any).story;
    ||(r.blind||0)>0||!!r.waitChoice;}
  private addScore(n:number){const r=this.run;if(!r||!Number.isFinite(n))return;
   r.score=Math.max(0,Math.round((Number.isFinite(r.score)?r.score:0)+n));}
- damageIntegrity(n:number,why=''){const r=this.run;if(!r||n<=0)return;
+ damageIntegrity(n:number,why=''){const r=this.run;if(!r||!Number.isFinite(n)||n<=0)return; /* NaN integrity never failed the run */
   const st=r.stage;if(!st||!(st.fragile||st.kind==='taxi'||st.kind==='transport'||st.speedCap||r.carrying))return;
-  if(r.jobId&&this.records()['equip:'+r.jobId])n*=.6;
+  if(r.jobId&&this.jobEquipped(r.jobId))n*=.6;
   r.integrity=Math.max(0,r.integrity-n);
   const now=performance.now();if(why&&now-(r.lastDmgToast||0)>3500){r.lastDmgToast=now;this.toast(why+' (nguyên vẹn '+Math.round(r.integrity)+'%)');}
   if(r.integrity<=0)this.finishRun(false,st.kind==='taxi'?'Khách quá hoảng vì lái ẩu, chuyến xe bị hủy.':st.speedCap?'Đoàn xe bị cắt đuôi vì lái quá nhanh.':'Hàng đã vỡ/hỏng hoàn toàn.');}
@@ -5393,7 +6426,10 @@ story(){const raw=(this.save as any).story;
    const repeat=run.source==='campaign'?1:prev.completions===0?1:Number.isFinite(run.repeatPct)?run.repeatPct/100:isNewBest?.6:.3;
    reward=Math.round(run.reward*quality*repeat
     *(run.source==='job'&&this.save.campaign?.choices?.oldTown==='rebuild'
-      &&this.save.completed.includes('c6m4')?1.1:1))
+      &&this.save.completed.includes('c6m4')?1.1:1)
+    // Job-level bonus (pre-run level; this run's xp lands below) on
+    // the base reward only — the first-clear bonus stays flat.
+    *(run.jobId?1+this.jobLevelBonusPct(run.jobId)/100:1))
     // Content defs promise a first-clear bonus (25% of reward, keyed
     // reward:<id>:first); it was declared but never paid. Campaign
     // replays are zeroed by completeCampaign below, so no double-pay.
@@ -5412,7 +6448,9 @@ story(){const raw=(this.save as any).story;
    // one toast for the final level, not one per level crossed.
    while(j.level<99&&j.xp>=j.level*180){j.xp-=j.level*180;j.level++;}
    if(j.level>=99)j.xp=Math.min(j.xp,99*180-1);
-   if(j.level>prevJobLevel)this.toast('Nghề lên cấp '+j.level+'!');
+   if(j.level>prevJobLevel)this.toast('Nghề lên cấp '+j.level
+    +'! Thưởng nghề này +'+this.jobLevelBonusPct(run.jobId)
+    +'% từ chuyến sau (tối đa +10%).');
    this.save.jobs[run.jobId]=j;if(!this.save.completed.includes(run.id))this.save.completed.push(run.id);}
   if(success&&run.source!=='campaign'&&!this.save.completed.includes(run.id))this.save.completed.push(run.id);
   if(success&&run.source==='minigame'&&Number.isFinite(run.x)&&Math.hypot(run.x-(-185),run.z-48)<70)
@@ -5429,7 +6467,13 @@ story(){const raw=(this.save as any).story;
     else if(success){
      reward=0;xp=prev.completions===0?120:60;
      if(settled.wanted>0)this.toast('Mức truy nã: '+'★'.repeat(settled.wanted)+' — tránh xa ngân hàng/cảnh sát, đổi trang phục và chờ nguội.');
-     this.toast(`Phi vụ xong: +${settled.dirty.toLocaleString('vi-VN')} xu BẨN. Rửa tiền ở đầu mối (phí theo mức truy nã) mới tiêu được.`);
+     // Online with a partner seat: hold the partner share back NOW,
+     // before the heist-done claim below lets the server pay them —
+     // otherwise both wallets keep the full take (+50% mint).
+     const heldSplit=this.holdHeistSplit(bank,run.attemptId,settled.dirty);
+     this.toast(heldSplit>0
+      ?`Phi vụ xong: +${settled.dirty.toLocaleString('vi-VN')} xu BẨN — giữ lại ${heldSplit.toLocaleString('vi-VN')} xu để chia đồng đội, chờ máy chủ xác nhận. Phần còn lại rửa ở đầu mối mới tiêu được.`
+      :`Phi vụ xong: +${settled.dirty.toLocaleString('vi-VN')} xu BẨN. Rửa tiền ở đầu mối (phí theo mức truy nã) mới tiêu được.`);
      const st=this.story();this.applyRel({trieuDuong:-1});
      if(bank.id==='bank-vinh-an'&&!st.epilogueDone.includes('epi-vault')){
       st.epilogueDone.push('epi-vault');
@@ -5452,7 +6496,16 @@ story(){const raw=(this.save as any).story;
   this.events.emit('result',result);
   if(success)this.audio.success();}
  chooseOption(i:number){const run=this.run,st=run?.stage;if(!run||!st||st.kind!=='choice')return;
-  const opt=st.options[i];if(!opt)return;run.waitChoice=false;
+  // Exactly once per asked choice: a stale/double click after the
+  // modal closed re-entered here and, when the next stage was also a
+  // choice, silently picked its option (score + story consequence)
+  // before upd_choice had even asked it.
+  if(!st.asked||!run.waitChoice)return;
+  // The choice modal stays clickable while downed (updateRun pauses,
+  // the DOM button does not): picking then advanced the stage and
+  // paid story money for a player lying unconscious.
+  if(this.downed)return;
+  const opt=st.options[i];if(!opt)return;run.waitChoice=false;st.asked=false;
   this.addScore(120);this.toast('Đã chọn: '+opt.label);this.syncMech('choice',opt.label);
   if(run.campaign){this.save.campaign=this.save.campaign||{chapter:1,mission:0,choices:{}};
    this.save.campaign.choices=this.save.campaign.choices||{};
@@ -5605,10 +6658,31 @@ story(){const raw=(this.save as any).story;
   // khiêng" a vehicle delivery, "bé lạc đoàn" a tour escort, "khơi
   // rãnh thoát nước" a harvest and "đoàn khách hai xe" a solo taxi.
   const mt=side.play?.mechanicType||'';const item=side.play?.params?.item||side.title;
+  // Content anchors some tiers at the place their objective names
+  // (SIDE_ANCHOR_OVERRIDE: rescue-1 phố đi bộ, rescue-2 bãi đỗ,
+  // rescue-3 bãi cát, rescue-6 quảng trường, farm-1 vườn) and
+  // retargets single stages (farm-1/2 deliver -> chợ An Bình).
+  // The runtime used to ignore all of it: every rescue tier drove
+  // to the pass (-28,-196) and every farm tier harvested a 26m
+  // ring around the garden centre. An anchor off the formula grid
+  // is authored; formula tiers (rescue-4/5 on the pass) keep the
+  // old route. Corrupt/missing content stages fall back the same
+  // way the tour route does (r49) — never a NaN waypoint.
+  const authoredAnchor=x!==job.x+(((lvl-1)*37)%41)-20
+   ||z!==job.z+(((lvl-1)*53)%41)-20;
+  const cStages=(Array.isArray(side.play?.stages)?side.play.stages:[])
+   .filter((s:any)=>s&&Number.isFinite(s.x)&&Number.isFinite(s.z));
+  const cStage=(kind:string)=>cStages.find((s:any)=>s.kind===kind);
   if(side.id==='side-delivery-4')stages=[{kind:'hunt',label:'Địa chỉ chỉ ghi số nhà cũ: hỏi dân hẻm (E), máy đo nóng/lạnh dẫn tới đúng cửa giao gói thuốc',
      item:{x:x+24,z:z+18},returnTo:{x,z},timeLimit:360}];
   else if(side.id==='side-farm-6')stages=[{kind:'scan',label:'Trồng giống cà chua mới: xử lý 5 luống, tưới đúng lịch (đứng trong vòng sáng)',
-     points:this.ptsAround(x,z,5,16,lvl),timeLimit:360}];
+     points:this.ptsAround(x,z,5,13,lvl),timeLimit:360}];
+  // Tier 3 objective is a delivery (rau mới cắt -> chợ Vĩnh An lúc chợ
+  // vừa họp), not another harvest: the generic farm case built 7 harvest
+  // rows then carried the basket to chợ An Bình, the wrong market.
+  else if(side.id==='side-farm-3')stages=[this.carryStage(
+     'Nhận rau mới cắt tại vườn, đưa ra chợ Vĩnh An lúc chợ vừa họp — giữ rau tươi, đừng dập lá',
+     {x:-248,z:150},[{x:-185,z:58}],{fragile:true,vehicleOk:true,timeLimit:300})];
   else if(side.id==='side-tour-6')stages=[
      {kind:'escort',mode:'follow',label:'Dẫn đoàn nhà báo qua các điểm kể chuyện',npcName:'Đoàn nhà báo',
       from:{x:0,z:30},to:{x:62,z:40},stops:[{x:14,z:28},{x:34,z:12},{x:62,z:40}],timeLimit:420},
@@ -5627,10 +6701,31 @@ story(){const raw=(this.save as any).story;
   else if(mt==='carry-timed')stages=[this.carryStage('Giao '+item+' qua đường tắt, hàng nguyên vẹn (nhanh được điểm thưởng)',
     {x:14,z:28},this.ptsAround(x,z,1,55,lvl),{fragile:true,vehicleOk:true})];
   else if(mt==='search-pet'||mt==='lost-and-found'&&job.id==='repair')
+   // tour-4: bé tách đoàn Ở CHỢ (anchor r45C -185,48) — công thức
+   // offset đặt bé ở (-172,22), 29m phía bắc chợ; neo quanh chợ
+   // đúng điểm search của content (-173,56), khô/ngoài collider.
    stages=[{kind:'hunt',label:'Lần theo manh mối tìm '+item+': hỏi NPC (E), máy đo nóng/lạnh dẫn đường',
-     item:{x:x+((lvl*47)%70)-35,z:z+((lvl*31)%60)-30},returnTo:{x,z},timeLimit:360}];
-  else if(mt==='cleanup')stages=[{kind:'scan',label:'Khơi thông '+item+': xử lý 5 điểm thoát nước (đứng trong vòng sáng)',
-     points:this.ptsAround(x,z,5,16,lvl),timeLimit:360}];
+     item:side.id==='side-tour-4'?{x:-173,z:56}
+      :{x:x+((lvl*47)%70)-35,z:z+((lvl*31)%60)-30},returnTo:{x,z},timeLimit:360}];
+  // Cleanup count comes from params (farm tier 4 authors ditches:5) and
+  // the points ring the farm itself, not the side-mission anchor offset
+  // toward the canal/dock pool. (Tier 4 already scanned; it never built
+  // the 8 harvest rows — the count/anchor were the mismatch.)
+  else if(mt==='cleanup'){const ditches=Number(side.play?.params?.ditches);
+   const n=Number.isFinite(ditches)&&ditches>0?Math.floor(ditches):5;
+   stages=[{kind:'scan',label:'Khơi thông '+item+': xử lý '+n+' rãnh thoát nước quanh vườn (đứng trong vòng sáng)',
+     // 13m ring: at 16m the west ditch points landed in the canal
+     // and setupStage's dry snap displaced them ~6m off the rows.
+     points:this.ptsAround(job.id==='farm'?-248:x,job.id==='farm'?150:z,n,13,lvl),timeLimit:360}];}
+  // rescue-6's parade is anchored at the festival plaza with
+  // authored talk/escort/deliver points east along the phố; the
+  // generic 42m ring around the anchor looped the convoy through
+  // (-42,40)/(-11,-11) across the plaza blocks. Drive the
+  // authored points in order, slow. Other escort tiers (taxi-4,
+  // transport-6) sit on the formula grid and keep the ring.
+  else if(mt==='escort'&&job.id==='rescue'&&authoredAnchor&&cStages.length>=2)
+   stages=[this.cpStage('Tập kết cùng '+item+' rồi dẫn đoàn diễu hành, xe trục trặc xử lý tại chỗ, lái chậm giữ đoàn không bị cắt',
+     cStages.map((s:any)=>({x:s.x,z:s.z})),'vehicle',{precision:true,speedCap:14})];
   else if(mt==='escort')stages=[this.cpStage('Dẫn '+item+' qua các mốc, lái chậm giữ đoàn không bị cắt',
      this.ptsAround(x,z,4,42,lvl),'vehicle',{precision:true,speedCap:16})];
   else if(mt==='rescue-escort')stages=[
@@ -5639,7 +6734,7 @@ story(){const raw=(this.save as any).story;
      this.cpStage('Sang xe mắc kẹt thứ hai rồi dẫn cả hai về trạm, lái chậm',[ {x:-8,z:-240},{x:-20,z:-215}],'vehicle',{precision:true,speedCap:14})];
   else if(mt==='photo-guess')stages=[{kind:'hunt',label:'Tìm '+item+' theo ảnh chụp: hỏi NPC (E), máy đo nóng/lạnh dẫn đường',
      item:{x:x+((lvl*47)%70)-35,z:z+((lvl*31)%60)-30},returnTo:{x,z},timeLimit:360}];
-  if(stages.length){parScore=stages.length===1&&stages[0].kind==='carry'?440:720;
+  if(stages.length){parScore=stages.length===1?(stages[0].kind==='carry'?440:640):720; // single-stage authored (rescue-6 parade max ~790): par 720 put S out of reach
    if(!stages[0].label.includes(side.title))stages[0].label=side.title+' — '+stages[0].label;
    return {id:side.id,source:'job',title:side.title,objective:side.objective,reward:side.reward,xp:side.play.reward.xp,firstClearBonus:side.play.reward.firstClearBonus,x,z,
     parScore,parTime:stages.reduce((a,st)=>a+(st.par||120),0),stages,bestKey:'job:'+side.id,jobId:job.id,repeatPct:side.play.reward.repeatPct};}
@@ -5650,31 +6745,112 @@ story(){const raw=(this.save as any).story;
     // could not reach even A (585); 3-drop tiers keep a real par.
     parScore=440+(Math.min(3,lvl)-1)*160;break;
    case 'taxi':{const drops=[{x:92,z:58},{x:205,z:82},{x:-8,z:-120},{x:-185,z:48},{x:218,z:150},{x:34,z:-16}];
+    // taxi-5 'Đón khách ở cảng': anchor content (160,-30) neo lùi cho
+    // offset chặng content, runtime pickup=anchor đón khách cách cảng
+    // (205,-52) 50m giữa đường. Đón đúng bến cảng (điểm transport).
     stages=[{kind:'taxi',label:'Đón khách rồi lái êm tới điểm đến — phanh gấp, va chạm làm khách hoảng',
-     pickup:{x,z},drop:drops[lvl-1],timeLimit:Math.round((240+lvl*35)*tight)}];parScore=700;break;}
+     pickup:lvl===5?{x:205,z:-52}:{x,z},drop:drops[lvl-1],timeLimit:Math.round((240+lvl*35)*tight)}];parScore=700;break;}
    case 'repair':stages=[this.seqStage('Chẩn đoán bệnh xe rồi sửa đúng công đoạn','diagnose',['Siết bu-lông','Căn chỉnh','Kiểm tra lại'],-196,22,{speed:.8+lvl*.06}),
      this.cpStage('Chạy thử xe sau sửa qua các checkpoint',[{x:-196,z:22},{x:-170,z:44},{x:-196,z:22}],'vehicle',{precision:true})];parScore=820;break;
-   case 'rescue':stages=[this.cpStage('Tới hiện trường xe hỏng trên đèo',[{x:-28,z:-196}],'vehicle'),
+   case 'rescue':{
+    // Authored-anchor tow tiers work where the objective says:
+    // reach the stranded vehicle, do the job on foot beside it,
+    // then lead it to the content safe point — labels and points
+    // straight from play.stages (reach/hold/escort). rescue-4 is
+    // the pass tier (formula anchor) and keeps the pass route.
+    const reach=cStage('reach'),hold=cStage('hold'),safe=cStage('escort');
+    if(authoredAnchor&&reach&&hold&&safe){
+     const task=side.play?.params?.task;
+     const steps=task==='thay-lop'?['Kích xe','Tháo lốp xẹp','Lắp lốp dự phòng','Siết ốc']
+      :task==='cau-binh'?['Kẹp cực dương','Kẹp cực âm','Nổ máy thử']
+      :side.play?.params?.surface==='cat'?['Móc cáp kéo','Kéo thẳng, giữ góc','Đưa xe lên mặt cứng']
+      :['Kích điện','Thay lốp','Nổ máy thử'];
+     stages=[this.cpStage(reach.label,[{x:reach.x,z:reach.z}],'vehicle'),
+      this.seqStage(hold.label+': bấm E đúng vùng xanh','needle',steps,hold.x,hold.z,{speed:.9}),
+      this.cpStage(safe.label,[{x:safe.x,z:safe.z}],'vehicle',{precision:true,speedCap:14})];}
+    else stages=[this.cpStage('Tới hiện trường xe hỏng trên đèo',[{x:-28,z:-196}],'vehicle'),
      this.seqStage('Kích ắc quy / thay lốp: bấm E đúng vùng xanh','needle',['Kích điện','Thay lốp','Nổ máy thử'],-28,-196,{speed:.9}),
-     this.cpStage('Dẫn xe về trạm, lái chậm và giữ khoảng cách',[{x:-20,z:-215},{x:-8,z:-240}],'vehicle',{precision:true,speedCap:14})];parScore=850;break;
+     this.cpStage('Dẫn xe về trạm, lái chậm và giữ khoảng cách',[{x:-20,z:-215},{x:-8,z:-240}],'vehicle',{precision:true,speedCap:14})];
+    parScore=850;break;}
    case 'photo':{const spots=[{x:218,z:168,label:'Hoàng hôn Vịnh Lam'},{x:0,z:33,label:'Quảng trường Ánh Dương'},
      {x:-185,z:58,label:'Chợ Vĩnh An'},{x:238,z:150,label:'Cầu tàu Vịnh Lam'},
      {x:-225,z:185,label:'Đồng lúa An Bình'},{x:-8,z:-262,label:'Đèo Hải Vân'}];
-    const n=Math.min(6,lvl+1); // tier 6 = bộ ảnh đủ 6 khu, không còn 3 góc lặp lại mọi tier
-    stages=[{kind:'photo',label:'Chụp '+n+' góc theo yêu cầu — ánh sáng đẹp cho điểm cao',frozen:true,timeLimit:180+n*90,
-     points:spots.slice(0,n)}];parScore=420+n*160;break;}
-   case 'tour':{const route=[{x:14,z:28},{x:34,z:12},{x:62,z:40},{x:92,z:58},{x:150,z:66},{x:205,z:95}];
-    const stops=route.slice(0,Math.min(6,lvl+2));
-    stages=[{kind:'escort',mode:'follow',label:'Dẫn khách qua '+stops.length+' điểm kể chuyện, đừng bỏ khách lại',
-     npcName:'Khách du lịch',from:{x:0,z:30},to:stops[stops.length-1],stops,timeLimit:300+lvl*60}];parScore=560+lvl*90;break;}
+    // Single-subject tiers are anchored at their subject (quán
+    // cô Ba, cầu tàu, chợ đêm, bãi biển, đèo) with one authored
+    // photo stage; the cumulative spot list made tier 1 shoot
+    // the beach + plaza instead of the breakfast quán. Only
+    // tier 6 (params.districts:6) shoots the six-district set.
+    const shot=cStage('photo');
+    const districts=Number(side.play?.params?.districts);
+    if(authoredAnchor&&shot&&!(districts>1)){
+     stages=[{kind:'photo',label:'Chụp '+item+' — ánh sáng đẹp cho điểm cao',frozen:true,
+      timeLimit:270,points:[{x:shot.x,z:shot.z,label:item}]}];parScore=580;}
+    else{const n=Number.isFinite(districts)&&districts>1
+      ?Math.min(6,Math.floor(districts)):Math.min(6,lvl+1);
+     stages=[{kind:'photo',label:'Chụp '+n+' góc theo yêu cầu — ánh sáng đẹp cho điểm cao',frozen:true,timeLimit:180+n*90,
+      points:spots.slice(0,n)}];parScore=420+n*160;}
+    break;}
+   case 'tour':{
+    // tour-1/2/3 author play.route (named stops in the objective's
+    // district, count=params.stops): walk that route in order,
+    // meeting the group at the content anchor (talk stage), instead
+    // of the generic plaza loop every tier used to share. A missing
+    // or corrupt route falls back to the generic loop, never to a
+    // zero-stop escort softlock.
+    const authored=(Array.isArray(side.play?.route)?side.play.route:[])
+     .filter((p:any)=>p&&Number.isFinite(p.x)&&Number.isFinite(p.z));
+    if(authored.length>=2){
+     const stops=authored.map((p:any)=>({x:p.x,z:p.z,label:String(p.label||'')}));
+     stages=[{kind:'escort',mode:'follow',routeStops:true,count:stops.length,
+      label:'Dẫn khách qua '+stops.length+' điểm kể chuyện, đừng bỏ khách lại',
+      npcName:'Khách du lịch',from:{x,z},to:{x:stops[stops.length-1].x,z:stops[stops.length-1].z},
+      stops,timeLimit:300+lvl*60}];}
+    else{const route=[{x:14,z:28},{x:34,z:12},{x:62,z:40},{x:92,z:58},{x:150,z:66},{x:205,z:95}];
+     const stops=route.slice(0,Math.min(6,lvl+2));
+     stages=[{kind:'escort',mode:'follow',label:'Dẫn khách qua '+stops.length+' điểm kể chuyện, đừng bỏ khách lại',
+      npcName:'Khách du lịch',from:{x:0,z:30},to:stops[stops.length-1],stops,timeLimit:300+lvl*60}];}
+    parScore=560+lvl*90;break;}
    case 'fishing':stages=[{kind:'fishing',label:'Câu đủ '+Math.min(5,2+lvl)+' con cá ở cầu tàu',x:238,z:176,frozen:true,
      catches:Math.min(5,2+lvl),timeLimit:300}];parScore=700;break;
    case 'transport':stages=[this.seqStage('Xếp container lên xe: canh đúng vùng xanh','needle',['Cẩu hàng','Chằng dây','Kiểm tra tải'],205,-52,{speed:.85}),
      this.carryStage('Chở container tới kho — hàng nặng, lái chậm, tránh va chạm',{x:205,z:-52},lvl>=4?[{x:150,z:-20},{x:60,z:10},{x:-60,z:20}]:[{x:150,z:-20},{x:60,z:10}],{fragile:true,vehicleOk:true,transport:true})];parScore=880;break;
-   case 'farm':stages=[this.cpStage('Thu hoạch các luống rau theo thứ tự',this.ptsAround(-248,150,4+lvl,26,lvl),'foot'),
-     this.carryStage('Mang sọt nông sản ra chợ An Bình',{x:-248,z:150},[{x:-205,z:190}],{fragile:false})];parScore=720;break;
+   case 'farm':{ // Tier 1 authors rows:4 / objective 'Cắt rau 4 luống' —
+     // the flat 4+lvl built 5 harvest points against that objective.
+     // Remaining harvest tiers label by their own crop: tier 2 hái xoài
+     // and tier 5 gặt lúa both read 'thu hoạch N luống rau' before.
+     const rows=Number(side.play?.params?.rows);
+     const n=Number.isFinite(rows)&&rows>0?Math.floor(rows):4+lvl;
+     const label=Number.isFinite(rows)&&rows>0?'Cắt rau '+n+' luống theo thứ tự'
+      :side.play?.params?.rhythmWork?'Gặt và bó lúa chín qua '+n+' điểm, giữ nhịp đều cả buổi'
+      :side.play?.params?.ripeOnly?'Hái xoài chín tới qua '+n+' điểm, quả xanh để lại trên cây'
+      :'Thu hoạch '+item+' qua '+n+' điểm theo thứ tự';
+     // Harvest where the tier's collect stage sits (farm-1 vườn
+     // (-248,150), farm-2 xoài (-231,142), farm-5 lúa (-243,137)),
+     // inside its authored radius — the old 26m ring around the
+     // garden centre put points in the canal for every tier.
+     // Carry pickup is the content carry point; the drop reads
+     // the content deliver point only when that stage names chợ
+     // An Bình (farm-1/2, retargeted r53) — farm-5's formula
+     // deliver (-179,117) sits in the canal, so it keeps the
+     // market drop. Missing/corrupt stages keep the garden route.
+     const collect=cStage('collect'),carry=cStage('carry'),deliver=cStage('deliver');
+     const cx=collect?collect.x:-248,cz=collect?collect.z:150;
+     // ptsAround spreads 0.75–1.14x the ring (plus rounding), so
+     // 0.8x keeps every harvest point inside the collect radius.
+     const ring=collect&&Number.isFinite(collect.radius)&&collect.radius>0
+      ?collect.radius*.8:26;
+     const pickup=carry?{x:carry.x,z:carry.z}:{x:-248,z:150};
+     const drop=deliver&&String(deliver.label||'').includes('chợ An Bình')
+      ?{x:deliver.x,z:deliver.z}:{x:-200,z:193};
+     stages=[this.cpStage(label,this.ptsAround(cx,cz,n,ring,lvl),'foot'),
+      this.carryStage('Mang sọt nông sản ra chợ An Bình',pickup,[drop],{fragile:false})];
+     parScore=720;break;}
    case 'lost':stages=[{kind:'hunt',label:'Lần theo manh mối: hỏi NPC (E), máy đo nóng/lạnh dẫn tới đồ thất lạc',
-     item:{x:x+((lvl*47)%70)-35,z:z+((lvl*31)%60)-30},returnTo:{x,z},timeLimit:300}];parScore=680;break;
+     // lost-3 'Máy ảnh ở cầu tàu': công thức offset đặt máy ảnh ở
+     // (190,153), 43m trong đất liền; đặt trên sàn cầu tàu (233,156)
+     // — dryPoint giữ nguyên (tâm cầu 238 bị đẩy ra mép 242,8).
+     item:lvl===3?{x:233,z:156}
+      :{x:x+((lvl*47)%70)-35,z:z+((lvl*31)%60)-30},returnTo:{x,z},timeLimit:300}];parScore=680;break;
    default:stages=[this.cpStage(side.objective,this.ptsAround(x,z,3,30,lvl),'foot')];}
   if(stages[0]&&!stages[0].label.includes(side.title))stages[0].label=side.title+' — '+stages[0].label;
   return {id:side.id,source:'job',title:side.title,objective:side.objective,reward:side.reward,xp:side.play.reward.xp,firstClearBonus:side.play.reward.firstClearBonus,x,z,
@@ -5715,6 +6891,29 @@ story(){const raw=(this.save as any).story;
   // to a generic scan, 'Ngư dân cần phụ' to an escort and 'Đỗ xe thử
   // thách' to foot checkpoints instead of parking.
   const mt=ev.play?.mechanicType||'';const noun=ev.play?.params?.noun||t;
+  // Rescue/escort events whose content stages were pinned to the
+  // real place (r56: event-0/2/9/27/28/35) must play those points:
+  // the shared offsets spawned event-27's students east of the
+  // junction and ended at the junction itself, pushed event-28's
+  // bus passengers to (263,-100) inside a collider, and finished
+  // event-9's boat pull at the dock anchor instead of the pull
+  // point. Stages still on the formula grid (escort talk/escort/
+  // deliver at 0/+18/+32, rescue reach/hold/escort at 0/+2/-16)
+  // are not authored places and keep the old offsets, as does any
+  // corrupt stage set (wrong kind, NaN, empty label) — never a
+  // NaN waypoint or a softlock on a missing stage.
+  const cKinds=mt==='escort'?['talk','escort','deliver']
+   :['rescue-escort','tow-rescue','boat-rescue'].includes(mt)
+    ?['reach','hold','escort']:null;
+  const cFormula=mt==='escort'?[[0,0],[18,12],[32,22]]:[[0,0],[2,2],[-16,10]];
+  const cRaw=Array.isArray(ev.play?.stages)?ev.play.stages:[];
+  const cStages=cKinds&&cRaw.length===3&&cRaw.every((s:any,i:number)=>
+    s&&s.kind===cKinds[i]&&Number.isFinite(s.x)&&Number.isFinite(s.z)
+    &&typeof s.label==='string'&&s.label.trim().length>0)
+   &&cRaw.some((s:any,i:number)=>s.x!==x+cFormula[i][0]||s.z!==z+cFormula[i][1])
+   &&Math.hypot(cRaw[2].x-cRaw[1].x,cRaw[2].z-cRaw[1].z)>2
+   ?cRaw:null;
+  const cRadius=(s:any)=>Number.isFinite(s?.radius)&&s.radius>0?s.radius:4.5;
   if(mt==='fishing-timing'){const catches=Math.max(1,Math.min(5,Number(ev.play?.params?.targetCount)||2));
    stages=[{kind:'fishing',label:t+': câu '+catches+' con cá tại điểm đánh dấu',x,z,frozen:true,catches,timeLimit:180+catches*45}];}
   else if(mt==='job-shift')stages=[this.seqStage(t+': phụ việc đúng công đoạn (E đúng vùng xanh)','needle',['Nhận việc','Làm đúng nhịp','Bàn giao'],x,z,{speed:.9})];
@@ -5736,15 +6935,47 @@ story(){const raw=(this.save as any).story;
   // to spawn a walking Character named "chiếc xe chết máy" / "thuyền
   // mắc cạn" / "chó con lạc" and escort it home on foot.
   else if(mt==='escort'||mt==='rescue-escort')
-   stages=[{kind:'escort',mode:'rescue',label:t+': tìm và đưa về điểm an toàn',
+   // Authored: meet at the first content stage, pass the middle
+   // stage together (event-27 crosses the junction (0,12)), and
+   // finish at the last stage — labels straight from content.
+   stages=cStages?[{kind:'escort',mode:'rescue',
+     label:cStages[0].label+' — '+cStages[2].label,
+     npcName:String(noun).replace(/^nhóm /,'Nhóm '),
+     from:{x:cStages[0].x,z:cStages[0].z},
+     to:{x:cStages[2].x,z:cStages[2].z},
+     stops:[{x:cStages[1].x,z:cStages[1].z,label:cStages[1].label}],
+     contentStops:true,fromLabel:cStages[0].label,toLabel:cStages[2].label,
+     timeLimit:300}]
+    :[{kind:'escort',mode:'rescue',label:t+': tìm và đưa về điểm an toàn',
      npcName:String(noun).replace(/^nhóm /,'Nhóm '),
      from:{x:x+26,z:z+18},to:{x,z},timeLimit:300}];
-  else if(mt==='tow-rescue')stages=[
-   this.seqStage(t+': kiểm tra '+noun+', câu bình / thay lốp đúng công đoạn (E đúng vùng xanh)','needle',
+  else if(mt==='tow-rescue')stages=cStages?[
+   // Work beside the stranded vehicle at the hold stage, then
+   // push/lead to the authored safe point (chợ curb / replacement
+   // bus), not the x+18/z+10 offset inside the port containers.
+   this.seqStage(cStages[1].label+': bấm E đúng vùng xanh','needle',
+     ev.id==='event-28'
+      ?['Ổn định hành khách','Mở cửa an toàn','Kiểm tra trước khi chuyển xe']
+      :ev.id==='event-0'
+       ?['Kiểm tra cực bình','Câu bình đúng cực','Chèn bánh / nổ máy thử']
+       :['Kiểm tra','Câu bình / thay lốp','Nổ máy thử'],
+     cStages[1].x,cStages[1].z,{speed:.9}),
+   this.cpStage(cStages[2].label,[{x:cStages[2].x,z:cStages[2].z}],'foot',
+     {radius:cRadius(cStages[2])})]
+   :[this.seqStage(t+': kiểm tra '+noun+', câu bình / thay lốp đúng công đoạn (E đúng vùng xanh)','needle',
      ['Kiểm tra','Câu bình / thay lốp','Nổ máy thử'],x,z,{speed:.9}),
    this.cpStage(t+': đẩy / dẫn xe vào lề an toàn',[{x:x+18,z:z+10}],'foot')];
-  else if(mt==='boat-rescue')stages=[
-   {kind:'scan',label:t+': gỡ neo và kiểm tra '+noun+' ở 3 điểm (đứng trong vòng sáng)',
+  else if(mt==='boat-rescue')stages=cStages?[
+   {kind:'scan',label:cStages[0].label+': gỡ neo và kiểm tra '+noun+' ở 3 điểm (đứng trong vòng sáng)',
+     points:this.ptsAround(x,z,3,12,7),timeLimit:300},
+   this.seqStage(cStages[1].label+': kéo đều tay đúng nhịp (E đúng vùng xanh)','needle',
+     ['Buộc dây kéo','Kéo đều tay','Thả neo nước sâu'],
+     cStages[1].x,cStages[1].z,{speed:.85}),
+   // The pull only counts at the authored deep-water point in
+   // front of the dock; the old run ended at the anchor.
+   this.cpStage(cStages[2].label,[{x:cStages[2].x,z:cStages[2].z}],'foot',
+     {radius:cRadius(cStages[2])})]
+   :[{kind:'scan',label:t+': gỡ neo và kiểm tra '+noun+' ở 3 điểm (đứng trong vòng sáng)',
      points:this.ptsAround(x,z,3,12,7),timeLimit:300},
    this.seqStage(t+': kéo thuyền ra vùng nước sâu đúng nhịp (E đúng vùng xanh)','needle',
      ['Buộc dây kéo','Kéo đều tay','Thả neo nước sâu'],x,z,{speed:.85})];
@@ -5788,7 +7019,7 @@ story(){const raw=(this.save as any).story;
   else if(it.kind==='job'){const jobId=it.id==='port-job'?'transport':it.id==='farm-job'?'farm':'delivery';
    this.startJob(jobId);return;}
   else if(it.kind==='boat'){const boat=[...this.vehicles.entries()].find(([,v])=>v.spec.kind==='boat');
-   if(boat){this.setWaypoint(boat[1].group.position.x,boat[1].group.position.z,'Thuyền máy Vịnh Lam');
+   if(boat){this.setWaypoint(boat[1].group.position.x,boat[1].group.position.z,'Thuyền máy Vịnh Lam',false);
     this.toast('Thuyền ở điểm đánh dấu. Tới gần rồi bấm F để lên thuyền.');}
    else this.toast('Chưa có thuyền khả dụng ở bến.');return;}
   else if(it.kind==='activity'){this.startMinigame('mini-7');return;}
@@ -5799,7 +7030,21 @@ story(){const raw=(this.save as any).story;
    if(wait>0){this.toast(`Vừa nhận thưởng ở ${def.title} — thử lại sau ${Math.ceil(wait/60)} phút nữa. Làm việc khác trong lúc chờ nhé.`);return;}
    this.startRun(def);}}
  // ---- run update ----
- private partnerPos(){for(const r of this.remote.values())if(r.connected&&!r.hidden)return r.char.group.position;return null;}
+ private partnerPos(){for(const r of this.remote.values())
+   // A partner inside a home instance shares the street x/z at y 48-76:
+   // XZ consumers (coop pads, photo duo, dual checkpoint) counted them
+   // as standing on the pad / in frame / at the gate through the floor.
+   if(r.connected&&!r.hidden&&this.sameInstance(r.target.y,r.target.x,r.target.z))
+    return r.char.group.position;return null;}
+ /** Partner actually standing on foot: a downed partner lying on a
+  *  coop pad / dual gate, or one seated in a vehicle driving over
+  *  it, counted as "standing" — the heist alarm pads activated off
+  *  an unconscious body and the duo bonus paid for a passenger. */
+ private partnerStandingPos(){
+  if(this.partnerLife?.downed)return null;
+  for(const r of this.remote.values())
+   if(r.connected&&r.vehicleId)return null;
+  return this.partnerPos();}
  private stageTarget(st:any){const run=this.run;
   switch(st.kind){
    case 'checkpoints':case 'scan':case 'photo':return st.points[Math.min(st.cp,st.points.length-1)];
@@ -5819,14 +7064,40 @@ story(){const raw=(this.save as any).story;
    default:return {x:st.x??this.pos.x,z:st.z??this.pos.z};}}
  private beginRadius(st:any){return st.kind==='photo'?36:st.kind==='park'?55:st.kind==='taxi'?34:
   st.kind==='chase'?16:st.kind==='checkpoints'?(st.mode==='foot'?6:10):st.kind==='fishing'?4.5:st.kind==='sequence'?7:9;}
+ /** Frozen point stages (fishing / sequence incl. basketball shots)
+  *  only exist at their point. Movement freezes once begun, but a
+  *  partner can drive you away as passenger (or a vehicle shoves you
+  *  out of the spot): without a distance gate the stage kept scoring
+  *  from across the map after stepping out, and its clock/bite window
+  *  expired while you were gone. Slack past the begin radius absorbs
+  *  push-outs; stages without a point are unaffected. */
+ private atFrozenPoint(st:any){
+  if(!st||(st.kind!=='fishing'&&st.kind!=='sequence')
+   ||!Number.isFinite(st.x)||!Number.isFinite(st.z))return true;
+  return Math.hypot(this.pos.x-st.x,this.pos.z-st.z)<=this.beginRadius(st)+3.5
+   &&this.atStageLevel(st.x,st.z);}
  private beginBlocker(st:any){const inVeh=!!this.currentVehicle;
   if(st.kind==='checkpoints'){if(st.mode==='vehicle'&&!inVeh)return 'Cần lên phương tiện để bắt đầu chặng lái';
    if(st.mode==='boat'&&this.vehicles.get(this.currentVehicle||'')?.spec.kind!=='boat')return 'Cần lái thuyền (bến thuyền ở điểm đánh dấu)';
    if(st.mode==='foot'&&inVeh)return 'Xuống xe để bắt đầu chặng chạy bộ';}
-  if(['sequence','fishing','photo','scan','stealth','coop','hunt','chase','escort','hide-seek'].includes(st.kind)&&inVeh)
+  if(ON_FOOT_STAGE_KINDS.includes(st.kind)&&inVeh)
    return 'Xuống phương tiện để thực hiện';
   if(st.kind==='park'&&!inVeh)return 'Cần ngồi trên xe để đỗ';
-  if(st.kind==='taxi'&&st.phase!=='drop'&&!inVeh)return 'Cần lái xe tới đón khách';
+  if(st.kind==='taxi'){
+   if(st.phase!=='drop'&&!inVeh)return 'Cần lái xe tới đón khách';
+   // Any-vehicle taxi boarded the passenger onto a 1-seat bicycle /
+   // a boat, and a mid-trip swap to a bicycle still completed the
+   // drop. The passenger needs a real spare seat on a land vehicle:
+   // a partner already in the passenger seat of a 2-seat bike leaves
+   // no seat for the guest either.
+   if(inVeh){const v=this.vehicles.get(this.currentVehicle!);
+    if(v&&(v.spec.kind==='boat'||v.spec.seats<2))
+     return 'Khách cần xe có ghế phụ (không phải xe đạp/thuyền) — đổi xe rồi đón/trả khách';
+    const vs=this.vehicleState?.get(this.currentVehicle!);
+    const otherAboard=[vs?.driver,vs?.passenger]
+     .some(p=>p&&p!==this.net.playerId);
+    if(otherAboard&&v&&v.spec.seats<3)
+     return 'Xe đã đủ chỗ (đồng đội đang ngồi ghế phụ) — cần xe rộng hơn cho khách';}}
   return '';}
  updateRun(dt:number){const run=this.run;if(!run)return;const st=run.stage;if(!st)return;
   // Downed pauses the run clock/stages: scan/coop holds must not progress
@@ -5837,8 +7108,23 @@ story(){const raw=(this.save as any).story;
   // target: stealth entry vs first clue point sent players to the clue
   // while begin required the entry 20m away — a waypoint softlock.
   const target=run.state==='travel'?this.stageStart(st):this.stageTarget(st);
-  const wpKey=run.stageIdx+':'+run.state+':'+Math.round(target.x)+','+Math.round(target.z)+':'+(st.cp||0)+':'+(st.phase||'');
-  if(run.wpKey!==wpKey){run.wpKey=wpKey;this.setWaypoint(target.x,target.z,run.title,false,'run');}
+  // Primitive-field compare instead of a concatenated string key per
+  // fixed step (r44: 34ns + string alloc -> ~5ns, no alloc). run.wpKey
+  // stays as the force-refresh flag: clearWaypoint / photo stageDone
+  // reset it to '' to bring the stage pin back next step.
+  const wpX=Math.round(target.x),wpZ=Math.round(target.z),wpCp=st.cp||0,wpPhase=st.phase||'';
+  const wpStop=st.stopIdx||0;
+  if(!run.wpKey||run.wpStage!==run.stageIdx||run.wpState!==run.state
+   ||run.wpX!==wpX||run.wpZ!==wpZ||run.wpCp!==wpCp||run.wpPhase!==wpPhase
+   ||run.wpStop!==wpStop){
+   run.wpKey='1';run.wpStage=run.stageIdx;run.wpState=run.state;
+   run.wpX=wpX;run.wpZ=wpZ;run.wpCp=wpCp;run.wpPhase=wpPhase;run.wpStop=wpStop;
+   // Authored tour stop: the pin names the current stop, not just
+   // the job title, so map/HUD agree with the objective text.
+   const stopLabel=run.state!=='travel'&&st.kind==='escort'
+    ?st.stops?.[wpStop]?.label:'';
+   this.setWaypoint(target.x,target.z,
+    stopLabel?run.title+' — '+stopLabel:run.title,false,'run');}
   if(this.activity){this.activity.objective=this.keyText(st.objective);const at=this.activity.target??(this.activity.target={x:0,z:0});at.x=target.x;at.z=target.z;}
   this.updateMechProps(dt,st);
   if(run.state==='travel'){const start=this.stageStart(st);
@@ -5855,8 +7141,12 @@ story(){const raw=(this.save as any).story;
    // No time-limit failure (user rule): the clock only displays and
    // feeds the par-time speed bonus. Overtime keeps counting up.
    if(st.timerInTravel&&st.timeLimit)st.timer-=dt;
-   if(!this.inside&&d<this.beginRadius(st)){const block=this.beginBlocker(st);
+   if(!this.inside&&d<this.beginRadius(st)&&(this.lockpick||this.pendingTheft))
+    st.objective=st.label+' — xong hoặc bỏ bẻ khóa xe trước, rồi stage mới bắt đầu • G: bỏ qua';
+   else if(!this.inside&&d<this.beginRadius(st)){const block=this.beginBlocker(st);
     if(block){const now=performance.now();if(now-(run.lastBlockToast||0)>4000){run.lastBlockToast=now;this.toast(block+'.');}}
+    else if(!this.atBeginLevel(st,start))
+     st.objective=st.label+' — xuống cùng tầng với điểm đánh dấu để bắt đầu • G: bỏ qua';
     else this.beginStage();}
    return;}
   run.elapsed+=dt;st.elapsed+=dt;
@@ -5864,6 +7154,12 @@ story(){const raw=(this.save as any).story;
    const after=Math.ceil(run.countdown);
    if(after<before&&after>0)this.audio.ui();
    if(run.countdown<=0){run.state='active';this.audio.success();this.toast('Đi!');}
+   return;}
+  // Away from a frozen stage's point the stage pauses whole (clock,
+  // bite window, needle): it neither scores nor expires while the
+  // player is being driven/shoved elsewhere.
+  if(!this.atFrozenPoint(st)){
+   st.objective='Quay lại điểm đánh dấu để tiếp tục — hoạt động tạm dừng khi bạn ở xa';
    return;}
   // Clock runs into overtime instead of failing the run (only online
   // 1v1 hide-seek keeps a win-condition clock; solo hide-seek overtimes).
@@ -5921,6 +7217,26 @@ story(){const raw=(this.save as any).story;
  /** The level a checkpoint gate physically sits on (where its ring is
   *  drawn): boat gates on the water, vehicle gates on the driveable
   *  deck, foot gates on the highest walkable top. */
+ /** Stage points sit on the terrain (dryPoint-snapped XZ): progression
+  *  was XZ-only, so scan/coop/hunt/carry/park/taxi/stealth/escort
+  *  holds completed from a bridge deck / roof / podium above the point
+  *  (checkpoints and prompts already Y-gate). Tolerance matches
+  *  checkpointReached: jump apex + seat height + low podium count,
+  *  a 3.6m deck overhead does not. */
+ private atStageLevel(x:number,z:number,y=this.pos.y){
+  return Math.abs(y-groundHeight(x,z))<=2.6;}
+ /** Travel begin was XZ-only: a frozen sequence/fishing/choice stage
+  *  began (and completed) from the bridge deck / roof above its point,
+  *  and scan/coop/escort stages started their clocks up there even
+  *  though progression itself Y-gates. Photo (36m begin radius, the
+  *  subject's level is not the photographer's) and hide-seek (starts
+  *  at the player's own spot, blind clock already ticking) exempt. */
+ private atBeginLevel(st:any,start:{x:number;z:number}){
+  if(st.kind==='photo'||st.kind==='hide-seek')return true;
+  if(st.kind==='checkpoints')
+   return Math.abs(this.pos.y-this.checkpointY(st,start))<=2.6;
+  const v=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;
+  return this.atStageLevel(start.x,start.z,v?v.group.position.y:this.pos.y);}
  private checkpointY(st:any,p:{x:number;z:number}){
   return st.mode==='boat'?.12
    :surfaceHeight(p.x,p.z,undefined,VEHICLE_STEP_UP,st.mode==='vehicle');}
@@ -5947,7 +7263,7 @@ story(){const raw=(this.save as any).story;
    // Dual checkpoint is a duo bonus, never a progression gate: solo (or
    // partner left mid-stage) passes immediately; a present-but-far
    // partner gets a grace wait, then solo completion proceeds anyway.
-   if(st.dual){const pp=this.partnerPos();
+   if(st.dual){const pp=st.mode==='foot'?this.partnerStandingPos():this.partnerPos();
     if(pp&&(Math.hypot(pp.x-p.x,pp.z-p.z)>14||Math.abs(pp.y-pointY)>2.6)){
      st.dualWait=(st.dualWait||0)+dt;
      if(st.dualWait<20){st.objective=`Chờ đồng đội cùng tới checkpoint… (một mình qua sau ${Math.ceil(20-st.dualWait)} giây)`;return;}
@@ -6009,7 +7325,8 @@ story(){const raw=(this.save as any).story;
     const wasDeep=this.deepWater(bx,bz,v.floorY);
     v.group.position.x+=Math.sin(v.group.rotation.y)*v.speed*sdt;
     v.group.position.z+=Math.cos(v.group.rotation.y)*v.speed*sdt;
-    if(!wasDeep&&this.deepWater(v.group.position.x,v.group.position.z,v.floorY)){
+    if(!wasDeep&&this.vehicleDeepAt(v.group.position.x,v.group.position.z,
+     v.group.rotation.y,v.speed,v.spec,v.floorY)){
      v.group.position.x=bx;v.group.position.z=bz;v.speed*=.4;break;}
     v.floorY=surfaceHeight(v.group.position.x,v.group.position.z,v.floorY,VEHICLE_STEP_UP,true);
     // Walls AND vehicles are solid for Vy too (walls are solid for Vy too).
@@ -6042,23 +7359,27 @@ story(){const raw=(this.save as any).story;
    const d=Math.hypot(this.pos.x-at.x,this.pos.z-at.z);
    st.objective=(st.phase==='pickup'?'Nhận hàng':'Nhặt lại hàng')+` — còn ${Math.round(d)} m`+
     (st.transport?' (dừng xe trong vòng để chất hàng)':v?' (xuống xe rồi bấm E khi tới gần)':' (bấm E khi tới gần)');
-   if(st.transport&&v&&d<9&&Math.abs(v.speed)<2)this.pickupCargo(st);
+   if(st.transport&&v&&d<9&&Math.abs(v.speed)<2&&this.atStageLevel(at.x,at.z,v.group.position.y))this.pickupCargo(st);
    return;}
   const drop=st.drops[st.dropIdx];if(!drop){this.stageDone();return;}
   const d=Math.hypot(this.pos.x-drop.x,this.pos.z-drop.z);
   st.objective=`Giao hàng ${st.dropIdx+1}/${st.drops.length} — còn ${Math.round(d)} m • nguyên vẹn ${Math.round(run.integrity)}%`+(v&&d<8&&Math.abs(v.speed)>=2.5?' • dừng xe trong vòng để giao':'');
-  if(d<(v?8:5)&&(!v||Math.abs(v.speed)<2.5)){st.hold+=dt;if(st.hold>.8){st.hold=0;st.dropIdx++; // no drive-through delivery at speed
+  if(d<(v?8:5)&&(!v||Math.abs(v.speed)<2.5)&&this.atStageLevel(drop.x,drop.z,v?v.group.position.y:this.pos.y)){st.hold+=dt;if(st.hold>.8){st.hold=0;st.dropIdx++; // no drive-through delivery at speed
     this.addScore(180+Math.round(run.integrity));this.audio.success();
     this.syncMech('drop',`${run.title} • đã giao ${st.dropIdx}/${st.drops.length}`);
     if(st.dropIdx>=st.drops.length){run.carrying=false;this.stageDone();}
     else this.toast('Đã giao một điểm. Còn '+(st.drops.length-st.dropIdx)+' điểm nữa.');}}
   else st.hold=0;}
- private pickupCargo(st:any){const run=this.run;run.carrying=true;st.phase='deliver';st.hold=0;
+ private pickupCargo(st:any){const run=this.run;
+  if(this.downed||this.inside)return; // transport pickup in a vehicle stays legal
+  const at=st.phase==='dropped'?st.cratePos:st.pickup;
+  if(at&&!this.atStageLevel(at.x,at.z))return; // prompt XZ-only picked cargo up through a deck
+  run.carrying=true;st.phase='deliver';st.hold=0;
   this.audio.pickup();this.toast(st.fragile?'Đã nhận hàng dễ vỡ. Đi nhẹ, tránh va chạm, Q để đặt xuống.':'Đã nhận hàng.');}
  private upd_scan(dt:number,st:any){const p=st.points[st.cp];if(!p){this.stageDone();return;}
   const d=Math.hypot(this.pos.x-p.x,this.pos.z-p.z);const spd=Math.hypot(this.vel.x,this.vel.z);
   st.objective=`Khảo sát điểm ${st.cp+1}/${st.points.length}`+(d<4.5?(spd<1.2?' — đang quét…':' — đứng yên để quét'):` — còn ${Math.round(d)} m`);
-  if(d<4.5&&spd<1.2){st.hold+=dt/2.2;if(st.hold>=1){st.hold=0;st.cp++;this.addScore(150);
+  if(d<4.5&&spd<1.2&&this.atStageLevel(p.x,p.z)){st.hold+=dt/2.2;if(st.hold>=1){st.hold=0;st.cp++;this.addScore(150);
     this.audio.pickup();this.spawnParticles(V3(p.x,groundHeight(p.x,p.z)+1.2,p.z),0x9db894,12);
     if(st.cp>=st.points.length)this.stageDone();}}
   else st.hold=Math.max(0,st.hold-dt*.5);}
@@ -6067,15 +7388,15 @@ story(){const raw=(this.save as any).story;
   const d=Math.hypot(v.group.position.x-st.x,v.group.position.z-st.z);
   let dy=Math.abs(((v.group.rotation.y-st.yaw)%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI);
   dy=Math.min(dy,Math.abs(dy-Math.PI));
-  const ok=d<4.6&&Math.abs(v.speed)<.6&&dy<.55;
+  const ok=d<4.6&&Math.abs(v.speed)<.6&&dy<.55&&this.atStageLevel(st.x,st.z,v.group.position.y);
   st.objective=d>=4.6?`Đưa xe vào ô đỗ — còn ${Math.round(d)} m`:
    Math.abs(v.speed)>=.6?'Dừng hẳn trong ô đỗ':dy>=.55?'Chỉnh hướng xe song song vạch đỗ':'Giữ nguyên… sắp xong';
   if(ok){st.hold+=dt;if(st.hold>=1.5){this.addScore(Math.round(260-d*22-dy*140));this.stageDone();}}
   else st.hold=0;}
  private upd_coop(dt:number,st:any){const run=this.run;st.latch=st.latch||[0,0];
-  const pp=this.partnerPos();
-  st.myPad=st.pads.findIndex((p:any)=>Math.hypot(this.pos.x-p.x,this.pos.z-p.z)<2.4);
-  st.partnerPad=pp?st.pads.findIndex((p:any)=>Math.hypot(pp.x-p.x,pp.z-p.z)<2.4):-1;
+  const pp=this.partnerStandingPos();
+  st.myPad=st.pads.findIndex((p:any)=>Math.hypot(this.pos.x-p.x,this.pos.z-p.z)<2.4&&this.atStageLevel(p.x,p.z));
+  st.partnerPad=pp?st.pads.findIndex((p:any)=>Math.hypot(pp.x-p.x,pp.z-p.z)<2.4&&this.atStageLevel(p.x,p.z,pp.y)):-1;
   for(let i=0;i<2;i++)st.latch[i]=Math.max(0,st.latch[i]-dt);
   if(st.myPad>=0&&st.latch[st.myPad]<=0){st.latch[st.myPad]=st.latchTime||14;
    this.audio.pickup();this.syncMech('switch',run.title+' • bệ '+(st.myPad+1)+' đã khóa');
@@ -6083,28 +7404,40 @@ story(){const raw=(this.save as any).story;
     (pp?'Đồng đội đứng bệ còn lại (nhanh hơn)!':'Chạy sang bệ còn lại ngay — một mình vẫn qua được!'));}
   const bothLatched=st.latch[0]>0&&st.latch[1]>0;
   const bothStanding=st.myPad>=0&&st.partnerPad>=0&&st.myPad!==st.partnerPad;
-  st.objective=bothStanding||bothLatched?'Giữ nguyên vị trí… đang kích hoạt':
+  // Latches alone do not activate: both players could latch a pad
+  // each, walk off, and the stage completed itself behind them
+  // (heist alarm pads included). Someone must still stand on a pad;
+  // the solo path (stand on pad 2 while pad 1 stays latched) counts.
+  const activating=bothStanding
+   ||(bothLatched&&(st.myPad>=0||st.partnerPad>=0));
+  st.objective=activating?'Giữ nguyên vị trí… đang kích hoạt':
+   bothLatched?'Cả hai bệ đã khóa — quay lại đứng lên một bệ để kích hoạt':
    st.latch.some((l:number)=>l>0)?`Một bệ đã khóa (${Math.ceil(Math.max(...st.latch))} giây) — cần bệ còn lại`:
    'Hai người đứng lên hai bệ sáng (một mình: khóa bệ đầu rồi chạy sang bệ kia)';
-  if(bothStanding||bothLatched){st.hold+=dt;if(st.hold>=(st.holdTime||2.5)){this.addScore(320);this.stageDone();}}
+  if(activating){st.hold+=dt;if(st.hold>=(st.holdTime||2.5)){this.addScore(320);this.stageDone();}}
   else st.hold=Math.max(0,st.hold-dt);}
  private upd_hunt(dt:number,st:any){const run=this.run;
   if(!st.found){const d=Math.hypot(this.pos.x-st.item.x,this.pos.z-st.item.z);st.hotCold=d;
-   st.objective=d<4.2?'Đúng chỗ này! Giữ E để đào/tìm':d<12?'Rất nóng! Đang ở rất gần':
+   // Lost kit: 40% wider search radius and 40% faster dig/find hold.
+   const kit=this.jobEquipped('lost')?1.4:1;const findR=4.2*kit;
+   st.objective=d<findR?'Đúng chỗ này! Giữ E để đào/tìm':d<12?'Rất nóng! Đang ở rất gần':
     d<30?'Nóng dần…':d<70?'Ấm… hỏi NPC để xin manh mối (E)':'Lạnh. Hỏi NPC quanh đây để xin manh mối (E)';
-   if(d<4.2&&this.input.down('KeyE')){st.hold+=dt/2;
+   if(d<findR&&this.atStageLevel(st.item.x,st.item.z)&&this.input.down('KeyE')){st.hold+=dt/2*kit;
     if(st.hold>=1){st.found=true;run.carrying=true;this.addScore(220);this.audio.success();
      this.toast('Đã tìm thấy! Mang về điểm hẹn.');}}
    else st.hold=Math.max(0,st.hold-dt*.6);return;}
   const d=Math.hypot(this.pos.x-st.returnTo.x,this.pos.z-st.returnTo.z);
   st.objective='Mang đồ về điểm hẹn — còn '+Math.round(d)+' m';
-  if(d<5){run.carrying=false;this.addScore(160);this.stageDone();}}
+  if(d<5&&this.atStageLevel(st.returnTo.x,st.returnTo.z)){run.carrying=false;this.addScore(160);this.stageDone();}}
  /** Accessibility: "Hỗ trợ nhịp chậm" (Settings) eases every reflex
   * window — needle speed, green-zone width, memory show time, fishing
   * bite/reel — with NO score or reward penalty. */
  private slowTiming(){return !!this.save.settings?.slowTiming;}
  private seqZoneW(st:any,step:number){const base=Math.max(.07,(st.zoneW||.16)-step*.012-(st.variant==='rally'?(st.streak||0)*.006:0));
-  return this.slowTiming()?Math.min(.34,base*1.45):base;}
+  // Repair kit: 40% wider green zone (HUD reads this too, so the bar
+  // the player sees is the zone that judges). Same .34 cap as slowTiming.
+  const kit=this.jobEquipped('repair')?1.4:1;
+  return Math.min(.34,base*kit*(this.slowTiming()?1.45:1));}
  private initSequence(st:any){st.step=0;st.t=0;st.center=.3+Math.random()*.4;st.streak=0;
   st.heat=.3;st.cookProgress=0;st.shot=0;st.power=null;st.feedback='';st.feedbackT=0;
   if(st.variant==='memory'){st.memSeq=Array.from({length:st.memLen||4},()=>1+Math.floor(Math.random()*4));
@@ -6126,20 +7459,30 @@ story(){const raw=(this.save as any).story;
    if(st.memPhase==='show'){st.memT-=dt;st.objective='Ghi nhớ thứ tự dấu khắc…';
     if(st.memT<=0){st.memPhase='input';st.memIdx=0;}}
    else{st.objective=`Nhập lại dấu khắc ${st.memIdx+1}/${st.memSeq.length} bằng phím 1–4`;
+    // One digit per frame: two digits pressed together both read as
+    // hit() in the same tick, and the second was judged against the
+    // NEXT symbol — or, after the final symbol's stageDone, against
+    // memSeq[memIdx]===undefined on the stale stage, counting a miss
+    // (and at 3 misses finishRun) against the stage just advanced to.
     for(let k=1;k<=4;k++)if(this.input.hit('Digit'+k)){
      if(k===st.memSeq[st.memIdx]){st.memIdx++;this.audio.pickup();this.addScore(70);
       if(st.memIdx>=st.memSeq.length){this.addScore(180);this.stageDone();}}
      else{st.misses++;run.combo=0;this.addScore(-50);this.audio.crash(.4);
       if(st.misses>=3){this.finishRun(false,'Nhập sai dấu khắc quá 3 lần.');return;}
-      st.memPhase='show';st.memT=this.slowTiming()?3.8:2.2;this.toast('Sai thứ tự! Xem lại dấu khắc.');}}}
+      st.memPhase='show';st.memT=this.slowTiming()?3.8:2.2;this.toast('Sai thứ tự! Xem lại dấu khắc.');}
+     break;}}
    return;}
   if(st.variant==='diagnose'&&st.diagPhase==='choose'){
    st.objective='Chẩn đoán: '+st.diag.symptom+' (phím 1–3)';
+   // One digit per frame (same stale-stage hazard as memory above):
+   // correct+wrong pressed together scored +160, flipped to 'fix',
+   // then still counted the wrong digit as a miss — up to finishRun.
    for(let k=1;k<=3;k++)if(this.input.hit('Digit'+k)){
     if(k-1===st.diag.correct){this.addScore(160);st.diagPhase='fix';this.toast('Chẩn đoán đúng! Giờ sửa xe.');}
     else{st.misses++;this.addScore(-60);this.audio.crash(.4);
      if(st.misses>=3){this.finishRun(false,'Chẩn đoán sai quá nhiều lần.');return;}
-     this.toast('Chưa đúng bệnh. Nghe lại tiếng máy…');}}
+     this.toast('Chưa đúng bệnh. Nghe lại tiếng máy…');}
+    break;}
    return;}
   if(st.variant==='cook'){st.heat=Math.max(0,st.heat-dt*.16*(this.slowTiming()?.65:1));
    const inZone=st.heat>=.45&&st.heat<=.72;
@@ -6153,6 +7496,18 @@ story(){const raw=(this.save as any).story;
    st.variant==='shot'?`Lượt ${st.shot+1}/${st.shots} — ${st.power===null?'canh lực':'canh góc'} (E)`:
    `${st.steps[st.step]} (${st.step+1}/${st.steps.length}) — bấm E trong vùng xanh`;}
  seqHit(){const run=this.run,st=run?.stage;if(!run||!st||st.kind!=='sequence'||run.state!=='active')return;
+  // Space reaches seqHit even when beginBlocker pauses the stage
+  // (updateRun checks Space before the mode block): entering a car
+  // mid-sequence and driving off still scored every step from the
+  // driver's seat. Downed/inside likewise never score.
+  if(this.downed||this.inside||this.beginBlocker(st)||!this.atFrozenPoint(st))return;
+  // E (interact) and Space (updateRun) in one tick both reach seqHit:
+  // the second press was judged against the freshly re-rolled centre
+  // (a free step or an unearned miss — same stale-stage hazard the
+  // memory/diagnose digit guards close). One judgement per press.
+  const nowMs=performance.now();
+  if(nowMs-(st.lastSeqHitAt??-1e9)<150)return;
+  st.lastSeqHitAt=nowMs;
   if(st.variant==='cook'){st.heat=Math.min(1,st.heat+.17);this.audio.ui();return;}
   if(st.variant==='memory'||(st.variant==='diagnose'&&st.diagPhase==='choose'))return;
   const pos=this.seqNeedle(st);const zoneW=this.seqZoneW(st,st.step);
@@ -6182,7 +7537,7 @@ story(){const raw=(this.save as any).story;
    st.objective=`Chờ cá cắn… (đã câu ${st.caught}/${st.catches})`;
    if(!st.nibbled&&st.waitT<1.2&&Math.random()<dt*.5){st.nibbled=true;st.phase='nibble';st.nibbleT=.6;
     this.toast('Phao động nhẹ… chưa phải cá cắn thật!');}
-   if(st.waitT<=0){st.phase='bite';st.biteT=this.slowTiming()?2.1:1.2;this.audio.pickup();this.toast('Cá cắn câu! Bấm E giật cần!');}}
+   if(st.waitT<=0){st.phase='bite';st.biteT=this.slowTiming()?2.1:1.2;if(this.jobEquipped('fishing'))st.biteT*=1.4;this.audio.pickup();this.toast('Cá cắn câu! Bấm E giật cần!');}}
   else if(st.phase==='nibble'){st.nibbleT-=dt;st.objective='Cá rỉa mồi… chờ phao chìm hẳn';
    if(st.nibbleT<=0){st.phase='wait';st.waitT=1.5+Math.random()*3;st.nibbled=false;}} // nibble may recur: bite is not guaranteed next
   else if(st.phase==='bite'){st.biteT-=dt;st.objective='CÁ CẮN! Bấm E ngay!';
@@ -6195,7 +7550,7 @@ story(){const raw=(this.save as any).story;
    const inZone=st.tension>=.3&&st.tension<=.76;
    if(inZone){st.reel+=dt/(3.2+st.fishSize);
     st.strain=Math.max(0,(st.strain||0)-dt*.35);} // strain decays in-zone: cumulative-only made big fish near-impossible
-   else st.strain=(st.strain||0)+dt*(st.tension>.9||st.tension<.12?1.6:.8);
+   else st.strain=(st.strain||0)+dt*(st.tension>.9||st.tension<.12?1.6:.8)*(this.jobEquipped('fishing')?.6:1); // fishing kit: stronger line, strain builds 40% slower
    st.objective=inZone?'Giữ lực căng trong vùng xanh… kéo cá vào!':
     st.tension>.76?'Dây quá căng — nhả E ra!':'Dây chùng — giữ E kéo lên!';
    if(st.strain>1.4){st.escapes++;this.toast('Đứt dây! Cá thoát mất.');
@@ -6213,6 +7568,8 @@ story(){const raw=(this.save as any).story;
   const pool=night?['cá mú','cá hồng','mực lá']:rain?['cá trê','cá lóc','cá rô']:['cá thu','cá nục','cá chim','cá bớp'];
   return pool[Math.floor(Math.random()*pool.length)];}
  private hookFish(){const st=this.run?.stage;if(!st||st.kind!=='fishing')return;
+  if(this.downed||this.inside||this.currentVehicle)return;
+  if(!this.atFrozenPoint(st))return; // giật cần từ xa điểm câu không dính cá
   if(st.phase==='bite'){st.phase='reel';st.tension=.52;st.reel=0;st.strain=0;
    st.fishSize=.4+Math.random()*(rainIntensity(this.weather)>0?1.3:1);this.audio.pickup();}
   else if(st.phase==='nibble'||st.phase==='wait'){
@@ -6225,7 +7582,8 @@ story(){const raw=(this.save as any).story;
   const dx=p.x-this.pos.x,dz=p.z-this.pos.z;const dist=Math.hypot(dx,dz);
   const bearing=Math.atan2(dx,dz);const forward=this.camYaw+Math.PI;
   let diff=Math.abs(((bearing-forward)%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI);
-  const align=THREE.MathUtils.clamp(1-diff/.55,0,1);
+  // Photo kit: 40% wider framing tolerance (better glass / tripod).
+  const align=THREE.MathUtils.clamp(1-diff/(.55*(this.jobEquipped('photo')?1.4:1)),0,1);
   const pitch=THREE.MathUtils.clamp(1-Math.abs(this.camPitch-.3)/.5,0,1);
   const distScore=THREE.MathUtils.clamp(1-Math.abs(dist-17)/22,0,1);
   const golden=(this.time>5.8&&this.time<7.6)||(this.time>16.8&&this.time<18.9);
@@ -6234,11 +7592,15 @@ story(){const raw=(this.save as any).story;
   // Duo bonus only when the partner is actually inside the frame:
   // near the subject but behind the camera / outside the cone paid too.
   let duo=0;
-  if(pp&&Math.hypot(pp.x-p.x,pp.z-p.z)<8){
+  if(pp&&Math.abs(pp.y-this.pos.y)<=3&&Math.hypot(pp.x-p.x,pp.z-p.z)<8){
    const pb=Math.atan2(pp.x-this.pos.x,pp.z-this.pos.z);
    const pd=Math.abs(((pb-forward)%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI);
    if(pd<.45&&Math.hypot(pp.x-this.pos.x,pp.z-this.pos.z)<dist+6)duo=1;}
-  const blocked=dist>8&&this.losBlocked(this.pos.x,this.pos.z,p.x,p.z,.65);
+  // Full sight line, not 65% of it and not only past 8m: a wall just in
+  // front of the subject (or between a close photographer and subject)
+  // read as clear and paid full score through it. The subject's own
+  // collider (fountain/pedestal) is excluded inside losBlocked.
+  const blocked=this.losBlocked(this.pos.x,this.pos.z,p.x,p.z,.875,true);
   return {align,pitch,dist,distScore,light,duo,golden,blocked,
    total:Math.round(320*(.42*align+.18*pitch+.18*light+.22*distScore))+duo*70};}
  private upd_photo(dt:number,st:any){const p=st.points[st.cp];if(!p){this.stageDone();return;}
@@ -6246,6 +7608,7 @@ story(){const raw=(this.save as any).story;
   st.objective=`${p.label} — ${Math.round(s.dist)} m • bố cục ${Math.round(s.align*100)}%`+
    (s.blocked?' • chủ thể bị che!':'')+(s.golden?' • giờ vàng!':'')+(s.duo?' • đồng đội trong khung!':'')+' • bấm E chụp';}
  private shootPhoto(){const run=this.run,st=run?.stage;if(!run||!st||st.kind!=='photo')return;
+  if(this.downed||this.inside||this.currentVehicle)return;
   const s=this.photoScore(st);if(!s)return;
   if(st.elapsed-(st.lastShotAt??-9)<.7)return; // shutter cooldown: E-spam farmed penalties/flash
   st.lastShotAt=st.elapsed;
@@ -6271,10 +7634,13 @@ story(){const raw=(this.save as any).story;
    fig.add(cone);fig.position.set(g.x,surfaceHeight(g.x,g.z),g.z);fig.rotation.y=g.yaw||0;
    this.mechGroup.add(fig);this.guardMeshes.push(fig);
    return {...g,fig,wp:0,pause:0,yaw:g.yaw||0,speed:2.1};});}
- private losBlocked(x1:number,z1:number,x2:number,z2:number,tMax=.875){
+ private losBlocked(x1:number,z1:number,x2:number,z2:number,tMax=.875,excludeEndpoint=false){
   for(let i=1;i<8;i++){const t=i/8;if(t>tMax)break;const x=x1+(x2-x1)*t,z=z1+(z2-z1)*t;
-   for(const c of this.colliders.queryInto(this.colliderScratch,x,z,6))
-    if(Math.abs(x-c.x)<c.hw&&Math.abs(z-c.z)<c.hd&&(c.y1??3)>1.4)return true;}
+   for(const c of this.colliders.queryInto(this.colliderScratch,x,z,6)){
+    // Photo subject standing in/on its own landmark collider must not
+    // self-block every shot; a wall the subject is NOT inside still does.
+    if(excludeEndpoint&&Math.abs(x2-c.x)<c.hw&&Math.abs(z2-c.z)<c.hd)continue;
+    if(Math.abs(x-c.x)<c.hw&&Math.abs(z-c.z)<c.hd&&(c.y1??3)>1.4)return true;}}
   return false;}
  /** Move a mission actor (guard/escort/runner) one step with real
   *  collision: statics, every vehicle footprint and people. They used
@@ -6337,8 +7703,8 @@ story(){const raw=(this.save as any).story;
    const dx=this.pos.x-g.fig.position.x,dz=this.pos.z-g.fig.position.z;
    const dist=Math.hypot(dx,dz);
    let ang=Math.abs(((Math.atan2(dx,dz)-g.yaw)%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI);
-   const inCone=dist<16&&ang<.62;
-   const noise=sprinting&&dist<10;
+   const inCone=dist<16&&ang<.62&&Math.abs(this.pos.y-g.fig.position.y)<=2.6;
+   const noise=sprinting&&dist<10&&Math.abs(this.pos.y-g.fig.position.y)<=3.5;
    if((inCone&&!this.losBlocked(g.fig.position.x,g.fig.position.z,this.pos.x,this.pos.z))||noise){
     let rate=(1.5-dist/16)*(this.crouch?.42:1)*(this.currentVehicle?1.8:1)*(noise?1.3:1);
     seen=Math.max(seen,rate);}}
@@ -6359,12 +7725,12 @@ story(){const raw=(this.save as any).story;
    st.objective=`Khảo sát dấu vết ${st.cp+1}/${st.points.length}`+
     (d<4?(spd<1.2?' — đang ghi chép…':' — đứng yên để ghi chép'):` — còn ${Math.round(d)} m`)+
     ' • Ctrl ngồi xổm, đừng chạy gần bảo vệ';
-   if(d<4&&spd<1.2&&!this.currentVehicle){st.hold+=dt/2;
+   if(d<4&&spd<1.2&&!this.currentVehicle&&this.atStageLevel(p.x,p.z)){st.hold+=dt/2;
     if(st.hold>=1){st.hold=0;st.cp++;this.addScore(200);this.audio.pickup();}}
    else st.hold=Math.max(0,st.hold-dt*.5);}
   else{const d=Math.hypot(this.pos.x-st.exit.x,this.pos.z-st.exit.z);
    st.objective='Rút ra điểm hẹn — còn '+Math.round(d)+' m';
-   if(d<4.5){this.addScore(st.detection<30?260:120);this.stageDone();}}}
+   if(d<4.5&&this.atStageLevel(st.exit.x,st.exit.z)){this.addScore(st.detection<30?260:120);this.stageDone();}}}
  private spawnEscort(st:any){const shirts=['#d95d4e','#315d7d','#3f7d3a','#a44a7a','#d29a3a'];
   const appearance={...defaultAppearance,shirt:shirts[Math.floor(Math.random()*shirts.length)],
    hairStyle:Math.floor(Math.random()*3)};
@@ -6375,8 +7741,10 @@ story(){const raw=(this.save as any).story;
  private upd_escort(dt:number,st:any){const run=this.run;const npc=this.escortChar;if(!npc)return;
   const np=npc.group.position;const distMe=Math.hypot(this.pos.x-np.x,this.pos.z-np.z);
   let moveTo:any=null,speed=0;
-  if(st.phase==='reach'){st.objective=`Tìm ${st.npcName} — còn ${Math.round(distMe)} m`;
-   if(distMe<4){st.phase='follow';this.addScore(150);this.toast('Đã tìm thấy! Đưa về điểm an toàn, đừng đi quá xa.');}
+  if(st.phase==='reach'){st.objective=st.fromLabel
+    ?`${st.fromLabel} — còn ${Math.round(distMe)} m`
+    :`Tìm ${st.npcName} — còn ${Math.round(distMe)} m`;
+   if(distMe<4&&Math.abs(this.pos.y-np.y)<=2.6){st.phase='follow';this.addScore(150);this.toast(st.toLabel?'Đã gặp! '+st.toLabel+', đừng đi quá xa.':'Đã tìm thấy! Đưa về điểm an toàn, đừng đi quá xa.');}
    npc.update(dt,'idle',0);return;}
   if(st.mode==='lead'){const route=st.route||[st.to];const target=route[st.stopIdx||0];
    if(target){const d=Math.hypot(target.x-np.x,target.z-np.z);
@@ -6399,13 +7767,31 @@ story(){const raw=(this.save as any).story;
    const stops=st.stops||[];const stop=stops[st.stopIdx];
    if(stop){const dMe=Math.hypot(this.pos.x-stop.x,this.pos.z-stop.z);
     const dNpc=Math.hypot(np.x-stop.x,np.z-stop.z);
-    st.objective=`Điểm kể chuyện ${st.stopIdx+1}/${stops.length} — cả hai cùng vào vòng sáng`;
-    if(dMe<5&&dNpc<7){st.hold+=dt;if(st.hold>2.4){st.hold=0;st.stopIdx++;this.addScore(140);
-      this.toast('Khách rất thích câu chuyện ở điểm này.');}}
+    // Content rescue stops name the authored middle stage (qua
+    // ngã tư, sơ cứu tại chỗ); only tour stops are story points.
+    st.objective=st.contentStops
+     ?`${stop.label||st.label} — cả hai cùng vào vòng sáng`
+     :`Điểm kể chuyện ${st.stopIdx+1}/${stops.length}`+
+      (stop.label?` — ${stop.label}`:'')+` — cả hai cùng vào vòng sáng`;
+    // Guest XZ alone counted a guest on the sand below the pier
+    // deck as inside the deck ring: feet must be on the stop's own
+    // floor (pointFeetY), within a step/promenade tolerance.
+    if(dMe<5&&dNpc<7&&this.atStageLevel(stop.x,stop.z)
+     &&Math.abs(np.y-this.pointFeetY(stop.x,stop.z))<=1){st.hold+=dt*(this.jobEquipped('tour')?1.4:1);if(st.hold>2.4){st.hold=0;st.stopIdx++;this.addScore(140);
+      this.toast(st.contentStops?'Xong chặng này, đi tiếp cùng '+st.npcName+'.':'Khách rất thích câu chuyện ở điểm này.');
+      // Authored route: the last stop IS the destination (to), so
+      // finishing it finishes the stage — the generic fall-through
+      // made the group re-arrive at the same point under a nameless
+      // "đưa tới nơi" objective. Generic/tour-6 stops keep that leg.
+      if(st.routeStops&&st.stopIdx>=stops.length){
+       this.addScore(Math.round(220+st.health*1.6));this.stageDone();return;}}}
     else st.hold=0;}
    else{const d=Math.hypot(this.pos.x-st.to.x,this.pos.z-st.to.z);
-    st.objective=`Đưa ${st.npcName} tới nơi — còn ${Math.round(d)} m • sức khỏe ${Math.round(st.health)}%`;
-    if(d<6&&distMe<11){this.addScore(Math.round(220+st.health*1.6));this.stageDone();return;}}
+    st.objective=st.toLabel
+     ?`${st.toLabel} — còn ${Math.round(d)} m • sức khỏe ${Math.round(st.health)}%`
+     :`Đưa ${st.npcName} tới nơi — còn ${Math.round(d)} m • sức khỏe ${Math.round(st.health)}%`;
+    if(d<6&&distMe<11&&this.atStageLevel(st.to.x,st.to.z)
+     &&Math.abs(np.y-this.pointFeetY(st.to.x,st.to.z))<=1){this.addScore(Math.round(220+st.health*1.6));this.stageDone();return;}}
    if(distMe>4.2){moveTo={x:this.pos.x,z:this.pos.z};speed=Math.min(7.6,2.4+distMe*.32);}
    // No abandon-timer fail: the escort keeps following and waits;
    // only health hazards can fail this stage. Label matches motion:
@@ -6414,12 +7800,17 @@ story(){const raw=(this.save as any).story;
     ?`${st.npcName} đang đuổi theo bạn (${Math.round(distMe)} m) — chậm lại để họ bắt kịp`
     :`${st.npcName} đang chờ bạn quay lại (${Math.round(distMe)} m)`;
    // hazards: traffic + storm/water drain escort health
+   const hazardK=this.jobEquipped('tour')?.6:1; // tour kit: guests endure hazards 40% better
    for(const t of this.npcs.traffic){const tp=t.veh.group.position;
-    if(Math.hypot(tp.x-np.x,tp.z-np.z)<3.6){st.health-=dt*7;
+    if(Math.hypot(tp.x-np.x,tp.z-np.z)<3.6){st.health-=dt*7*hazardK;
      const now=performance.now();if(now-(st.hazardToast||0)>5000){st.hazardToast=now;
       this.toast('Cẩn thận xe cộ gần '+st.npcName+'!');}break;}}
-   if(this.weather.includes('bão'))st.health-=dt*1.1;
-   if(this.isWater(np.x,np.z))st.health-=dt*4;
+   if(this.weather.includes('bão'))st.health-=dt*1.1*hazardK;
+   // Feet at the waterline, not XZ alone (r33): deck edges outside
+   // the isWater exceptions (rural dock top .94, strip x[-180,-179])
+   // drained escort health like swimming — the deck-over-water case
+   // updatePlayer already gates by surface height.
+   if(this.isWater(np.x,np.z)&&np.y<.3)st.health-=dt*4*hazardK;
    if(st.health<=0){this.finishRun(false,st.npcName+' không chịu nổi hành trình nữa.');return;}}
   if(moveTo){const dx=moveTo.x-np.x,dz=moveTo.z-np.z;const d=Math.hypot(dx,dz)||1;
    const want=speed*dt;
@@ -6445,6 +7836,11 @@ story(){const raw=(this.save as any).story;
    npc.lookYaw=look.yaw;npc.lookPitch=look.pitch;}
   else{npc.lookYaw=0;npc.lookPitch=0;}}
  private upd_taxi(dt:number,st:any){const run=this.run;
+  // Same vehicle gate as beginBlocker, enforced in the update itself:
+  // swapping to a bicycle/boat mid-trip must not board or drop the
+  // passenger even if a caller ticks the stage directly.
+  const block=this.beginBlocker(st);
+  if(block){st.objective=block;return;}
   const v=this.currentVehicle?this.vehicles.get(this.currentVehicle):null;
   if(!st.passengerFigure){st.passengerFigure=this.figure(0xa44a7a,0x26384f);
    st.passengerFigure.position.set(st.pickup.x,surfaceHeight(st.pickup.x,st.pickup.z),st.pickup.z);
@@ -6453,7 +7849,7 @@ story(){const raw=(this.save as any).story;
    const d=Math.hypot(this.pos.x-st.pickup.x,this.pos.z-st.pickup.z);
    st.objective=`Đón khách — còn ${Math.round(d)} m (dừng xe cạnh khách)`;
    this.animateFigure(st.passengerFigure,dt,0);
-   if(v&&d<8&&Math.abs(v.speed)<1.2){st.phase='drop';st.passengerFigure.visible=false;
+   if(v&&d<8&&Math.abs(v.speed)<1.2&&this.atStageLevel(st.pickup.x,st.pickup.z,v.group.position.y)){st.phase='drop';st.passengerFigure.visible=false;
     run.integrity=100;this.addScore(140);this.toast('Khách đã lên xe. Lái êm nhé!');}
    return;}
   if(!v){st.objective='Khách đang chờ trên xe — quay lại xe!';return;}
@@ -6462,7 +7858,7 @@ story(){const raw=(this.save as any).story;
   if(Math.abs(v.speed)>27)this.damageIntegrity(dt*2.6,'Chạy quá nhanh, khách bám chặt tay vịn');
   const d=Math.hypot(v.group.position.x-st.drop.x,v.group.position.z-st.drop.z);
   st.objective=`Chở khách tới nơi — còn ${Math.round(d)} m • độ êm ${Math.round(run.integrity)}%`;
-  if(d<7&&Math.abs(v.speed)<1.2){this.addScore(Math.round(220+run.integrity*2.2));this.stageDone();}}
+  if(d<7&&Math.abs(v.speed)<1.2&&this.atStageLevel(st.drop.x,st.drop.z,v.group.position.y)){this.addScore(Math.round(220+run.integrity*2.2));this.stageDone();}}
  private spawnRunner(st:any){this.runnerMesh=this.figure(0x8a3324,0x22262b,true);
   this.runnerMesh.position.set(st.from.x,surfaceHeight(st.from.x,st.from.z),st.from.z);
   this.mechGroup.add(this.runnerMesh);st.runnerPos={x:st.from.x,z:st.from.z};st.jukeT=0;st.jukeA=0;}
@@ -6488,7 +7884,7 @@ story(){const raw=(this.save as any).story;
   st.runnerPos={x:rp.x,z:rp.z};
   st.objective=this.currentVehicle?'Xuống xe mới bắt được kẻ trộm!':
    `Đuổi bắt — còn ${Math.round(dist)} m${this.life().injured?' • bạn đang bị thương, hắn sắp mệt hẳn':st.elapsed>16?' • hắn đang mệt dần':''}`;
-  if(dist<2.9&&!this.currentVehicle){this.addScore(Math.round(300+Math.max(0,(st.timeLimit-st.elapsed))*4));
+  if(dist<2.9&&!this.currentVehicle&&Math.abs(this.pos.y-rp.y)<=2.6){this.addScore(Math.round(300+Math.max(0,(st.timeLimit-st.elapsed))*4));
    this.toast('Bắt được rồi!');this.stageDone();}}
  private upd_choice(dt:number,st:any){if(!st.asked){st.asked=true;this.run.waitChoice=true;
    document.exitPointerLock?.();this.events.emit('choice',{title:this.run.title,options:st.options});}
@@ -6506,7 +7902,7 @@ story(){const raw=(this.save as any).story;
   if(this.run){this.toast('Đang làm “'+this.run.title+'” — phím G để bỏ trước.');return false;}
   // Beginning blocked (vehicle/home) desynced the clocks: blind ticked
   // down in travel while the hider's phase had not even started.
-  if(this.currentVehicle||this.inside||this.downed){
+  if(this.currentVehicle||this.inside||this.downed||this.lockpick||this.pendingTheft){
    this.toast('Xuống xe / ra khỏi nhà rồi mới bắt đầu trốn tìm.');return false;}
   this.net.send({type:'interact',target:'hide-seek',action:'hide-seek'});
   const def={id:'mini-0',source:'minigame',title:'Trốn tìm thành phố',objective:'Bạn là người tìm.',
@@ -6516,7 +7912,12 @@ story(){const raw=(this.save as any).story;
  private startHideSeekHider(){
   // Never hijack the partner's current run (campaign/heist was silently
   // cleared): refuse and tell the seeker, who ends their round cleanly.
-  if(this.run||this.inside||this.downed
+  // In a vehicle counts as busy too (the seeker side already refuses):
+  // beginBlocker kept the hider's stage in travel while the seeker's
+  // 30+120s clock ran out, then the hider began a fresh full clock
+  // after the seeker had already lost — both sides could "win".
+  if(this.run||this.inside||this.downed||this.currentVehicle
+   ||this.lockpick||this.pendingTheft
    ||this.cooldownLeft('mini:mini-0',MINIGAMES[0].play.reward.cooldownSec||300)>0){
    this.endHideSeekServer();
    this.syncMech('hideseek-busy',this.run?this.run.title:'chưa sẵn sàng');
@@ -6583,6 +7984,7 @@ story(){const raw=(this.save as any).story;
     // unlike the seeker). 560 makes a clean survival an S.
     this.addScore(560);this.finishRun(true);}}}
  private tagHideSeek(){const run=this.run,st=run?.stage;if(!run||!st||st.kind!=='hide-seek')return;
+  if(this.downed||this.inside||this.currentVehicle)return;
   if(st.soloSeek){for(const t of st.targets){if(t.found)continue;
     const p=t.agent.char.group.position;
     if(Math.hypot(this.pos.x-p.x,this.pos.z-p.z)<4&&Math.abs(this.pos.y-p.y)<3){t.found=true;this.addScore(220);
@@ -6598,18 +8000,33 @@ story(){const raw=(this.save as any).story;
   else this.toast('Chưa bắt được ai ở đây…');}
  // ---- prompts / interact / hints / sync / view ----
  runPrompt(){const run=this.run;if(!run||run.state==='travel'||run.state==='countdown')return null;
-  const st=run.stage;if(!st||this.beginBlocker(st))return null;
+  const st=run.stage;if(!st||this.beginBlocker(st)||!this.atFrozenPoint(st))return null;
   switch(st.kind){
-   case 'sequence':return st.variant==='memory'?null:{kind:'run',action:'seq',label:st.variant==='cook'?'Thêm lửa (E)':'Bấm đúng vùng xanh (E)'};
+   // Digit-judged phases (memory 1-4, diagnose-choose 1-3) must not
+   // promise E: seqHit returns early there, so the E prompt was a dead
+   // keypress teaching the wrong input (memory had no prompt at all
+   // and E fell through to NPC/place). Teach the real keys, action
+   // 'none' like hunt-hold/fishing-reel; needle/cook/fix keep E.
+   case 'sequence':return st.variant==='memory'
+     ?{kind:'run',action:'none',label:st.memPhase==='input'?'Nhập lại dấu khắc bằng phím 1–4':'Ghi nhớ dấu khắc — sắp nhập bằng phím 1–4'}
+     :st.variant==='diagnose'&&st.diagPhase==='choose'
+     ?{kind:'run',action:'none',label:'Chẩn đoán bằng phím 1–3'}
+     // Shot is judged on power (~0.72) then angle (centre), not the
+     // needle green zone the generic label promised (r64).
+     :st.variant==='shot'
+     ?{kind:'run',action:'seq',label:st.power==null?'Canh lực ném (E)':'Canh góc ném (E)'}
+     :{kind:'run',action:'seq',label:st.variant==='cook'?'Thêm lửa (E)':'Bấm đúng vùng xanh (E)'};
    case 'fishing':return st.phase==='reel'?{kind:'run',action:'none',label:'Giữ E kéo cá, nhả E khi dây căng'}:
     {kind:'run',action:'hook',label:st.phase==='bite'?'Giật cần ngay! (E)':'Chờ cá cắn… (đừng giật sớm)'};
    case 'photo':return {kind:'run',action:'photo',label:'Chụp ảnh (E)'};
    case 'carry':if((st.phase==='pickup'||st.phase==='dropped')&&!st.transport){
      const at=st.phase==='pickup'?st.pickup:st.cratePos;
-     if(Math.hypot(this.pos.x-at.x,this.pos.z-at.z)<5&&!this.currentVehicle)
+     if(Math.hypot(this.pos.x-at.x,this.pos.z-at.z)<5&&!this.currentVehicle&&this.atStageLevel(at.x,at.z))
       return {kind:'run',action:'pickup',label:st.phase==='pickup'?'Nhận hàng (E)':'Nhặt hàng (E)'};}
     return run.carrying?{kind:'run',action:'none',label:'Đang mang hàng — Q đặt xuống'}:null;
-   case 'hunt':return !st.found&&Math.hypot(this.pos.x-st.item.x,this.pos.z-st.item.z)<4.2?
+   // Same dig radius upd_hunt judges (lost kit widens 4.2 -> 5.88):
+   // a fixed 4.2 prompt left the kit's outer ring promptless.
+   case 'hunt':return !st.found&&Math.hypot(this.pos.x-st.item.x,this.pos.z-st.item.z)<4.2*(this.jobEquipped('lost')?1.4:1)&&this.atStageLevel(st.item.x,st.item.z)?
     {kind:'run',action:'none',label:'Giữ E để đào/tìm'}:null;
    case 'hide-seek':{ // prompt only when a tag can actually land —
     // a permanent "Bắt! (E)" from 80m away teaches a dead keypress
@@ -6635,11 +8052,21 @@ story(){const raw=(this.save as any).story;
   const dx=st.item.x-npc.char.group.position.x,dz=st.item.z-npc.char.group.position.z;
   const d=Math.hypot(dx,dz);const dirs=['phía bắc','phía đông bắc','phía đông','phía đông nam','phía nam','phía tây nam','phía tây','phía tây bắc'];
   const dir=dirs[Math.round(((Math.atan2(dx,-dz)*180/Math.PI)+360)%360/45)%8];
-  st.hints=(st.hints||0)+1;if(st.hints<=3)this.addScore(40);
+  // Hint bonus is per distinct NPC asked: re-talking to the same person
+  // three times farmed +120 score for one repeated line.
+  st.hintNpcs=st.hintNpcs||new Set();
+  if(!st.hintNpcs.has(npc.def.id)){st.hintNpcs.add(npc.def.id);
+   st.hints=(st.hints||0)+1;if(st.hints<=3)this.addScore(40);}
   return `Mình có thấy món đồ đó… hình như ở ${dir}, cách đây khoảng ${d<40?'vài chục mét':d<90?'chưa tới trăm mét':'khá xa'} gần khu ${districtAt(st.item.x,st.item.z).name}. Máy đo nóng/lạnh của bạn sẽ dẫn nốt đoạn cuối.`;}
  handleMechSync(m:string){const parts=m.split('|');const event=parts[1]||'';
   const from=parts[parts.length-1];if(from===this.net.playerId)return;
   const detail=parts.slice(2,-1).join('|');
+  // Heist split notices are server-only money events (a client relay
+  // carrying one is blocked server-side and must never credit here).
+  if(event==='heist-split'||event==='heist-split-ack'
+   ||event==='heist-split-reject'){
+   if(from==='server')this.handleHeistSplitNotice(event,parts);
+   return;}
   if(event.startsWith('theft-')){
    const id=parts[2]||'',kind=parts[3]||'',sourceId=parts[4]||'';
    const heat=Math.max(1,Math.min(5,parseInt(parts[5])||1));
@@ -6654,7 +8081,7 @@ story(){const raw=(this.save as any).story;
     if(this.theftAckReady(rec))this.finalizeTheft(rec,stolenBy);
     else{this.pendingTheft.acked=true;this.pendingTheft.stolenBy=stolenBy;
      this.pendingTheft.until=performance.now()+90000;
-     this.setWaypoint(rec.x,rec.z,VEHICLES[rec.kind as VehicleKind].name);
+     this.parkCollectWaypoint(rec.x,rec.z,VEHICLES[rec.kind as VehicleKind].name);
      this.toast('Xe đã mở khóa nhưng bạn đã rời khỏi xe — quay lại điểm đánh dấu để nhận xe.');}
     return;}
    if(event==='theft-reject'&&from==='server'){
@@ -6664,36 +8091,65 @@ story(){const raw=(this.save as any).story;
      :'Máy chủ từ chối vụ trộm để giữ đồng bộ hai máy.');
     return;}
    if(event==='theft-chop-ack'&&from==='server'){
-    const pending=this.pendingChop;
-    if(!pending||pending.id!==id)return;
+    let pending=this.pendingChop;
+    if(!pending||pending.id!==id){
+     // Ack giao lại không khớp pending (r61, residual r60B): hold đã
+     // hết hạn solo/marker ack muộn, hoặc ack tới ở menu. NetClient
+     // split-ack retire ack này ngay sau handler, nên bỏ qua là mất
+     // tiền vĩnh viễn — dựng lại pending từ hold/marker còn lưu.
+     // Không marker/record = đã thu xong, ack replay bỏ qua như cũ
+     // (applyChopSale xóa record nên không trả đôi được).
+     const claim=this.chopClaimRecord(id);
+     if(!claim||!this.life().stolenVehicles[id])return;
+     if(pending){
+      // Đang bán xe khác: ghi marker acked, tiền nổi lên sau khi
+      // giao dịch hiện tại xong (restoreChopHold), không đè pending.
+      this.writeChopLate({id,shop:claim.shop,
+       partnerDirty:Math.min(Math.floor(CHOP_MAX_DIRTY/2),
+        Math.max(0,parseInt(parts[7])||0)),sentAt:claim.sentAt,
+       resentAt:claim.resentAt,room:claim.room},true);
+      this.clearChopHold(id);this.flushPersist();return;}
+     pending={id,shop:claim.shop,partnerDirty:claim.partnerDirty,
+      acked:false,sentAt:claim.sentAt,resentAt:claim.resentAt,
+      room:claim.room,until:performance.now()+7000};
+     this.pendingChop=pending;
+     this.clearChopLate(id);}
     // Server-validated kind/heat/condition + partner share win over the
     // local record/claim, so the payout quote cannot be minted locally.
     const rec=this.life().stolenVehicles[id];
     if(rec){if(isTheftVehicleKind(kind))rec.kind=kind;rec.heat=heat;
      const cond=parseInt(parts[8]);if(Number.isFinite(cond))rec.condition=Math.max(5,Math.min(97,cond));}
-    pending.partnerDirty=Math.min(2750,Math.max(0,parseInt(parts[7])||0));
+    pending.partnerDirty=Math.min(Math.floor(CHOP_MAX_DIRTY/2),Math.max(0,parseInt(parts[7])||0)); // half the current 1,800 cap, not the old 5,500/2,750
     if(this.chopAckReady(pending)){this.pendingChop=null;
      this.finalizeChop(id,pending.shop,pending.partnerDirty);}
     else{pending.acked=true;
-     // The shop already owns the car: step out and hide it where it is
-     // instead of driving a sold vehicle around until collection.
-     if(this.currentVehicle===id){const v=this.vehicles.get(id);
-      if(v){const side=new THREE.Vector3(1.8,0,0).applyAxisAngle(UP,v.group.rotation.y);
-       this.pos.copy(v.group.position).add(side);
-       this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;
-       v.speed=0;v.group.visible=false;}
-      this.currentVehicle=null;this.pendingSwap=null;this.audio.setEngine(false);}
-     this.setWaypoint(pending.shop.x,pending.shop.z,pending.shop.name);
-     this.toast(`Xưởng đã nhận xe — quay lại ${pending.shop.name} để nhận tiền bán tháo.`);}
+     // Persist the confirmed-but-uncollected sale before deferring:
+     // a reload here used to lose the money for good (r59).
+     this.writeChopHold(pending);this.flushPersist();
+     this.deferChopCollect(pending);}
     return;}
    if(event==='theft-chop-reject'&&from==='server'){
     if(this.pendingChop&&this.pendingChop.id===id&&!this.pendingChop.acked){
-     this.pendingChop=null;
+     this.pendingChop=null;this.clearChopHold(id);
      this.toast(kind==='shop'?'Xe chưa vào đúng sân xưởng tháo xe.':'Xưởng từ chối: xe/đồng đội chưa đồng bộ.');}
     return;}
+   // theft-stolen/chopped/impounded are server-emitted peerNotices
+   // (server validated the claim/chop/impound) but stamped with the
+   // actor's playerId, not 'server' like the acks above — requiring
+   // from==='server' would kill the legit path (r44C residual). The
+   // server already refuses client relays of these events; defense in
+   // depth here validates sender + payload instead of trusting them:
+   // a forged/replayed packet used to mint partnerDirty per call for
+   // any id, delete/hide any vehicle, or mark any car stolen.
+   const partnerSender=!!from&&from!==this.net.playerId
+    &&!!this.snapshot?.players?.some((pl:any)=>pl.id===from);
+   const serverVehicleId=/^veh-\d$/.test(id)||/^stolen-traffic-\d{1,3}$/.test(id);
    if(event==='theft-stolen'){
-    if(sourceId)this.npcs.claimTraffic(sourceId,1200);
     const st=this.vehicleState.get(id);
+    if(!partnerSender||!serverVehicleId||!isTheftVehicleKind(kind)
+     ||!st||this.isVehicleSold(id)||parts[6]!==from
+     ||(st.kind&&st.kind!==kind))return;
+    if(sourceId)this.npcs.claimTraffic(sourceId,1200);
     if(st){st.stolen=true;st.sourceId=sourceId;st.heat=heat;
      const cond=parseInt(parts[7]);
      if(Number.isFinite(cond))st.condition=Math.max(5,Math.min(97,cond));
@@ -6707,14 +8163,29 @@ story(){const raw=(this.save as any).story;
     if(aboard)this.startPursuit('accomplice');
     return;}
    if(event==='theft-chopped'||event==='theft-impounded'){
-    const partnerDirty=event==='theft-chopped'?Math.min(2750,Math.max(0,parseInt(parts[7])||0)):0; // half of CHOP_MAX_DIRTY; server caps by kind too
+    // Exactly-once: our own soldVehicles marker (set below) blocks a
+    // replay; the snapshot's soldUntil must NOT block, because a queued
+    // chop split is delivered after the join snapshot that already
+    // shows the car sold. Hot/aboard proves this client actually had
+    // the stolen vehicle the money/state change refers to.
+    if(!partnerSender||!serverVehicleId||!isTheftVehicleKind(kind)
+     ||(!this.isHotVehicle(id)&&this.currentVehicle!==id)
+     ||(this.life().soldVehicles[id]||0)>Date.now())return;
+    const partnerDirty=event==='theft-chopped'?Math.min(Math.floor(CHOP_MAX_DIRTY/2),Math.max(0,parseInt(parts[7])||0)):0; // half of CHOP_MAX_DIRTY (900); server caps by kind too
     const l=this.life();delete l.stolenVehicles[id];
     l.soldVehicles[id]=Date.now()+20*60_000;
     if(partnerDirty>0){l.dirtyMoney=Math.min(10_000_000,Math.max(0,l.dirtyMoney)+partnerDirty);
      this.toast(`Đồng đội bán tháo xe bẩn, phần của bạn +${partnerDirty.toLocaleString('vi-VN')} xu bẩn.`);}
     else this.toast(event==='theft-chopped'
      ?'Đồng đội đã bán tháo chiếc xe bẩn.':'Chiếc xe bẩn đã bị cảnh sát tịch thu.');
-    if(this.currentVehicle===id){this.currentVehicle=null;this.audio.setEngine(false);}
+    if(this.currentVehicle===id){const v0=this.vehicles.get(id);
+     // Step out beside the sold/seized car + pendingSeat handshake:
+     // bare null left us standing in its footprint and a stale
+     // snapshot reseated us in the hidden vehicle.
+     if(v0){const side=new THREE.Vector3(1.8,0,0).applyAxisAngle(UP,v0.group.rotation.y);
+      this.pos.copy(v0.group.position).add(side);
+      this.pos.y=surfaceHeight(this.pos.x,this.pos.z,this.pos.y);this.visualY=this.pos.y;}
+     this.forcedExitVehicle();}
     const v=this.vehicles.get(id);if(v)v.group.visible=false;
     this.persist();return;}
    if(event==='theft-alarm'){
@@ -6742,15 +8213,38 @@ story(){const raw=(this.save as any).story;
    setTimeout(()=>this.startHideSeekOnline(),1200);return;}
   if(event==='switch'){const st=this.run?.stage;
    if(st?.kind==='coop'){st.latch=st.latch||[0,0];
-    const idx=detail.includes('bệ 1')?0:1;st.latch[idx]=st.latchTime||14;
-    this.toast('Đồng đội đã khóa bệ '+(idx+1)+'. Bạn đứng bệ còn lại!');}
+    // Receiver-side pad check (sender latches at 2.4m; 6m absorbs
+    // interpolation lag): a relayed/forged switch used to latch either
+    // pad from across the map, and any detail without 'bệ 1' silently
+    // meant pad 2. upd_coop still sees a partner standing on a pad by
+    // position, so a dropped switch never softlocks the stage.
+    const m=/bệ ([12])\b/.exec(detail);const idx=m?Number(m[1])-1:-1;
+    const pad=idx>=0?st.pads?.[idx]:null;const pp=this.partnerStandingPos();
+    if(pad&&pp&&Math.hypot(pp.x-pad.x,pp.z-pad.z)<=6
+     &&this.atStageLevel(pad.x,pad.z,pp.y)){
+     st.latch[idx]=st.latchTime||14;
+     this.toast('Đồng đội đã khóa bệ '+(idx+1)+'. Bạn đứng bệ còn lại!');}}
    return;}
   if(event==='downed'){this.partnerLife={health:0,downed:true};
    this.toast('Đồng đội đã ngất! Tới gần bấm E để hồi sức.');return;}
-  if(event==='revive'){if(this.downed)this.onRevived();
-   else this.partnerLife={health:45,downed:false};return;}
-  if(event==='health'){const h=parseInt(detail)||0;
-   this.partnerLife={health:h,downed:detail.includes(':down')};return;}
+  if(event==='revive'){
+   // Only a partner-applied revive ('hoi-suc') wakes us: the partner's
+   // own hospital wake ('benh-vien') also sends 'revive', and when both
+   // players were downed it revived us in place at 45hp — skipping the
+   // ambulance fee, custody confiscation and death count entirely.
+   // Receiver-side reach check (sender gates at 4.5m/|dy| 3; slack
+   // absorbs interpolation): a relayed revive from across the map or
+   // through a home-instance floor woke us at 45hp, skipping the
+   // ambulance fee/confiscation exactly like the benh-vien case above.
+   const pp=detail==='hoi-suc'?this.partnerPos():null;
+   if(detail==='hoi-suc'&&this.downed&&pp
+    &&Math.hypot(pp.x-this.pos.x,pp.z-this.pos.z)<=7
+    &&Math.abs(pp.y-this.pos.y)<=3.5)this.onRevived();
+   else if(detail!=='hoi-suc'||!this.downed)
+    this.partnerLife={health:detail==='benh-vien'?70:45,downed:false};
+   return;}
+  if(event==='health'){const h=Math.max(0,Math.min(100,parseInt(detail)||0));
+   this.partnerLife={health:h,downed:detail.endsWith(':down')};return;}
   if(event==='heist-start'){this.partnerRun={title:'Phi vụ: '+detail,state:'đang làm',objective:''};
    this.toast('Đồng đội bắt đầu phi vụ: '+detail);return;}
   if(event==='heist-done'){this.partnerRun={title:'Phi vụ: '+detail,state:'hoàn thành',objective:''};
@@ -6833,6 +8327,12 @@ story(){const raw=(this.save as any).story;
   return view;}
  benchmark(seconds=5){
   if(this.benchmarkUntil)return this.profiler.snapshot();
+  // F3 debug panel is reachable from the menu, where the loop never
+  // samples: the run sat armed until entry and finished on one
+  // frame. Same for a paused scene. Refuse instead of arming.
+  if(!this.playing||this.paused){
+   this.toast('Hãy vào thành phố và bỏ tạm dừng trước khi đo hiệu năng.');
+   return this.profiler.snapshot();}
   const secs=Math.min(20,Math.max(3,Number.isFinite(seconds)?seconds:5));
   this.bench.start();this.benchmarkUntil=performance.now()+secs*1000;
   this.toast(`Đang đo hiệu năng ${secs} giây: hãy di chuyển/lái xe quanh khu vực. Chất lượng tự động tạm đóng băng trong lúc đo.`);

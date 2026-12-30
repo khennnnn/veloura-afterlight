@@ -64,12 +64,23 @@ const SETTINGS_KEY = 'veloura-audio-settings-v1';
 const clamp01 = (v: number, fallback = 0) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? v : lo));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+// The 'inverse' distance model ignores maxDistance (spec: only
+// 'linear' uses it), so a horn at 500 m still rendered at ref/500
+// ≈ 1.2% and a partner's footsteps across the map ate voice-cap
+// slots forever. Range fade: unity to 60% of maxDistance, smoothstep
+// to exactly 0 at maxDistance (one-shots past it schedule no voices).
+const rangeFade = (dist: number, maxDistance: number) => {
+  const start = maxDistance * .6;
+  if (!(dist > start)) return 1;
+  const f = clamp((maxDistance - dist) / (maxDistance - start), 0, 1);
+  return f * f * (3 - 2 * f);
+};
 // Real AudioParams throw on non-finite automation values, so a NaN
 // entity position/speed must never reach the graph (it would break
 // the caller's frame loop every tick until the entity recovered).
-const finiteVec = (v: Vec3Like | undefined, fallback: Vec3Like): Vec3Like =>
-  v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)
-    ? { x: v.x, y: v.y, z: v.z } : { ...fallback };
+const isFiniteVec = (v: Vec3Like | undefined): v is Vec3Like =>
+  !!v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+const UP_VEC: Vec3Like = { x: 0, y: 1, z: 0 };
 // Small seeded PRNG so musical/ambient variation is lively but reproducible.
 function mulberry(seed: number) {
   let a = seed >>> 0;
@@ -90,7 +101,7 @@ interface LoopLayer { src: AudioBufferSourceNode; filter: BiquadFilterNode; gain
 // voice (capped cue, ambient roll that fell through). Without this every
 // footstep/horn/crash/ambient cue leaked a panner+send pair into the
 // graph for the whole session (remote footsteps alone: 4/s).
-interface SpatialDest { node: AudioNode; send: GainNode | null; extra: AudioNode | null; sendKind: 'sfx' | 'ambient' | 'engine'; refs: number; used: boolean; persistent: boolean; timer: number }
+interface SpatialDest { node: AudioNode; send: GainNode | null; extra: AudioNode | null; sendKind: 'sfx' | 'ambient' | 'engine'; refs: number; used: boolean; persistent: boolean; timer: number; silent?: boolean; range?: GainNode | null }
 interface EngineVoice {
   kind: string;
   oscA: OscillatorNode; oscB: OscillatorNode; oscC: OscillatorNode;
@@ -111,23 +122,44 @@ interface TrafficVoice {
 // Per-vehicle acoustic profile: idle/top firing frequency, cylinder-ish AM
 // rate, brightness and level. Bicycles get chain/tyre noise instead of an
 // engine; boats get a low putt + prop wash.
-const ENGINE_PROFILES: Record<string, { idle: number; top: number; cyl: number; bright: number; level: number; wave: OscillatorType; horn: [number, number] }> = {
-  bicycle:   { idle: 0,   top: 0,   cyl: 0, bright: 900,  level: 0,    wave: 'triangle', horn: [1568, 2093] },
-  motorbike: { idle: 52,  top: 210, cyl: 1, bright: 2400, level: .16,  wave: 'sawtooth', horn: [660, 880] },
-  scooter:   { idle: 48,  top: 165, cyl: 1, bright: 1700, level: .12,  wave: 'sawtooth', horn: [622, 830] },
-  sportbike: { idle: 62,  top: 330, cyl: 4, bright: 4200, level: .17,  wave: 'sawtooth', horn: [740, 988] },
-  dirtbike:  { idle: 50,  top: 230, cyl: 1, bright: 2600, level: .17,  wave: 'square',   horn: [587, 784] },
-  sedan:     { idle: 38,  top: 150, cyl: 4, bright: 1300, level: .11,  wave: 'sawtooth', horn: [370, 466] },
-  hatchback: { idle: 40,  top: 160, cyl: 4, bright: 1500, level: .11,  wave: 'sawtooth', horn: [392, 494] },
-  suv:       { idle: 34,  top: 128, cyl: 6, bright: 1100, level: .13,  wave: 'sawtooth', horn: [349, 440] },
-  pickup:    { idle: 33,  top: 122, cyl: 6, bright: 1050, level: .14,  wave: 'sawtooth', horn: [330, 415] },
-  sportscar: { idle: 46,  top: 265, cyl: 8, bright: 3400, level: .16,  wave: 'sawtooth', horn: [440, 554] },
-  supercar:  { idle: 52,  top: 340, cyl: 10, bright: 4600, level: .17, wave: 'sawtooth', horn: [466, 587] },
-  truck:     { idle: 27,  top: 92,  cyl: 6, bright: 760,  level: .17,  wave: 'sawtooth', horn: [262, 330] },
-  delivery:  { idle: 32,  top: 118, cyl: 4, bright: 950,  level: .14,  wave: 'sawtooth', horn: [311, 392] },
-  boat:      { idle: 30,  top: 105, cyl: 3, bright: 820,  level: .15,  wave: 'triangle', horn: [220, 277] },
+const ENGINE_PROFILES: Record<string, { idle: number; top: number; cyl: number; bright: number; level: number; wave: OscillatorType; horn: [number, number]; vmax: number; gears: number }> = {
+  bicycle:   { idle: 0,   top: 0,   cyl: 0, bright: 900,  level: 0,    wave: 'triangle', horn: [1568, 2093], vmax: 9, gears: 5 },
+  motorbike: { idle: 52,  top: 210, cyl: 1, bright: 2400, level: .16,  wave: 'sawtooth', horn: [660, 880], vmax: 27, gears: 5 },
+  scooter:   { idle: 48,  top: 165, cyl: 1, bright: 1700, level: .12,  wave: 'sawtooth', horn: [622, 830], vmax: 25, gears: 5 },
+  sportbike: { idle: 62,  top: 330, cyl: 4, bright: 4200, level: .17,  wave: 'sawtooth', horn: [740, 988], vmax: 48, gears: 5 },
+  dirtbike:  { idle: 50,  top: 230, cyl: 1, bright: 2600, level: .17,  wave: 'square',   horn: [587, 784], vmax: 34, gears: 5 },
+  sedan:     { idle: 38,  top: 150, cyl: 4, bright: 1300, level: .11,  wave: 'sawtooth', horn: [370, 466], vmax: 42, gears: 6 },
+  hatchback: { idle: 40,  top: 160, cyl: 4, bright: 1500, level: .11,  wave: 'sawtooth', horn: [392, 494], vmax: 36, gears: 6 },
+  suv:       { idle: 34,  top: 128, cyl: 6, bright: 1100, level: .13,  wave: 'sawtooth', horn: [349, 440], vmax: 40, gears: 6 },
+  pickup:    { idle: 33,  top: 122, cyl: 6, bright: 1050, level: .14,  wave: 'sawtooth', horn: [330, 415], vmax: 38, gears: 6 },
+  sportscar: { idle: 46,  top: 265, cyl: 8, bright: 3400, level: .16,  wave: 'sawtooth', horn: [440, 554], vmax: 58, gears: 6 },
+  supercar:  { idle: 52,  top: 340, cyl: 10, bright: 4600, level: .17, wave: 'sawtooth', horn: [466, 587], vmax: 72, gears: 6 },
+  truck:     { idle: 27,  top: 92,  cyl: 6, bright: 760,  level: .17,  wave: 'sawtooth', horn: [262, 330], vmax: 31, gears: 6 },
+  delivery:  { idle: 32,  top: 118, cyl: 4, bright: 950,  level: .14,  wave: 'sawtooth', horn: [311, 392], vmax: 34, gears: 6 },
+  boat:      { idle: 30,  top: 105, cyl: 3, bright: 820,  level: .15,  wave: 'triangle', horn: [220, 277], vmax: 24, gears: 6 },
 };
 const profileFor = (kind?: string) => ENGINE_PROFILES[kind || 'sedan'] || ENGINE_PROFILES.sedan;
+
+/** Audible RPM from Game's speed-derived rpm + throttle. Game computes
+ *  rpm=.18+((speed/max*gears)%1)*.72, which (a) sits at idle while the
+ *  driver floors it from a standstill / in reverse, and (b) wraps back
+ *  to .18 exactly at top speed (frac(1.0)=0) — the engine note collapsed
+ *  to idle at vmax. Throttle revs at low road speed, and a top-gear
+ *  near-vmax state with a wrapped-low rpm reads as near-redline. A
+ *  legitimate mid-range upshift (lower gear / speed) still drops. */
+export function effectiveEngineRpm(kind: string | undefined, rpm: number,
+                                   speed: number, throttle: number,
+                                   gear?: number): number {
+  const p = profileFor(kind);
+  let r = clamp01(rpm, .18);
+  const spd = Number.isFinite(speed) ? Math.abs(speed) : 0;
+  const thr = Number.isFinite(throttle) ? clamp(throttle, -1, 1) : 0;
+  if ((gear ?? 0) >= p.gears && spd >= p.vmax * .9 && r < .35) r = .88;
+  const lowSpeed = clamp(1 - spd / 9, 0, 1);
+  if (thr > 0) r = Math.max(r, .18 + .42 * thr * lowSpeed);
+  else if (thr < 0 && spd < 2.5) r = Math.max(r, .18 + .3 * -thr * lowSpeed);
+  return clamp01(r);
+}
 
 // KVC intro/outro scores live in the shared AudioManager graph (below),
 // not in a second AudioContext per cinematic: one context means skip,
@@ -201,33 +233,51 @@ export interface MusicBarOptions {
 /** Original progressions (semitone offsets from the tonic, chord quality).
  *  District shifts the tonic so each area has its own colour; bars 4-7
  *  (phrase B) substitute chords so the loop is 8 bars, not 4. */
+// Module-level (r55): musicProgression built this record + a chord
+// factory closure on every call, and planMusicBar called it up to
+// ~18x per bar (pitchOf per lead ordinal) inside one updateMusic
+// frame — measured 328ns/call, most of the 8.7us tension-bar plan.
+const TONIC_BY_DISTRICT: Record<DistrictKind, number> = {
+  city: 50, market: 53, sea: 48, mountain: 55, port: 45, rural: 52, unknown: 50,
+};
 export function musicProgression(mood: MusicState, district: DistrictKind,
                                  bar = 0, dawnDusk = false) {
-  const tonicByDistrict: Record<DistrictKind, number> = {
-    city: 50, market: 53, sea: 48, mountain: 55, port: 45, rural: 52, unknown: 50,
-  };
-  const root = tonicByDistrict[district];
+  const root = TONIC_BY_DISTRICT[district];
   const B = Math.floor(bar / 4) % 2 === 1;
-  const c = (deg: number, minor: boolean) => ({ deg, minor });
   switch (mood) {
     case 'menu': return { root, tempo: 66, density: .25, chords: B
-      ? [c(9, true), c(5, false), c(0, false), c(7, false)]
-      : [c(0, false), c(9, true), c(5, false), c(7, false)] };
+      ? [{ deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 0, minor: false }, { deg: 7, minor: false }]
+      : [{ deg: 0, minor: false }, { deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 7, minor: false }] };
     case 'night': return { root: root - 2, tempo: 70, density: .3, chords: B
-      ? [c(0, true), c(5, true), c(8, false), c(7, false)]
-      : [c(0, true), c(8, false), c(3, false), c(10, false)] };
+      ? [{ deg: 0, minor: true }, { deg: 5, minor: true }, { deg: 8, minor: false }, { deg: 7, minor: false }]
+      : [{ deg: 0, minor: true }, { deg: 8, minor: false }, { deg: 3, minor: false }, { deg: 10, minor: false }] };
     case 'mission': return { root: root - 2, tempo: 104, density: .75, chords: B
-      ? [c(0, true), c(5, true), c(8, false), c(7, false)]
-      : [c(0, true), c(0, true), c(8, false), c(10, false)] };
+      ? [{ deg: 0, minor: true }, { deg: 5, minor: true }, { deg: 8, minor: false }, { deg: 7, minor: false }]
+      : [{ deg: 0, minor: true }, { deg: 0, minor: true }, { deg: 8, minor: false }, { deg: 10, minor: false }] };
     case 'activity': return { root: root + 2, tempo: 112, density: .85, chords: B
-      ? [c(9, true), c(5, false), c(0, false), c(7, false)]
-      : [c(0, false), c(7, false), c(9, true), c(5, false)] };
+      ? [{ deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 0, minor: false }, { deg: 7, minor: false }]
+      : [{ deg: 0, minor: false }, { deg: 7, minor: false }, { deg: 9, minor: true }, { deg: 5, minor: false }] };
     case 'tension': return { root: root - 4, tempo: 122, density: .9, chords: B
-      ? [c(0, true), c(8, false), c(1, false), c(7, false)]
-      : [c(0, true), c(1, false), c(0, true), c(10, false)] };
+      ? [{ deg: 0, minor: true }, { deg: 8, minor: false }, { deg: 1, minor: false }, { deg: 7, minor: false }]
+      : [{ deg: 0, minor: true }, { deg: 1, minor: false }, { deg: 0, minor: true }, { deg: 10, minor: false }] };
     default: return { root, tempo: dawnDusk ? 78 : 84, density: .5, chords: B
-      ? [c(9, true), c(5, false), c(0, false), c(7, false)]
-      : [c(0, false), c(9, true), c(5, false), c(7, false)] };
+      ? [{ deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 0, minor: false }, { deg: 7, minor: false }]
+      : [{ deg: 0, minor: false }, { deg: 9, minor: true }, { deg: 5, minor: false }, { deg: 7, minor: false }] };
+  }
+}
+
+/** Mood tempo without building a progression (r49): updateMusic read
+ *  musicProgression(...).tempo every rendered frame — a result object,
+ *  4 chord objects, a tonic record and a closure per frame for one
+ *  number. Must stay in sync with musicProgression's tempos. */
+function tempoFor(mood: MusicState, dawnDusk: boolean): number {
+  switch (mood) {
+    case 'menu': return 66;
+    case 'night': return 70;
+    case 'mission': return 104;
+    case 'activity': return 112;
+    case 'tension': return 122;
+    default: return dawnDusk ? 78 : 84;
   }
 }
 
@@ -245,6 +295,17 @@ const BASS_PATTERNS: Record<string, number[]> = {
   explore: [0, 7, 12, 7], mission: [0, 0, 7, 12],
   activity: [0, 7, 12, 7], tension: [0, 0, 10, 0],
 };
+// Static plan tables (r55): planMusicBar rebuilt these arrays (and
+// forEach closures over them) on every bar plan, inside the frame
+// that schedules the bar. Read-only by construction below.
+const PAD_TAPER = [1, .9, .8, .5];
+const BASS_STEPS = [0, 4, 8, 12];
+const SCALE_MINOR = [0, 3, 5, 7, 10, 12, 15];
+const SCALE_MAJOR = [0, 2, 4, 7, 9, 12, 14];
+const CONTOUR_MOVES = [-2, -1, -1, 0, 1, 1, 2];
+const ARP_STEPS_EXPLORE = [6, 14];
+const ARP_STEPS_THIN = [0, 4, 8, 12];
+const ARP_STEPS_FULL = [0, 2, 4, 6, 8, 10, 12, 14];
 
 export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
   const bar = Math.max(0, Math.floor(o.bar));
@@ -269,16 +330,16 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
   // clash on i->bII), rotating voicing, extension colour on phrase B,
   // and a lower level so the lead sits clearly on top of the bed.
   const padGain = .017 + inten * .010;
-  const voicings = [[0, third, 7, 12], [-5, 0, third, 12], [third, 7, 12, 19]];
-  const voicing = voicings[bar % 3];
-  const taper = [1, .9, .8, .5];
-  voicing.forEach((semi, i) => {
-    const midi = chordRoot + 12 + semi;
-    push({ step: 0, role: 'pad', midi, gain: padGain * taper[i], dur: barDur * 1.12,
+  // Only the chosen voicing is built (was all three + forEach closure).
+  const voicing = bar % 3 === 0 ? [0, third, 7, 12]
+    : bar % 3 === 1 ? [-5, 0, third, 12] : [third, 7, 12, 19];
+  for (let i = 0; i < voicing.length; i++) {
+    const midi = chordRoot + 12 + voicing[i];
+    push({ step: 0, role: 'pad', midi, gain: padGain * PAD_TAPER[i], dur: barDur * 1.12,
       wave: 'triangle', attack: Math.min(.45, barDur * .16), dest: 'music' });
-    if (!o.thin) push({ step: 0, role: 'pad', midi: midi + .05, gain: padGain * taper[i] * .38,
+    if (!o.thin) push({ step: 0, role: 'pad', midi: midi + .05, gain: padGain * PAD_TAPER[i] * .38,
       dur: barDur * 1.12, wave: 'sine', attack: Math.min(.55, barDur * .2), dest: 'music' });
-  });
+  }
   if (phraseB && bar % 4 === 1) // add9 colour, quiet
     push({ step: 0, role: 'pad', midi: chordRoot + 26, gain: padGain * .45,
       dur: barDur * 1.05, wave: 'sine', attack: Math.min(.5, barDur * .2), dest: 'send' });
@@ -299,12 +360,13 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
   } else if (inten > .24) {
     const pat = BASS_PATTERNS[o.mood] || BASS_PATTERNS.explore;
     const bassGain = .05 + inten * .03;
-    [0, 4, 8, 12].forEach((step, i) => {
+    for (let i = 0; i < BASS_STEPS.length; i++) {
+      const step = BASS_STEPS[i];
       push({ step, role: 'bass', midi: chordRoot - 12 + pat[i], gain: bassGain,
         dur: .55, wave: 'sine', attack: .01, dest: 'music' });
       if (i === 0) push({ step, role: 'bass', midi: chordRoot, gain: .016,
         dur: .3, wave: 'triangle', attack: .01, dest: 'music' });
-    });
+    }
     // Chromatic approach into the next bar's chord (drive, not drone).
     const next = musicProgression(o.mood, o.district, bar + 1, !!o.dawnDusk);
     const nextRoot = next.root + next.chords[(bar + 1) % 4].deg;
@@ -316,32 +378,37 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
         wave: 'sine', attack: .01, dest: 'music' });
   }
 
-  // Lead.
-  const leadSteps = new Set<number>();
+  // Lead. Step occupancy as a 16-bit mask (r55): a Set per bar plan
+  // for what the arp section only membership-tests.
+  let leadMask = 0;
   if (soft) {
     const table = o.mood === 'menu'
       ? (phraseB ? MENU_MOTIF_B : MENU_MOTIF) : (phraseB ? NIGHT_MOTIF_B : NIGHT_MOTIF);
     // One breathing bar per 16 (pad+bass carry it) — arrangement air.
     const restBar = bar % 16 === 15;
-    if (!restBar) table[bar % 4].forEach((semi, step) => {
-      if (semi === null) return;
-      leadSteps.add(step);
-      const midi = prog.root + 12 + semi;
-      push({ step, role: 'lead', midi, gain: .058, dur: 1.1, wave: 'sine',
-        attack: .008, dest: 'music' });
-      if (!o.thin && midi <= 84) {
-        push({ step, role: 'lead', midi: midi + 12, gain: .014, dur: .5,
-          wave: 'sine', attack: .006, dest: 'music' });
-        push({ step, role: 'lead', midi, gain: .03, dur: .9, wave: 'sine',
-          attack: .008, dest: 'delay' });
+    if (!restBar) {
+      const motif = table[bar % 4];
+      for (let step = 0; step < motif.length; step++) {
+        const semi = motif[step];
+        if (semi === null) continue;
+        leadMask |= 1 << step;
+        const midi = prog.root + 12 + semi;
+        push({ step, role: 'lead', midi, gain: .058, dur: 1.1, wave: 'sine',
+          attack: .008, dest: 'music' });
+        if (!o.thin && midi <= 84) {
+          push({ step, role: 'lead', midi: midi + 12, gain: .014, dur: .5,
+            wave: 'sine', attack: .006, dest: 'music' });
+          push({ step, role: 'lead', midi, gain: .03, dur: .9, wave: 'sine',
+            attack: .008, dest: 'delay' });
+        }
       }
-    });
+    }
   } else {
     // Generative lead with a real contour: a seeded random walk in
     // scale-degree space over a 2-bar phrase (call, then a mirrored
     // answer resolving to a chord tone), phrased rhythm cells, no
     // three-in-a-row repeats, leaps bounded by the walk step.
-    const scale = chord.minor ? [0, 3, 5, 7, 10, 12, 15] : [0, 2, 4, 7, 9, 12, 14];
+    const scale = chord.minor ? SCALE_MINOR : SCALE_MAJOR;
     const phrase = Math.floor(bar / 2);
     const rng = mulberry((o.seed >>> 0) * 7919 + phrase * 104729 + 17);
     const rhythms = LEAD_RHYTHMS[o.mood] || LEAD_RHYTHMS.explore;
@@ -349,7 +416,7 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
     const total = rhythm.length * 2;
     const contour: number[] = [];
     let idx = 2 + Math.floor(rng() * 3);
-    const moves = [-2, -1, -1, 0, 1, 1, 2];
+    const moves = CONTOUR_MOVES;
     for (let i = 0; i < total; i++) {
       if (i >= rhythm.length) {
         // Answer bar: mirror the call around its start degree.
@@ -375,11 +442,18 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
     // chord changes could repeat a pitch three times despite the
     // contour walk moving.
     const phraseBar = phrase * 2;
+    // The two phrase bars' progressions, built once (r55): pitchOf
+    // rebuilt a full progression (record + 4 chord objects + closure)
+    // on every ordinal — up to 16 builds per bar for two distinct
+    // bars, inside the frame scheduling the bar. Same values.
+    const progA = musicProgression(o.mood, o.district, phraseBar, !!o.dawnDusk);
+    const progB = musicProgression(o.mood, o.district, phraseBar + 1, !!o.dawnDusk);
     const pitchOf = (ord: number, degIdx: number) => {
-      const b = phraseBar + (ord >= rhythm.length ? 1 : 0);
-      const pr = musicProgression(o.mood, o.district, b, !!o.dawnDusk);
+      const second = ord >= rhythm.length;
+      const b = phraseBar + (second ? 1 : 0);
+      const pr = second ? progB : progA;
       const cr = pr.root + pr.chords[b % 4].deg;
-      const sc = pr.chords[b % 4].minor ? [0, 3, 5, 7, 10, 12, 15] : [0, 2, 4, 7, 9, 12, 14];
+      const sc = pr.chords[b % 4].minor ? SCALE_MINOR : SCALE_MAJOR;
       let m = cr + 24 + sc[Math.max(0, Math.min(sc.length - 1, degIdx))];
       while (m > 90) m -= 12;
       while (m < 68) m += 12;
@@ -402,12 +476,13 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
       pitches.push(m);
     }
     let lastKept = -1;
-    rhythm.forEach((step, i) => {
+    for (let i = 0; i < rhythm.length; i++) {
+      const step = rhythm[i];
       const ord = half * rhythm.length + i;
-      if (breakdown && i % 2 === 1) return;
-      if (rain > .5 && i % 2 === 1) return; // rain sparsens the lead
-      if (o.mood === 'explore' && inten < .2 && i % 2 === 1) return;
-      leadSteps.add(step);
+      if (breakdown && i % 2 === 1) continue;
+      if (rain > .5 && i % 2 === 1) continue; // rain sparsens the lead
+      if (o.mood === 'explore' && inten < .2 && i % 2 === 1) continue;
+      leadMask |= 1 << step;
       // Filtering (breakdown/rain) can join equal pitches that were
       // separated in the full phrase; nudge the degree so the audible
       // line never repeats a pitch back-to-back within the bar.
@@ -420,7 +495,7 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
         wave: bright ? 'triangle' : 'sine', attack: .006, dest: 'music' });
       if (!o.thin && midi <= 84) push({ step, role: 'lead', midi: midi + 12, gain: g * .28,
         dur: .3, wave: 'sine', attack: .004, dest: 'music' });
-    });
+    }
   }
 
   // Arp: chord-tone movement under the lead (absent before — pad+bass+
@@ -428,16 +503,17 @@ export function planMusicBar(o: MusicBarOptions): MusicEvent[] {
   // explore gets a two-note figure, soft moods none (motif carries).
   if (!soft && !breakdown && rain <= .5) {
     const arpNotes = [0, third, 7, 12, 7, third];
-    const steps = o.mood === 'explore' ? [6, 14]
-      : o.thin ? [0, 4, 8, 12] : [0, 2, 4, 6, 8, 10, 12, 14];
-    steps.forEach((step, i) => {
+    const steps = o.mood === 'explore' ? ARP_STEPS_EXPLORE
+      : o.thin ? ARP_STEPS_THIN : ARP_STEPS_FULL;
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
       const n = arpNotes[(bar % 2 ? arpNotes.length - 1 - (i % arpNotes.length)
         : i % arpNotes.length)];
       push({ step, role: 'arp', midi: chordRoot + 12 + n,
         gain: (o.mood === 'explore' ? .012 : .013 + inten * .009)
-          * (leadSteps.has(step) ? .55 : 1),
+          * ((leadMask >> step) & 1 ? .55 : 1),
         dur: .24, wave: 'triangle', attack: .005, dest: 'music' });
-    });
+    }
   }
 
   // Percussion for mission/activity/tension, with a phrase-B fill.
@@ -572,15 +648,37 @@ export class AudioManager {
   private droppedSteps = 0;
   private lastListenerAt = 0;
   private lastEngineAt = 0;
-  private lastCrashAt = 0;
+  // Quantized engine-apply signature as numeric fields (r57): the
+  // old template-string sig allocated + hashed a fresh string on
+  // every 30Hz applyEngine while driving (169->9ns varying A/B).
+  // kind '' never matches a real kind, so a fresh engine's first
+  // apply always lands (startEngine resets kind).
+  private lastEngineSig = { kind: '', rpm: -1, speed: -1, thr: -1,
+    skid: -1, hasPos: false, x: 0, y: 0, z: 0 };
+  // -Infinity, not 0: performance.now() is page age, so a 0 stamp
+  // rate-limited the first crash/alarm/siren of a fast entry (intro
+  // off, solo click, immediate impact) for up to 2.6s. Horn already
+  // had this; the other three cues did not.
+  private lastCrashAt = -Infinity;
   private lastHornAt = -Infinity;
-  private lastAlarmAt = 0;
-  private lastSirenAt = 0;
+  private lastAlarmAt = -Infinity;
+  private lastSirenAt = -Infinity;
   private stepSide = 1;
   private chainTimer = 0;
 
   // Environment / music state (set from Game each fixed tick; cheap).
   private weather = 'nắng nhẹ';
+  // String-scan caches (r49): setEnvironment/refreshMood run at 10Hz
+  // and rainLevel/districtKind re-lowercased + substring-scanned the
+  // same weather/district strings on every call (rainLevel alone is
+  // read by refreshMood, applyEnvironment, update and snapshot).
+  private rainCacheFor = ''; private rainCache = 0;
+  private districtCacheFor: string | null = null;
+  private districtCache: DistrictKind = 'city';
+  // Last ambientFilter/reverbGain automation values (r49): apply-
+  // Environment runs 4Hz and re-wrote both setTargetAtTime timelines
+  // even when the environment had not changed for minutes.
+  private envCutoff = NaN; private envWet = NaN;
   private district: DistrictKind = 'city';
   private districtName = '';
   private hour = 17.35;
@@ -595,6 +693,7 @@ export class AudioManager {
   private musicCtx: MusicContext = { mode: 'menu', playing: false };
   private pendingMood: MusicState = 'menu';
   private intensity = 0;        // smoothed 0..1
+  private rainSmooth = 0;       // rain level ramped into the music planner
   private intensityTarget = 0;
   private musicDistrict: DistrictKind = 'city'; // tonic changes on bar lines only
   private tempoSmooth = 0;           // glides to the mood tempo (no jump cuts)
@@ -602,7 +701,32 @@ export class AudioManager {
   private bar = 0;
   private nextStepAt = 0;
   private melodySeed = 7;
+  // Whole-bar plan cache (r49): scheduleStep runs per 16th step but
+  // planMusicBar plans the entire bar (24-57 event objects), so the
+  // old code planned 16x per bar and discarded 15/16 of the events
+  // (~6-10us + ~400-900 short-lived objects per bar on this VM).
+  // Keyed on bar/mood/district/seed plus bucketed continuous inputs
+  // (intensity .1, rain .25, tempo 4bpm, thin/dawn flags): steady
+  // state is one plan per bar, a thin/dawn flip replans at most once
+  // more, and gains move by <=.001 inside a bucket (inaudible).
+  private planCache: { bar: number; mood: MusicState; district: DistrictKind;
+    seed: number; inten: number; rain: number; tempo: number;
+    thin: boolean; dawn: boolean; events: MusicEvent[] } | null = null;
   private lastUiCueAt: Partial<Record<UiCue, number>> = {};
+  // Per-cue rate limits for the one-shots that had none (success/
+  // pickup/fail/door/jump/land/splash/thunder): E/F/
+  // Space spam stacked identical tones phase-loud and ate the shared
+  // voice cap. -Infinity semantics via ?? below: first cue always plays.
+  private lastCueAt = new Map<string, number>();
+  private lastAutoResumeAt = -Infinity;
+  /** True when this cue fired too recently. Inaudible cues (bus at 0)
+   *  do not consume the limit, matching horn/crash/alarm/siren. */
+  private cueThrottled(key: string, gapMs: number, audible = true): boolean {
+    const now = performance.now();
+    if (now - (this.lastCueAt.get(key) ?? -Infinity) < gapMs) return true;
+    if (audible) this.lastCueAt.set(key, now);
+    return false;
+  }
 
   // Voice ducking (booleans only — see header).
   private voiceLocal = false;
@@ -619,8 +743,25 @@ export class AudioManager {
   private onVisibility = () => {
     if (!this.ctx || !this.unlocked) return;
     if (document.hidden) void this.ctx.suspend().catch(() => {});
-    else void this.ctx.resume().catch(() => {});
+    else void this.ctx.resume().then(() => this.flushPendingCinematic()).catch(() => {});
   };
+
+  /** A cinematic queued while the context was suspended (autoplay
+   *  policy / OS interruption) starts on the first resume that
+   *  actually reaches 'running' — a resume() promise can resolve
+   *  with the context still suspended, and clearing the pending
+   *  motif there lost the outro silently with no later replay. */
+  private flushPendingCinematic() {
+    const kind = this.pendingCinematic;
+    if (!kind || this.ctx?.state !== 'running') return;
+    // Muted/zero-volume at unlock: keep the motif pending instead of
+    // dropping it into startCinematic's silent return — configure()
+    // flushes it on the unmute/slider-up that makes it audible.
+    if (this.settings.muted || this.settings.master <= 0
+      || this.settings.music <= 0) return;
+    this.pendingCinematic = null;
+    this.startCinematic(kind);
+  }
 
   constructor() {
     // Read persisted settings only — deliberately no AudioContext here.
@@ -645,15 +786,31 @@ export class AudioManager {
   configure(p: Partial<AudioSettings>, persist = true) {
     this.settings = { ...this.settings, ...this.sanitize(p) };
     this.applyVolumes();
-    // Muting (or zeroing master/music) mid-cinematic must silence it
-    // now, not at the end of its scheduled tail.
-    if (this.settings.muted || this.settings.master <= 0 || this.settings.music <= 0)
+    // Muting/zeroing SFX from a settings overlay (fixedUpdate paused,
+    // so setVehicle/setTrafficEmitters stop being called) must still
+    // stop the continuous engine/traffic graphs now, not on resume.
+    if (!this.busAudible('sfx')) {
+      this.stopEngine();
+      for (const id of [...this.traffic.keys()]) this.removeTraffic(id);
+    }
+    // Muting (or zeroing master/music) mid-cinematic must silence a
+    // PLAYING motif now, not at the end of its scheduled tail — but
+    // it must not cancel a PENDING one: stopCinematic clears the
+    // queue, so muting before unlock used to drop the outro for good
+    // even after unmute. Preserve the pending kind across the stop.
+    if (this.settings.muted || this.settings.master <= 0 || this.settings.music <= 0) {
+      const pending = this.pendingCinematic;
       this.stopCinematic(.08);
-    else if (this.cinematic && this.ctx)
+      this.pendingCinematic = pending;
+    } else if (this.cinematic && this.ctx)
       // Cinematic gain carries the music slider itself (it bypasses the
       // overlay-ducked music bus), so a live slider move must retarget it.
       this.cinematic.gain.gain.setTargetAtTime(.55 * this.settings.music,
         this.ctx.currentTime, .05);
+    // Unmute/slider-up with the context already running is the flush
+    // point for a motif queued while suspended+muted (no later
+    // resume/visibility event may ever come).
+    this.flushPendingCinematic();
     if (persist) this.persistSettings();
   }
 
@@ -683,13 +840,30 @@ export class AudioManager {
         if (this.voiceLocal || this.voiceRemote) this.ducked = true;
         this.refreshDuckGains(.01);
         this.musicDistrict = this.district;
-        this.tempoSmooth = this.progression().tempo;
+        this.tempoSmooth = tempoFor(this.mood, this.isDawnDusk);
         this.nextStepAt = this.ctx.currentTime + .08;
         document.addEventListener('visibilitychange', this.onVisibility);
+        // Output-device switch/unplug or an OS audio interruption
+        // suspends/interrupts the context while the tab stays visible:
+        // without this the game stayed silent until the next click/key
+        // gesture (mouse-only driving never produces one). Recover in
+        // place, throttled so a flapping device cannot ping-pong, and
+        // never fight the intentional hidden-tab suspend above.
+        const ctx = this.ctx;
+        ctx.onstatechange = () => {
+          if (this.ctx !== ctx || !this.unlocked || document.hidden) return;
+          if (ctx.state !== 'suspended' && ctx.state !== 'interrupted') return;
+          const now = performance.now();
+          if (now - this.lastAutoResumeAt < 1000) return;
+          this.lastAutoResumeAt = now;
+          void ctx.resume().then(() => this.flushPendingCinematic()).catch(() => {});
+        };
       } catch { this.ctx = null; return false; }
     }
     this.unlocked = true;
-    if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
+    if (this.ctx.state !== 'running')
+      void this.ctx.resume().then(() => this.flushPendingCinematic()).catch(() => {});
+    else this.flushPendingCinematic();
     this.applyVolumes(true);
     this.applyEnvironment(true);
     return true;
@@ -716,17 +890,22 @@ export class AudioManager {
     // flag leaves music ducked under nobody.
     this.activeVoices = 0;
     this.ducked = false;
+    this.overlayDucked = false;
+    this.duckHoldUntil = 0;
     this.voiceLocal = false;
     this.voiceRemote = false;
     this.engineState = { on: false };
     const ctx = this.ctx;
     this.ctx = null; this.unlocked = false;
-    if (ctx) void ctx.close().catch(() => {});
+    if (ctx) { ctx.onstatechange = null; void ctx.close().catch(() => {}); }
   }
 
   // ------------------------------------------------------------ graph
   private buildGraph() {
     const ctx = this.ctx!;
+    // Fresh graph nodes carry default param values: the guarded
+    // applyEnvironment writes must not be skipped on their first tick.
+    this.envCutoff = NaN; this.envWet = NaN; this.planCache = null;
     this.compressor = ctx.createDynamicsCompressor();
     this.compressor.threshold.value = -18;
     this.compressor.knee.value = 18;
@@ -887,12 +1066,31 @@ export class AudioManager {
     if (Number.isFinite(hour)) this.hour = ((hour % 24) + 24) % 24;
     this.districtName = district;
     this.district = this.districtKind(district);
-    if (opts.inside !== undefined) this.inside = opts.inside;
-    if (opts.playerPos) this.playerPos = finiteVec(opts.playerPos, this.playerPos);
+    if (opts.inside !== undefined && opts.inside !== this.inside) {
+      this.inside = opts.inside;
+      // Interior music level crossfades through the duck gain (below),
+      // aligned with the ambient-bed muffle instead of staying bright.
+      this.refreshDuckGains(.5);
+    }
+    // Copy in place (r49): the copy replaced the object per 10Hz
+    // call; values are copied so a caller mutating its scratch
+    // position afterwards cannot alias into the audio state.
+    if (isFiniteVec(opts.playerPos)) {
+      this.playerPos.x = opts.playerPos.x;
+      this.playerPos.y = opts.playerPos.y;
+      this.playerPos.z = opts.playerPos.z;
+    }
     this.refreshMood();
   }
 
   private districtKind(d: string): DistrictKind {
+    if (d === this.districtCacheFor) return this.districtCache;
+    const kind = this.districtKindScan(d);
+    this.districtCacheFor = d; this.districtCache = kind;
+    return kind;
+  }
+
+  private districtKindScan(d: string): DistrictKind {
     const s = (d || '').toLowerCase();
     if (s === 'city' || s.includes('ánh dương') || s.includes('trung tâm')) return 'city';
     if (s === 'market' || s.includes('phố cũ') || s.includes('vĩnh an')) return 'market';
@@ -904,23 +1102,37 @@ export class AudioManager {
   }
 
   private get rainLevel() {
+    if (this.weather === this.rainCacheFor) return this.rainCache;
     const w = this.weather.toLowerCase();
-    if (w.includes('bão')) return 1;
-    if (w.includes('mưa lớn') || w.includes('mưa to')) return .85;
-    if (w.includes('mưa')) return .6;
-    if (w.includes('lất phất') || w.includes('phùn')) return .3;
-    return 0;
+    const level = w.includes('bão') ? 1
+      : w.includes('mưa lớn') || w.includes('mưa to') ? .85
+      : w.includes('mưa') ? .6
+      : w.includes('lất phất') || w.includes('phùn') ? .3 : 0;
+    this.rainCacheFor = this.weather; this.rainCache = level;
+    return level;
   }
   private get isNight() { return this.hour >= 18.4 || this.hour < 5.2; }
   private get isDawnDusk() { return (this.hour >= 5.2 && this.hour < 7) || (this.hour >= 17 && this.hour < 18.4); }
 
-  setListener(posIn: Vec3Like, forwardIn: Vec3Like, upIn: Vec3Like = { x: 0, y: 1, z: 0 }) {
-    const pos = finiteVec(posIn, this.listenerPos);
-    const forward = finiteVec(forwardIn, { x: 0, y: 0, z: -1 });
-    const up = finiteVec(upIn, { x: 0, y: 1, z: 0 });
-    const moved = Math.hypot(pos.x - this.listenerPos.x, pos.y - this.listenerPos.y,
-      pos.z - this.listenerPos.z);
-    this.listenerPos = { ...pos };
+  setListener(posIn: Vec3Like, forwardIn: Vec3Like, upIn: Vec3Like = UP_VEC) {
+    // Allocation-free (r49): the vec copies + spread minted 4
+    // vec objects per rendered frame. Invalid pos keeps the old
+    // listener position; invalid forward/up fall back to the axes.
+    const lp = this.listenerPos;
+    const pOk = isFiniteVec(posIn), fOk = isFiniteVec(forwardIn);
+    const uOk = isFiniteVec(upIn);
+    const px = pOk ? posIn.x : lp.x;
+    const py = pOk ? posIn.y : lp.y;
+    const pz = pOk ? posIn.z : lp.z;
+    const fx = fOk ? forwardIn.x : 0;
+    const fy = fOk ? forwardIn.y : 0;
+    const fz = fOk ? forwardIn.z : -1;
+    const ux = uOk ? upIn.x : 0;
+    const uy = uOk ? upIn.y : 1;
+    const uz = uOk ? upIn.z : 0;
+    const dx = px - lp.x, dy = py - lp.y, dz = pz - lp.z;
+    const moved = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    lp.x = px; lp.y = py; lp.z = pz;
     if (!this.ctx) return;
     // 9 setTargetAtTime calls per frame is pure automation churn on a
     // weak main thread; 20Hz (or a real move) is inaudibly different.
@@ -930,18 +1142,18 @@ export class AudioManager {
     const l = this.ctx.listener;
     const t = this.ctx.currentTime;
     if (l.positionX) {
-      l.positionX.setTargetAtTime(pos.x, t, .03);
-      l.positionY.setTargetAtTime(pos.y, t, .03);
-      l.positionZ.setTargetAtTime(pos.z, t, .03);
-      l.forwardX.setTargetAtTime(forward.x, t, .03);
-      l.forwardY.setTargetAtTime(forward.y, t, .03);
-      l.forwardZ.setTargetAtTime(forward.z, t, .03);
-      l.upX.setTargetAtTime(up.x, t, .03);
-      l.upY.setTargetAtTime(up.y, t, .03);
-      l.upZ.setTargetAtTime(up.z, t, .03);
+      l.positionX.setTargetAtTime(px, t, .03);
+      l.positionY.setTargetAtTime(py, t, .03);
+      l.positionZ.setTargetAtTime(pz, t, .03);
+      l.forwardX.setTargetAtTime(fx, t, .03);
+      l.forwardY.setTargetAtTime(fy, t, .03);
+      l.forwardZ.setTargetAtTime(fz, t, .03);
+      l.upX.setTargetAtTime(ux, t, .03);
+      l.upY.setTargetAtTime(uy, t, .03);
+      l.upZ.setTargetAtTime(uz, t, .03);
     } else if (typeof l.setPosition === 'function') {
-      l.setPosition(pos.x, pos.y, pos.z);
-      l.setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
+      l.setPosition(px, py, pz);
+      l.setOrientation(fx, fy, fz, ux, uy, uz);
     }
   }
 
@@ -1005,50 +1217,113 @@ export class AudioManager {
     const muffle = this.inside ? .22 : 1;
     const tc = instant ? .05 : 1.5;
     const d = this.district;
-    const base: Record<string, number> = {
-      city: d === 'city' ? .05 * day : d === 'market' ? .022 : d === 'port' ? .016 : .006,
-      market: d === 'market' ? .038 * (night ? .35 : 1) : d === 'city' ? .01 * day : 0,
-      sea: d === 'sea' ? .075 : d === 'port' ? .03 : d === 'rural' ? .012 : .004,
-      // Storm wind is a bed of its own, gusting slowly; it used to be
-      // district-only, so a bão in the centre sounded like light rain.
-      wind: (d === 'mountain' ? .055 : d === 'sea' ? .02 : d === 'rural' ? .014 : .008)
-        + (rain >= .95 ? .085 : rain >= .8 ? .045 : rain > 0 ? .014 : 0)
-          * (1 + .35 * Math.sin(performance.now() * .0009)
-               + .18 * Math.sin(performance.now() * .0027)),
-      stream: d === 'mountain' ? .026 : d === 'rural' ? .01 : 0,
-      port: d === 'port' ? .05 : 0,
-      rural: (d === 'rural' ? .02 : d === 'mountain' ? .012 : .003) * (night ? 1.5 : .8),
-      rain: rain * .085,
-      rainBody: rain * .055,
-      room: this.inside ? .02 : 0,
-    };
-    for (const [name, value] of Object.entries(base)) {
-      // Rain on a roof is heard from inside; the outdoor beds are muffled.
-      const v = name === 'room' ? value : name.startsWith('rain') ? value * (this.inside ? .55 : 1) : value * muffle * (1 - rain * .35);
-      this.layerTarget(name, v, tc);
-    }
+    // Ambient bus inaudible (slider 0 / muted / master 0): fade every
+    // bed to 0 so update() disconnects the looping sources instead of
+    // rendering them under a zero gain for the whole session; they
+    // reconnect and crossfade back when the bus is audible again.
+    // Direct layerTarget calls (r49): the old base record +
+    // Object.entries + pair arrays allocated on every 4Hz tick, and
+    // performance.now() was read twice for the wind gust.
+    const audible = this.busAudible('ambient');
+    // Rain on a roof is heard from inside; the outdoor beds are muffled.
+    const out = audible ? muffle * (1 - rain * .35) : 0;
+    const rainF = audible ? (this.inside ? .55 : 1) : 0;
+    const nowMs = performance.now();
+    this.layerTarget('city', (d === 'city' ? .05 * day : d === 'market' ? .022
+      : d === 'port' ? .016 : .006) * out, tc);
+    this.layerTarget('market', (d === 'market' ? .038 * (night ? .35 : 1)
+      : d === 'city' ? .01 * day : 0) * out, tc);
+    this.layerTarget('sea', (d === 'sea' ? .075 : d === 'port' ? .03
+      : d === 'rural' ? .012 : .004) * out, tc);
+    // Storm wind is a bed of its own, gusting slowly; it used to be
+    // district-only, so a bão in the centre sounded like light rain.
+    this.layerTarget('wind', ((d === 'mountain' ? .055 : d === 'sea' ? .02
+      : d === 'rural' ? .014 : .008)
+      + (rain >= .95 ? .085 : rain >= .8 ? .045 : rain > 0 ? .014 : 0)
+        * (1 + .35 * Math.sin(nowMs * .0009)
+             + .18 * Math.sin(nowMs * .0027))) * out, tc);
+    this.layerTarget('stream', (d === 'mountain' ? .026
+      : d === 'rural' ? .01 : 0) * out, tc);
+    this.layerTarget('port', (d === 'port' ? .05 : 0) * out, tc);
+    this.layerTarget('rural', ((d === 'rural' ? .02 : d === 'mountain' ? .012
+      : .003) * (night ? 1.5 : .8)) * out, tc);
+    this.layerTarget('rain', rain * .085 * rainF, tc);
+    this.layerTarget('rainBody', rain * .055 * rainF, tc);
+    this.layerTarget('room', audible && this.inside ? .02 : 0, tc);
     // Heavier rain is brighter/harder: hiss + body filters open up.
-    for (const [name, freq] of [['rain', 1050 + rain * 850],
-      ['rainBody', 650 + rain * 550]] as const) {
-      const layer = this.layers.get(name);
-      if (layer && Math.abs(layer.filter.frequency.value - freq) > 40)
-        layer.filter.frequency.setTargetAtTime(freq, this.ctx.currentTime, tc);
-    }
+    const rainLayer = this.layers.get('rain');
+    if (rainLayer && Math.abs(rainLayer.filter.frequency.value
+        - (1050 + rain * 850)) > 40)
+      rainLayer.filter.frequency.setTargetAtTime(1050 + rain * 850,
+        this.ctx.currentTime, tc);
+    const bodyLayer = this.layers.get('rainBody');
+    if (bodyLayer && Math.abs(bodyLayer.filter.frequency.value
+        - (650 + rain * 550)) > 40)
+      bodyLayer.filter.frequency.setTargetAtTime(650 + rain * 550,
+        this.ctx.currentTime, tc);
+    // Guarded writes (r49): cutoff/wet only change on inside/rain/
+    // district transitions, but the automation timeline got a new
+    // setTargetAtTime event 4x/s for the whole session.
     if (this.ambientFilter) {
       const cutoff = this.inside ? 1100 : rain > 0 ? 5200 : 9000;
-      this.ambientFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, tc);
+      if (cutoff !== this.envCutoff) {
+        this.envCutoff = cutoff;
+        this.ambientFilter.frequency.setTargetAtTime(cutoff,
+          this.ctx.currentTime, tc);
+      }
     }
     if (this.reverbGain) {
-      const wet = this.inside ? .22 : d === 'mountain' ? .65 : d === 'city' || d === 'market' ? .45 : .55;
-      this.reverbGain.gain.setTargetAtTime(wet, this.ctx.currentTime, tc);
+      const wet = this.inside ? .22 : d === 'mountain' ? .65
+        : d === 'city' || d === 'market' ? .45 : .55;
+      if (wet !== this.envWet) {
+        this.envWet = wet;
+        this.reverbGain.gain.setTargetAtTime(wet, this.ctx.currentTime, tc);
+      }
     }
   }
 
   // ------------------------------------------------------------ primitives
   private ready() { return !!this.ctx && this.ctx.state === 'running'; }
 
+  /** A bus at exactly 0 (or muted/master 0) makes every voice routed
+   *  into it inaudible: scheduling them only burns CPU and shared
+   *  voice-cap slots. Music/UI already guarded this; world spatial
+   *  cues, thunder and the continuous engine/traffic voices did not,
+   *  so sfx=0 still created ~15 voices per horn+crash+step+siren. */
+  private busAudible(bus: 'sfx' | 'ambient' | 'music') {
+    const s = this.settings;
+    if (s.muted || s.master <= 0) return false;
+    return bus === 'sfx' ? s.sfx > 0 : bus === 'ambient' ? s.ambient > 0 : s.music > 0;
+  }
+  // Bus gains are never registered spatial dests (registerDest only
+  // ever receives panners), so identity checks decide them without
+  // a Map probe (r57): tone()/noiseBurst() run this gate per voice
+  // (~10-20/s of music notes alone), and the music/sfx/ui/engine
+  // dests paid a Map.get miss + retainDest's second miss + a
+  // performance.now() in countNode on every note.
+  private isBusDest(dest: AudioNode) {
+    return dest === this.musicGain || dest === this.musicSend
+      || dest === this.delaySend || dest === this.ambientGain
+      || dest === this.sfxGain || dest === this.engineGain
+      || dest === this.uiGain || dest === this.uiSend;
+  }
+  private destAudible(dest: AudioNode | null | undefined) {
+    if (!dest) return this.busAudible('sfx'); // default dest is sfxGain
+    if (dest === this.ambientGain) return this.busAudible('ambient');
+    if (dest === this.musicGain || dest === this.musicSend || dest === this.delaySend)
+      return this.busAudible('music');
+    if (dest === this.sfxGain || dest === this.engineGain
+      || dest === this.uiGain || dest === this.uiSend)
+      return this.busAudible('sfx'); // sfx/engine/ui buses follow the sfx slider
+    const entry = this.spatialDests.get(dest);
+    if (entry) return !entry.silent
+      && this.busAudible(entry.sendKind === 'ambient' ? 'ambient' : 'sfx');
+    return this.busAudible('sfx');
+  }
+
   private registerDest(node: AudioNode, send: GainNode | null, persistent = false,
-                       extra: AudioNode | null = null, sendKind: SpatialDest['sendKind'] = 'sfx') {
+                       extra: AudioNode | null = null, sendKind: SpatialDest['sendKind'] = 'sfx',
+                       silent = false, range: GainNode | null = null) {
     // Every cue routes its voices synchronously in the same call stack
     // that created the destination, so a dest with no retained voice
     // after 600ms is an orphan (capped cue / ambient roll fell through)
@@ -1061,19 +1336,21 @@ export class AudioManager {
       // TTL only reaps dests no voice ever claimed.
       if (entry && !entry.used) this.releaseSpatial(node);
     }, 600);
-    this.spatialDests.set(node, { node, send, extra, sendKind, refs: 0, used: false, persistent, timer });
+    this.spatialDests.set(node, { node, send, extra, sendKind, refs: 0, used: false, persistent, timer, silent, range });
   }
   /** A capped voice means no voice in this cue will ever retain the
    *  destination (the cap cannot free up inside one call stack), so an
    *  unused dest is orphaned right now, not at TTL. */
   private releaseOrphanDest(dest: AudioNode | null | undefined) {
-    const entry = dest ? this.spatialDests.get(dest) : undefined;
+    if (!dest || this.isBusDest(dest)) return; // never registered (r57)
+    const entry = this.spatialDests.get(dest);
     if (entry && !entry.persistent && !entry.used && entry.refs === 0) {
       this.releaseSpatial(entry.node);
     }
   }
   private retainDest(dest: AudioNode | null | undefined) {
-    const entry = dest ? this.spatialDests.get(dest) : undefined;
+    if (!dest || this.isBusDest(dest)) return undefined; // r57
+    const entry = this.spatialDests.get(dest);
     if (entry && !entry.persistent) { entry.refs++; entry.used = true; }
     return entry;
   }
@@ -1091,6 +1368,7 @@ export class AudioManager {
     if (entry.timer) window.clearTimeout(entry.timer);
     try { entry.node.disconnect(); } catch { /* noop */ }
     try { entry.extra?.disconnect(); } catch { /* noop */ }
+    try { entry.range?.disconnect(); } catch { /* noop */ }
     try { entry.send?.disconnect(); } catch { /* noop */ }
   }
 
@@ -1098,7 +1376,11 @@ export class AudioManager {
                   model: PanningModelType = 'HRTF', persistent = false,
                   bus: 'sfx' | 'ambient' | 'engine' = 'sfx'): PannerNode | null {
     if (!this.ctx || !this.sfxGain) return null;
-    pos = finiteVec(pos, this.listenerPos);
+    // The dest is created even when its bus is at 0 (send gain 0, dry
+    // path on the zeroed bus): tone()/noiseBurst() schedule no voices
+    // into it and the TTL reaper disconnects it within 600ms.
+    // Read-only use below: no vec copy (r49).
+    if (!isFiniteVec(pos)) pos = this.listenerPos;
     const p = this.ctx.createPanner();
     // HRTF is a per-node HRIR convolution: worth it for the player's own
     // engine / horn / crash, wasteful for the 4 continuous traffic
@@ -1125,19 +1407,45 @@ export class AudioManager {
     // Persistent voices (engine/traffic) move, so they keep their own
     // continuously-updated filters instead of a frozen cutoff.
     let extra: AudioNode | null = null;
+    let range: GainNode | null = null;
+    let silent = false;
     if (!persistent) {
-      const dist = Math.hypot(pos.x - this.listenerPos.x,
-        pos.y - this.listenerPos.y, pos.z - this.listenerPos.z);
+      // Plain sqrt, not Math.hypot (r57, same rule as rotateBoomOffset
+      // r52): hypot's overflow-safe scaling measured ~9x a sqrt at
+      // world distances; absurd components keep the hypot path so
+      // the result is identical for every finite input.
+      const ddx = pos.x - this.listenerPos.x;
+      const ddy = pos.y - this.listenerPos.y;
+      const ddz = pos.z - this.listenerPos.z;
+      const dist = Math.max(Math.abs(ddx), Math.abs(ddy), Math.abs(ddz)) > 1e150
+        ? Math.hypot(ddx, ddy, ddz)
+        : Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
       let cutoff = clamp(14000 * Math.pow(12 / Math.max(dist, 12), .7), 900, 14000);
       // Interior occlusion only for world SFX: ambient cues do not
-      // fire indoors and thunder already muffles itself there.
-      if (this.inside && bus === 'sfx') cutoff = Math.max(650, cutoff * .3);
+      // fire indoors and thunder already muffles itself there. It is
+      // distance-blended: a source a few metres away is in the same
+      // room (partner footsteps at home) and must stay transparent,
+      // while a far outdoor source crosses the wall and muffles fully.
+      if (this.inside && bus === 'sfx') {
+        const occ = clamp((dist - 5) / 9, 0, 1);
+        if (occ > 0) cutoff = Math.max(650, cutoff * (1 - .7 * occ));
+      }
+      // Chain panner -> [air/occlusion lp] -> [range fade] -> out; the
+      // reverb send taps the tail so wet fades with dry. extra stays
+      // the lp (occlusion readout), range the fade gain.
+      let tail: AudioNode = p;
       if (cutoff < 13500) {
         const lp = this.ctx.createBiquadFilter();
         lp.type = 'lowpass'; lp.frequency.value = cutoff; lp.Q.value = .4;
-        p.connect(lp).connect(out);
-        extra = lp;
-      } else p.connect(out);
+        tail.connect(lp); tail = lp; extra = lp;
+      }
+      const fade = rangeFade(dist, maxDistance);
+      if (fade < 1) {
+        range = this.ctx.createGain(); range.gain.value = fade;
+        tail.connect(range); tail = range;
+        silent = dist >= maxDistance; // tone/noise schedule nothing
+      }
+      tail.connect(out);
     } else p.connect(out);
     let send: GainNode | null = null;
     if (this.reverb) {
@@ -1146,9 +1454,9 @@ export class AudioManager {
         ? .35 * this.settings.ambient * this.ambientDuckFactor()
         : bus === 'engine' && this.overlayDucked ? 0
         : .35 * this.settings.sfx * this.sfxDuckFactor();
-      (extra ?? p).connect(send).connect(this.reverb);
+      (range ?? extra ?? p).connect(send).connect(this.reverb);
     }
-    this.registerDest(p, send, persistent, extra, bus);
+    this.registerDest(p, send, persistent, extra, bus, silent, range);
     return p;
   }
 
@@ -1162,8 +1470,13 @@ export class AudioManager {
       : this.frameEmaMs > 24 ? 34 : 42;
   }
   private countNode() {
-    const now = performance.now();
-    if (now - this.nodesWindowStart >= 1000) {
+    // Audio-clock window (r57): countNode runs per created voice and
+    // performance.now() was most of its cost; ctx.currentTime is the
+    // clock voices are scheduled on anyway, and no voice is created
+    // while the context is suspended (ready() gates tone/noise), so
+    // the 1s window rolls identically in sounding time.
+    const now = this.ctx ? this.ctx.currentTime : 0;
+    if (now - this.nodesWindowStart >= 1) {
       this.nodesPerSec = this.nodesCreated;
       this.nodesCreated = 0;
       this.nodesWindowStart = now;
@@ -1178,7 +1491,8 @@ export class AudioManager {
     // Muted master makes every voice inaudible: creating them only
     // burns CPU and voice-cap slots. Non-finite freq/dur would throw
     // on real AudioParams.
-    if (!this.ready() || this.settings.muted || !Number.isFinite(freq) || !Number.isFinite(gain)
+    if (!this.destAudible(dest)) return false; // silent dest: TTL reaps it
+    if (!this.ready() || !Number.isFinite(freq) || !Number.isFinite(gain)
       || !Number.isFinite(dur) || dur <= 0 || this.activeVoices >= this.voiceCap()) {
       this.releaseOrphanDest(dest);
       return false;
@@ -1209,7 +1523,8 @@ export class AudioManager {
   /** Filtered noise burst (footsteps, crashes, splashes, gusts…). */
   private noiseBurst(dur: number, gain: number, type: BiquadFilterType, freq: number,
                      opts: { q?: number; sweepTo?: number; dest?: AudioNode | null; when?: number; buf?: AudioBuffer | null; rate?: number } = {}): boolean {
-    if (!this.ready() || this.settings.muted || !Number.isFinite(dur) || dur <= 0
+    if (!this.destAudible(opts.dest)) return false; // silent dest: TTL reaps it
+    if (!this.ready() || !Number.isFinite(dur) || dur <= 0
       || !Number.isFinite(freq) || !Number.isFinite(gain) || this.activeVoices >= this.voiceCap()) {
       this.releaseOrphanDest(opts.dest);
       return false;
@@ -1252,7 +1567,12 @@ export class AudioManager {
 
   // ------------------------------------------------------------ ambient one-shots
   private ambientCue() {
-    if (!this.ready() || this.inside || this.settings.muted) return;
+    // No busAudible early-return: the spatial dest is still created
+    // (ambient send = 0 at slider 0) and tone/noiseBurst schedule no
+    // voices into it; the TTL reaper disconnects it. Returning here
+    // left no dest at all, so the ambient routing was unverifiable
+    // and inconsistent with spatial()'s contract.
+    if (!this.ready() || this.inside) return;
     const night = this.isNight;
     const d = this.district;
     const weights = ambientCueWeights(d, night, this.rainLevel);
@@ -1343,7 +1663,8 @@ export class AudioManager {
   }
 
   thunder(distance = .6) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // dest still created at ambient=0 (send 0, no voices)
+    if (this.cueThrottled('thunder', 900, this.busAudible('ambient'))) return;
     // Indoors thunder is a muffled far rumble through the roof, not
     // silence (the scheduler used to skip it entirely inside).
     const d = this.inside ? Math.max(.68, clamp01(distance, .6)) : clamp01(distance, .6);
@@ -1358,7 +1679,22 @@ export class AudioManager {
 
   // ------------------------------------------------------------ adaptive music
   setMusicContext(c: MusicContext) {
-    this.musicCtx = { ...c }; // full-context replace: stale run fields must not linger
+    // Full-context replace in place (r49): the spread allocated per
+    // 10Hz call; assigning every field (undefined included) keeps
+    // the stale-run-field guarantee without a new object.
+    const m = this.musicCtx;
+    m.mode = c.mode; m.playing = c.playing; m.paused = c.paused;
+    m.inside = c.inside; m.runSource = c.runSource;
+    m.runState = c.runState; m.stageKind = c.stageKind;
+    m.timerRatio = c.timerRatio; m.combo = c.combo; m.speed = c.speed;
+    m.inVehicle = c.inVehicle; m.wanted = c.wanted; m.pursuit = c.pursuit;
+    // Quitting to the menu from inside a home left audio.inside stuck:
+    // setEnvironment stops being called in the menu, so menu music and
+    // ambient beds stayed muffled until the next entry.
+    if ((!c.playing || c.mode === 'menu') && this.inside) {
+      this.inside = false;
+      this.refreshDuckGains(.5);
+    }
     this.refreshMood();
   }
 
@@ -1383,13 +1719,15 @@ export class AudioManager {
         + (c.pursuit ? .08 : 0));
     } else if (c.runSource) {
       const urgent = c.timerRatio !== undefined && c.timerRatio < .25 && c.runState === 'active';
-      const tenseKind = ['chase', 'stealth', 'escort', 'hunt'].includes(c.stageKind || '');
+      const sk = c.stageKind;
+      const tenseKind = sk === 'chase' || sk === 'stealth'
+        || sk === 'escort' || sk === 'hunt';
       // Heist stages are scan/choice/sequence/stealth/coop/carry/
       // checkpoints — only 'stealth' matched tenseKind, so the vault,
       // the money carry and the police escape all played generic
       // mission music. Active heist work past planning is tension.
       const heistTense = c.runSource === 'heist' && c.runState === 'active'
-        && !['scan', 'choice'].includes(c.stageKind || '');
+        && sk !== 'scan' && sk !== 'choice';
       if (urgent || heistTense || (tenseKind && c.runState === 'active')) mood = 'tension';
       else if (c.runSource === 'minigame' || c.runSource === 'place' || c.runSource === 'event') mood = 'activity';
       else mood = 'mission';
@@ -1410,19 +1748,35 @@ export class AudioManager {
     if (!this.ready()) this.mood = mood;
   }
 
-  private progression() {
-    return musicProgression(this.mood, this.musicDistrict, this.bar, this.isDawnDusk);
-  }
-
   private scheduleStep(step: number, bar: number, at: number) {
     const ctx = this.ctx!;
     const when = Math.max(0, at - ctx.currentTime);
-    const events = planMusicBar({
-      mood: this.mood, district: this.musicDistrict, bar,
-      intensity: this.intensity, seed: this.melodySeed,
-      rain: this.rainLevel, dawnDusk: this.isDawnDusk,
-      thin: this.frameEmaMs > 34, tempo: this.tempoSmooth || undefined,
-    });
+    // Cached whole-bar plan (r49, see planCache): one plan per bar
+    // in steady state instead of one per 16th step.
+    const inten = Math.round(clamp01(this.intensity) * 10) / 10;
+    const rain = Math.round(clamp01(this.rainSmooth) * 4) / 4;
+    const tempo = this.tempoSmooth
+      ? Math.round(this.tempoSmooth / 4) * 4 : 0;
+    const thin = this.frameEmaMs > 34;
+    const dawn = this.isDawnDusk;
+    let cache = this.planCache;
+    if (!cache || cache.bar !== bar || cache.mood !== this.mood
+      || cache.district !== this.musicDistrict
+      || cache.seed !== this.melodySeed || cache.inten !== inten
+      || cache.rain !== rain || cache.tempo !== tempo
+      || cache.thin !== thin || cache.dawn !== dawn) {
+      cache = this.planCache = {
+        bar, mood: this.mood, district: this.musicDistrict,
+        seed: this.melodySeed, inten, rain, tempo, thin, dawn,
+        events: planMusicBar({
+          mood: this.mood, district: this.musicDistrict, bar,
+          intensity: inten, seed: this.melodySeed,
+          rain, dawnDusk: dawn, thin,
+          tempo: tempo || undefined,
+        }),
+      };
+    }
+    const events = cache.events;
     for (const e of events) {
       if (e.step !== step) continue;
       const dest = e.dest === 'send' ? (this.musicSend || this.musicGain)
@@ -1440,7 +1794,22 @@ export class AudioManager {
 
   private updateMusic(dt: number) {
     if (!this.ready()) return;
-    this.intensity = lerp(this.intensity, this.intensityTarget, 1 - Math.exp(-dt * .7));
+    // Settled smoothers snap instead of paying Math.exp per rendered
+    // frame forever (r57: 3 exps/frame at steady state, 17->8ns A/B).
+    // Snap thresholds sit far below every consumer's quantization
+    // (plan cache: intensity .1 / rain .25 / tempo 4bpm; snapshot
+    // intensity .01), so no plan or audible value changes. dt<=0
+    // keeps the old no-move behaviour exactly.
+    const rain = this.rainLevel;
+    this.intensity = dt > 0 && Math.abs(this.intensityTarget - this.intensity) < 1e-4
+      ? this.intensityTarget
+      : lerp(this.intensity, this.intensityTarget, 1 - Math.exp(-dt * .7));
+    // Rain reaches the planner on a ~2 s ramp, matching the ambient
+    // beds' crossfade: a weather flip used to cut arp/lead density on
+    // the next 16th while the rain bed was still fading in.
+    this.rainSmooth = dt > 0 && Math.abs(rain - this.rainSmooth) < 1e-4
+      ? rain
+      : lerp(this.rainSmooth, rain, 1 - Math.exp(-dt * .55));
     // Inaudible music (muted / music or master at 0) must not schedule
     // pad+melody voices: they starve the SFX voice cap for nothing.
     // nextStepAt goes stale and the gap-drop below resyncs on unmute.
@@ -1449,9 +1818,12 @@ export class AudioManager {
     // change; the district tonic likewise only moves on a bar line
     // (below), so crossing into the port mid-bar no longer clashes
     // new-key bass/plucks against the old-key pad.
-    const targetTempo = this.progression().tempo;
+    const targetTempo = tempoFor(this.mood, this.isDawnDusk);
     this.tempoSmooth = this.tempoSmooth > 0
-      ? lerp(this.tempoSmooth, targetTempo, 1 - Math.exp(-dt * 1.4)) : targetTempo;
+      ? dt > 0 && Math.abs(targetTempo - this.tempoSmooth) < .01
+        ? targetTempo
+        : lerp(this.tempoSmooth, targetTempo, 1 - Math.exp(-dt * 1.4))
+      : targetTempo;
     const stepDur = 60 / this.tempoSmooth / 4;
     const now = this.ctx!.currentTime;
     // Drop steps that are already in the past instead of firing them
@@ -1504,12 +1876,32 @@ export class AudioManager {
 
   setVehicle(state: VehicleAudioState) {
     const wasOn = this.engineState.on;
-    this.engineState = { ...this.engineState, ...state };
+    // Merge in place (r49): Game calls this per fixed step while
+    // driving and the spread allocated every call. 'in' checks keep
+    // spread semantics exactly — an explicitly-undefined field
+    // overwrites, an absent field keeps the previous value.
+    const es = this.engineState;
+    es.on = state.on;
+    if ('kind' in state) es.kind = state.kind;
+    if ('rpm' in state) es.rpm = state.rpm;
+    if ('speed' in state) es.speed = state.speed;
+    if ('throttle' in state) es.throttle = state.throttle;
+    if ('gear' in state) es.gear = state.gear;
+    if ('skid' in state) es.skid = state.skid;
+    if ('pos' in state) es.pos = state.pos;
     if (!this.ready()) {
-      if (!state.on) this.engineState = { on: false, kind: state.kind };
+      if (!state.on) {
+        es.on = false; es.kind = state.kind; es.rpm = undefined;
+        es.speed = undefined; es.throttle = undefined;
+        es.gear = undefined; es.skid = undefined; es.pos = undefined;
+      }
       return;
     }
     if (!state.on) { this.stopEngine(); return; }
+    // SFX bus inaudible: don't render the 7-node engine graph under a
+    // zero gain. engineState stays on, so the next setVehicle after
+    // unmute/slider-up restarts it without replaying the crank.
+    if (!this.busAudible('sfx')) { this.stopEngine(); return; }
     const kind = state.kind || 'sedan';
     if (!this.engine || this.engine.kind !== kind) {
       this.stopEngine(true);
@@ -1540,6 +1932,7 @@ export class AudioManager {
     // new engine at ~8x its level until the next apply landed.
     out.gain.value = p.level * .7;
     this.lastEngineAt = 0;
+    this.lastEngineSig.kind = ''; // first apply of a fresh engine must land
     let panner: PannerNode | null = null;
     if (pos) {
       panner = this.spatial(pos, 5, 120, 'HRTF', true, 'engine');
@@ -1595,10 +1988,35 @@ export class AudioManager {
     this.lastEngineAt = nowMs;
     const t = this.ctx.currentTime;
     const p = profileFor(e.kind);
-    const rpm = clamp01(state.rpm ?? .18);
+    const rpm = effectiveEngineRpm(e.kind, state.rpm ?? .18,
+      state.speed ?? 0, state.throttle ?? 0, state.gear);
     const speed = Number.isFinite(state.speed) ? Math.abs(state.speed!) : 0;
     const throttle = clamp(state.throttle ?? 0, -1, 1);
     const load = clamp01(Math.abs(throttle) * .8 + rpm * .35);
+    // Parked/idle (or steady cruise) re-wrote ~14 automation events
+    // 30x/s with identical targets. Quantized signature: steps are
+    // below audibility (rpm .005, speed .25 m/s, pos .5 m) and the
+    // setTargetAtTime time constants smooth the transitions anyway.
+    // Numeric-field signature (r57, see lastEngineSig): same
+    // quantization as the old string. Non-finite pos y/z (x is
+    // finite-checked) quantize to a sentinel instead of the old
+    // 'NaN' string segment, so a NaN-pos apply still throttles.
+    const sig = this.lastEngineSig;
+    const qRpm = Math.round(rpm * 200), qSpeed = Math.round(speed * 4);
+    const qThr = Math.round(throttle * 50);
+    const qSkid = Math.round(clamp01(state.skid ?? 0) * 50);
+    const hasPos = !!(state.pos && Number.isFinite(state.pos.x));
+    const qx = hasPos ? Math.round(state.pos!.x * 2) : 0;
+    const qy = hasPos && Number.isFinite(state.pos!.y)
+      ? Math.round(state.pos!.y * 2) : -999999999;
+    const qz = hasPos && Number.isFinite(state.pos!.z)
+      ? Math.round(state.pos!.z * 2) : -999999999;
+    if (sig.kind === e.kind && sig.rpm === qRpm && sig.speed === qSpeed
+      && sig.thr === qThr && sig.skid === qSkid && sig.hasPos === hasPos
+      && sig.x === qx && sig.y === qy && sig.z === qz) return;
+    sig.kind = e.kind; sig.rpm = qRpm; sig.speed = qSpeed;
+    sig.thr = qThr; sig.skid = qSkid; sig.hasPos = hasPos;
+    sig.x = qx; sig.y = qy; sig.z = qz;
     if (e.panner && state.pos && Number.isFinite(state.pos.x)
       && Number.isFinite(state.pos.y) && Number.isFinite(state.pos.z)
       && e.panner.positionX) {
@@ -1617,7 +2035,7 @@ export class AudioManager {
       e.skidGain.gain.setTargetAtTime(clamp01(state.skid ?? 0) * .03, t, .05);
       return;
     }
-    const freq = lerp(p.idle, p.top, Math.pow(rpm, .92)) * (1 + throttle * .03);
+    const freq = lerp(p.idle, p.top, Math.pow(rpm, .92)) * (1 + Math.abs(throttle) * .02);
     const tc = .045;
     e.oscA.frequency.setTargetAtTime(freq, t, tc);
     e.oscB.frequency.setTargetAtTime(freq * .5, t, tc);
@@ -1658,11 +2076,17 @@ export class AudioManager {
   }
 
   horn(kind = 'sedan', pos?: Vec3Like, dur = .42) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // dest still created at sfx=0 (send 0, no voices)
     const now = performance.now();
     if (now - this.lastHornAt < 180) return;
-    this.lastHornAt = now;
+    // Inaudible cues must not consume the rate limit: a horn pressed
+    // while muted used to swallow the first audible horn after unmute.
+    if (this.busAudible('sfx')) this.lastHornAt = now;
     const p = profileFor(kind);
+    // NaN/Infinity dur made every tone reject and orphan-release the
+    // dest, silencing the whole horn; fall back to the default blast.
+    if (!Number.isFinite(dur) || dur <= 0) dur = .42;
+    dur = Math.min(2, dur);
     const dest = this.destFor(pos);
     if (!dest) return;
     if (kind === 'bicycle') { // bell ding-ding
@@ -1679,12 +2103,14 @@ export class AudioManager {
 
   /** Vehicle alarm: short two-tone chirps, spatial and rate-limited. */
   vehicleAlarm(pos?: Vec3Like, seconds = 2.4) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // spatial dest contract: see horn()
     const now = performance.now();
     if (now - this.lastAlarmAt < 900) return;
-    this.lastAlarmAt = now;
+    if (this.busAudible('sfx')) this.lastAlarmAt = now; // inaudible: don't consume the limit
     const dest = this.destFor(pos);
     if (!dest) return;
+    // NaN seconds made chirps NaN: zero voices, rate limit still eaten.
+    if (!Number.isFinite(seconds) || seconds <= 0) seconds = 2.4;
     const chirps = Math.max(2, Math.min(8, Math.round(seconds / .42)));
     for (let i = 0; i < chirps; i++) {
       this.tone(i % 2 ? 1180 : 1560, .16, 'square', .035, dest, i % 2 ? 920 : 1240, i * .42, .006);
@@ -1694,13 +2120,15 @@ export class AudioManager {
   /** Police siren phrase. Game calls it on a slow timer while a pursuit
    *  is active; the rate limit keeps it from stacking oscillators. */
   policeSiren(pos?: Vec3Like, intensity = 1) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // spatial dest contract: see horn()
     const now = performance.now();
     if (now - this.lastSirenAt < 2600) return;
-    this.lastSirenAt = now;
+    if (this.busAudible('sfx')) this.lastSirenAt = now; // inaudible: don't consume the limit
     const dest = this.destFor(pos);
     if (!dest) return;
-    const gain = .018 + Math.min(1, Math.max(0, intensity)) * .026;
+    // clamp01, not min/max: NaN intensity built a NaN gain, every
+    // tone rejected and the dest was orphan-released — siren lost.
+    const gain = .018 + clamp01(intensity, 1) * .026;
     for (let i = 0; i < 3; i++) {
       this.tone(720, .38, 'triangle', gain, dest, 1180, i * .82, .03);
       this.tone(1180, .38, 'triangle', gain, dest, 720, i * .82 + .4, .03);
@@ -1708,10 +2136,10 @@ export class AudioManager {
   }
 
   crash(intensity = 1, pos?: Vec3Like, material: 'vehicle' | 'boat' | 'soft' = 'vehicle') {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // spatial dest contract: see horn()
     const now = performance.now();
     if (now - this.lastCrashAt < 140) return;
-    this.lastCrashAt = now;
+    if (this.busAudible('sfx')) this.lastCrashAt = now; // inaudible: don't consume the limit
     const v = clamp01(intensity, .4);
     const dest = this.destFor(pos);
     if (!dest) return;
@@ -1733,7 +2161,8 @@ export class AudioManager {
   }
 
   door(open = true) {
-    if (!this.ready()) return;
+    if (!this.ready() || !this.busAudible('sfx')) return;
+    if (this.cueThrottled('door', 140)) return;
     this.noiseBurst(.09, .03, 'bandpass', open ? 700 : 520, { sweepTo: 300, buf: this.pinkBuf });
     this.tone(open ? 210 : 150, .14, 'triangle', .035, this.sfxGain, open ? 160 : 95, .05, .005);
     if (!open) this.tone(96, .18, 'sine', .05, this.sfxGain, 64, .06, .004);
@@ -1746,8 +2175,17 @@ export class AudioManager {
    */
   setTrafficEmitters(list: TrafficEmitter[]) {
     if (!this.ready()) return;
+    // Same inaudible-bus rule as the engine: reap pooled traffic
+    // voices instead of rendering them under a zero SFX gain; Game
+    // re-feeds emitters periodically, so they return on unmute.
+    if (!this.busAudible('sfx')) {
+      // Deleting the current key during Map iteration is safe.
+      for (const id of this.traffic.keys()) this.removeTraffic(id);
+      return;
+    }
     const now = this.ctx!.currentTime;
-    for (const item of list.slice(0, 4)) {
+    const n = Math.min(4, list.length);
+    for (let li = 0; li < n; li++) { const item = list[li];
       if (!item.pos || !Number.isFinite(item.pos.x) || !Number.isFinite(item.pos.y)
         || !Number.isFinite(item.pos.z)) continue;
       let voice = this.traffic.get(item.id);
@@ -1774,24 +2212,31 @@ export class AudioManager {
       // Pass-by Doppler from radial velocity toward the listener: an
       // approaching car rises, a receding one falls — a constant pitch
       // at constant gain read as a parked engine, not a pass-by.
+      // One sqrt distance for both Doppler and the air/range terms
+      // below (r57): the old shape paid Math.hypot twice per emitter
+      // per 4Hz feed on the same vector (reversed). Absurd finite
+      // components keep hypot so overflow behaviour is unchanged.
+      const dx = this.listenerPos.x - item.pos.x;
+      const dy = this.listenerPos.y - item.pos.y;
+      const dz = this.listenerPos.z - item.pos.z;
+      const tDist = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) > 1e150
+        ? Math.hypot(dx, dy, dz)
+        : Math.sqrt(dx * dx + dy * dy + dz * dz);
       let radial = 0;
       if (voice.lastPos && now - voice.lastAt >= .05) {
         const dtv = now - voice.lastAt;
         const vx = (item.pos.x - voice.lastPos.x) / dtv;
         const vy = (item.pos.y - voice.lastPos.y) / dtv;
         const vz = (item.pos.z - voice.lastPos.z) / dtv;
-        const dx = this.listenerPos.x - item.pos.x;
-        const dy = this.listenerPos.y - item.pos.y;
-        const dz = this.listenerPos.z - item.pos.z;
-        const dist = Math.max(1, Math.hypot(dx, dy, dz));
-        radial = (vx * dx + vy * dy + vz * dz) / dist;
+        radial = (vx * dx + vy * dy + vz * dz) / Math.max(1, tDist);
       }
-      voice.lastPos = { ...item.pos };
+      if (voice.lastPos) {
+        voice.lastPos.x = item.pos.x; voice.lastPos.y = item.pos.y;
+        voice.lastPos.z = item.pos.z;
+      } else voice.lastPos = { ...item.pos };
       voice.lastAt = now;
       const freq = lerp(p.idle, p.top, rpm) * dopplerFactor(radial);
       voice.osc.frequency.setTargetAtTime(freq, now, .12);
-      const tDist = Math.hypot(item.pos.x - this.listenerPos.x,
-        item.pos.y - this.listenerPos.y, item.pos.z - this.listenerPos.z);
       const airCap = clamp(14000 * Math.pow(12 / Math.max(tDist, 12), .7), 900, 14000)
         * (this.inside ? .3 : 1);
       voice.filter.frequency.setTargetAtTime(
@@ -1799,7 +2244,9 @@ export class AudioManager {
       const proximity = clamp(18 / Math.max(tDist, 6), .35, 1.6);
       voice.noiseGain.gain.setTargetAtTime(
         Math.min(.55, speed * .02 * proximity), now, .15);
-      voice.gain.gain.setTargetAtTime(p.level * .85, now, .2);
+      // Persistent panner (ref 7, max 130): inverse alone left a
+      // continuous ~3.5% engine at 200 m; fade to 0 at maxDistance.
+      voice.gain.gain.setTargetAtTime(p.level * .85 * rangeFade(tDist, 130), now, .2);
       if (voice.panner.positionX) {
         voice.panner.positionX.setTargetAtTime(item.pos.x, now, .09);
         voice.panner.positionY.setTargetAtTime(item.pos.y, now, .09);
@@ -1817,7 +2264,10 @@ export class AudioManager {
   }
 
   private reapTraffic() {
-    if (!this.ctx) return;
+    // Empty guard (r57): update() calls this every rendered frame;
+    // with no traffic voices (menu, on foot far from traffic) the
+    // Map iterator + entry destructuring allocated per frame.
+    if (!this.ctx || !this.traffic.size) return;
     const now = this.ctx.currentTime;
     for (const [id, voice] of this.traffic) {
       if (now - voice.lastSeen > 1.1) {
@@ -1829,7 +2279,7 @@ export class AudioManager {
 
   // ------------------------------------------------------------ body / world one-shots
   step(run = false, surface: SurfaceKind = 'concrete', intensity = 1, pos?: Vec3Like) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // spatial dest contract: see horn()
     this.stepSide *= -1;
     let dest: AudioNode | null;
     if (pos) dest = this.spatial(pos, 3, 60, 'equalpower'); // remote footsteps
@@ -1884,7 +2334,8 @@ export class AudioManager {
   }
 
   land(intensity = .6, surface: SurfaceKind = 'concrete') {
-    if (!this.ready()) return;
+    if (!this.ready() || !this.busAudible('sfx')) return;
+    if (this.cueThrottled('land', 140)) return;
     const v = clamp01(intensity, .6);
     if (surface === 'water') { this.splash(.4 + v * .6); return; }
     this.step(true, surface, .7 + v * .6);
@@ -1893,12 +2344,14 @@ export class AudioManager {
   }
 
   jump() {
-    if (!this.ready()) return;
+    if (!this.ready() || !this.busAudible('sfx')) return;
+    if (this.cueThrottled('jump', 140)) return;
     this.noiseBurst(.14, .016, 'bandpass', 900, { sweepTo: 1700, buf: this.pinkBuf });
   }
 
   splash(intensity = .7, pos?: Vec3Like) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // spatial dest contract: see horn()
+    if (this.cueThrottled('splash', 180, this.busAudible('sfx'))) return;
     const v = clamp01(intensity, .7);
     const dest = this.destFor(pos);
     if (!dest) return;
@@ -1911,7 +2364,7 @@ export class AudioManager {
 
   /** Positional cue (bird / bell / horn / chime…) at a world position. */
   spatialCueAt(kind: string, pos: Vec3Like) {
-    if (!this.ready()) return;
+    if (!this.ready()) return; // spatial dest contract: see horn()
     if (kind === 'horn') { this.horn('sedan', pos, .5); return; }
     if (kind === 'splash') { this.splash(.8, pos); return; }
     const dest = this.spatial(pos, 7, 150, 'equalpower'); // positional cue
@@ -1940,11 +2393,15 @@ export class AudioManager {
   /** Back-compat pan/distance cue, now routed through a real HRTF panner. */
   spatialCue(kind: string, pan = 0, dist = 10) {
     if (!this.ready()) return;
-    const side = clamp(pan, -1, 1) * Math.max(2, dist);
+    // NaN/Infinity pan/dist built a NaN position and the finite check fell
+    // back to the listener: the cue blasted at full volume on top of
+    // the player instead of sitting off to the side.
+    const d = Number.isFinite(dist) ? Math.max(2, dist) : 10;
+    const side = (Number.isFinite(pan) ? clamp(pan, -1, 1) : 0) * d;
     const pos = {
       x: this.listenerPos.x + side,
       y: this.listenerPos.y + 1,
-      z: this.listenerPos.z - Math.max(2, dist) * .7,
+      z: this.listenerPos.z - d * .7,
     };
     this.spatialCueAt(kind, pos);
   }
@@ -1960,7 +2417,9 @@ export class AudioManager {
     // never machine-guns or starves world SFX.
     const nowMs = performance.now();
     const minGap = cue === 'hover' ? 90 : cue === 'click' ? 45 : 60;
-    if (nowMs - (this.lastUiCueAt[cue] || 0) < minGap) return;
+    // -Infinity, not 0: performance.now() is page age, so a 0 stamp
+    // swallowed the first hover/click cue of a fast menu interaction.
+    if (nowMs - (this.lastUiCueAt[cue] ?? -Infinity) < minGap) return;
     this.lastUiCueAt[cue] = nowMs;
     const dest = this.uiGain;
     switch (cue) {
@@ -1995,6 +2454,7 @@ export class AudioManager {
 
   success() {
     if (!this.ready() || this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
+    if (this.cueThrottled('success', 160)) return;
     [523, 659, 784, 1046].forEach((f, i) => {
       this.tone(f, .42, 'triangle', .045, this.uiGain, 0, i * .085, .006);
       if (this.uiSend) this.tone(f * 2, .5, 'sine', .012, this.uiSend, 0, i * .085, .01);
@@ -2003,12 +2463,14 @@ export class AudioManager {
 
   fail() {
     if (!this.ready() || this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
+    if (this.cueThrottled('fail', 160)) return;
     this.tone(392, .3, 'triangle', .04, this.uiGain, 330);
     this.tone(330, .45, 'triangle', .04, this.uiGain, 262, .16);
   }
 
   pickup() {
     if (!this.ready() || this.settings.muted || this.settings.master <= 0 || this.settings.sfx <= 0) return;
+    if (this.cueThrottled('pickup', 90)) return;
     this.tone(880, .16, 'triangle', .04, this.uiGain, 1318, 0, .005);
     this.tone(1760, .22, 'sine', .02, this.uiGain, 0, .06, .005);
   }
@@ -2029,7 +2491,12 @@ export class AudioManager {
   }
 
   private musicDuckFactor() {
-    return this.overlayDucked ? (this.ducked ? .1 : .16) : this.ducked ? .3 : 1;
+    const base = this.overlayDucked ? (this.ducked ? .1 : .16) : this.ducked ? .3 : 1;
+    // Indoors the score sits behind the room like every other bed
+    // (ambient muffles to .22 + 1100 Hz); full-bright music over a
+    // muffled interior broke the same-space read. Wet sends follow
+    // through refreshSendGains' use of this factor.
+    return this.inside ? base * .55 : base;
   }
   private ambientDuckFactor() {
     return this.overlayDucked ? .22 : this.ducked ? .5 : 1;
@@ -2091,13 +2558,11 @@ export class AudioManager {
     if (!this.ctx || !this.master) return false;
     if (this.ctx.state !== 'running') {
       this.pendingCinematic = kind;
-      void this.ctx.resume().then(() => {
-        if (this.pendingCinematic !== kind) return; // skipped meanwhile
-        this.pendingCinematic = null;
-        if (this.ctx?.state === 'running') this.startCinematic(kind);
-      }).catch(() => {
-        if (this.pendingCinematic === kind) this.pendingCinematic = null;
-      });
+      // Keep the pending motif if this resume resolves without the
+      // context running; flushPendingCinematic on a later unlock /
+      // visibility return starts it. stopCinematic still cancels.
+      void this.ctx.resume().then(() => this.flushPendingCinematic())
+        .catch(() => { /* stays pending for the next unlock */ });
       return true;
     }
     this.startCinematic(kind);
@@ -2225,9 +2690,26 @@ export class AudioManager {
         g.gain.exponentialRampToValueAtTime(.0001, st + at + 1.1);
         o.connect(g); send(g); o.start(st + at); o.stop(st + at + 1.2);
       }
-      voice.timer = window.setTimeout(() => {
-        if (this.cinematic === voice) this.stopCinematic(.25);
-      }, (score.dur + 1.2) * 1000);
+      // End-of-motif cleanup follows the AUDIO clock, not wall time:
+      // hiding the tab suspends the context (currentTime freezes)
+      // while setTimeout keeps running, so the old timer stopped the
+      // motif mid-phrase and returning to the tab found it gone.
+      const endAt = t0 + score.dur + 1.2;
+      const armEnd = () => {
+        const remainMs = Math.max(0, (endAt - ctx.currentTime) * 1000);
+        voice.timer = window.setTimeout(() => {
+          if (this.cinematic !== voice) return;
+          // Closed context (dispose normally clears this timer, an
+          // external close does not): currentTime never advances, so
+          // re-arming would poll every 500ms for the life of the tab.
+          if (ctx.state === 'closed') return;
+          if (ctx.state !== 'running' || ctx.currentTime < endAt - .05) {
+            armEnd(); return;
+          }
+          this.stopCinematic(.25);
+        }, ctx.state === 'running' ? remainMs : 500);
+      };
+      armEnd();
     } catch {
       // Sound is decoration, never a blocker — but leave no half graph.
       if (this.cinematic === voice) this.cinematic = null;
@@ -2287,8 +2769,10 @@ export class AudioManager {
       }
     }
 
-    // Bicycle chain clicks scale with wheel speed.
-    if (this.engine?.kind === 'bicycle' && this.engineState.on) {
+    // Bicycle chain clicks scale with wheel speed. Not under an
+    // overlay: engineGain is cut to 0 there, so the clicks were
+    // scheduled inaudibly and only ate voice-cap slots behind pause.
+    if (this.engine?.kind === 'bicycle' && this.engineState.on && !this.overlayDucked) {
       const speed = Number.isFinite(this.engineState.speed) ? Math.abs(this.engineState.speed!) : 0;
       this.chainTimer -= step * (1 + speed * .9);
       if (speed > .8 && this.chainTimer <= 0) {

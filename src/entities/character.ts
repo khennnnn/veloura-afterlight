@@ -26,6 +26,65 @@ import { AnimationStateMachine } from '../core/systems';
  * rotations and feet track the gait cycle instead of skating.
  */
 
+/**
+ * r41 GLB accessory/hair fit constants (head-local metres unless noted).
+ * Measured against the hero GLB in the r41a close-up gate: the cap brim
+ * was a 210mm plank reaching z=0.252, glasses centred 6mm below the eye
+ * line, the belt a 356x50mm girdle ring, backpack straps sunk in the
+ * GLB chest, hair alpha erosion sawing the fringe into teeth. Pinned
+ * by tests/character-r41.test.ts; keep code and constants in sync.
+ */
+export const GLB_ACCESSORY_FIT = {
+  capDome: { rx: 0.104, ry: 0.098, rz: 0.112, cy: 0.104, cz: -0.012 },
+  capBrim: { rx: 0.084, rz: 0.06, cy: 0.108, cz: 0.115, thick: 0.005 },
+  glasses: { cy: 0.048, lensOpacity: 0.18 },
+  watch: { bandR: 0.026, faceR: 0.0175, faceX: -0.025 },
+  belt: {
+    rings: [
+      { y: -0.03, rx: 0.17, rz: 0.15 },
+      { y: -0.002, rx: 0.165, rz: 0.145 },
+      { y: 0.014, rx: 0.161, rz: 0.141 },
+    ],
+  },
+  packStrapGlbFrontZ: 0.148,
+  packStrapTopY: 0.362,
+  packStrapStartTaper: 0.35,
+  // r47: 21mm strap read as two grey blades pinned to the chest
+  // (1920 hero-front): the run above/below the chest sank into the
+  // shirt, leaving a pointed floating segment. Real padded strap
+  // width + a path that stays on the surface shoulder->waist.
+  packStrapWidth: 0.044, // r55 48mm flat black slab on the chest (hero-female); padded crown carries the width read
+  // r47 shirt placket: collar V with no button stand read as clay
+  // onesie. Ribbon + 4 buttons down the centre front (Spine2 holder
+  // at world y 1.04, so y 0.32 = just under the V point).
+  placket: { topY: 0.32, botY: -0.01, width: 0.022, buttons: 4 },
+  // r50 temple locks: GLB card hairline ends ~55mm above the ear,
+  // leaving a bald temple wedge + exposed ear top in every 3/4
+  // close-up (visual-r50b/before hero-face/female/walk). Tapered
+  // ribbons temple->sideburn (male) / face-frame (female), merged
+  // into one mesh: +1 draw, ~96 tri.
+  templeLock: { maleLen: 0.130, femaleLen: 0.20, width: 0.042, x: 0.082 }, // r53 wider/longer: 34mm lock tapered to a 7mm strand read as one thin sideburn hair in hero-face 1920
+  // r50 female strap: spine scale shrank the male path into the
+  // bust, so only the buckles poked out at the torso edge as black
+  // tags (hero-female). Female front run sits proud of the bust.
+  femaleStrap: { buckleX: 0.102, buckleZOff: 0.020, frontZBoost: 0.040, boosts: [0.016, 0.040, 0.036, 0.004] as const }, // r55 lower boosts hug the bust: r53 run floated as a proud arc in side view (hero-female-side); boosts per path point 4-7, crest->waist
+  // r44 residual fit (1920 close-ups, screenshots/visual-r44b/before):
+  // shirt-colour + pants-colour waistband skirts peek above/below the
+  // belt band so the Shirt/Pants split triangles and the pale hem
+  // sliver at the hip stay covered; belt holder rotation blends
+  // toward Spine1 so the ring stops detaching as a horizontal plank
+  // when the torso leans (ride/drive). Watch holder sits distal of
+  // the cuff on wrist skin (bone +Y runs toward the fingers; the old
+  // -0.03 offset buried the band in the sleeve and only a black face
+  // blob poked out). Strap ends bury inside the pack body.
+  waistband: { shirtTopY: 0.022, pantsBotY: -0.048, skirtRx: 0.171, skirtRz: 0.152 },
+  beltLeanBlend: 0.45,
+  watchHolderY: 0.014,
+  packStrapEnd: [0.115, 0.09, -0.13] as const,
+  packStrapStart: [0.05, 0.345, -0.175] as const,
+  hair: { rootFloor: 0.62, tipFloor: 0.58, strandAmp: 0.16, clumpAmp: 0.1 },
+} as const;
+
 // ---------------------------------------------------------------- textures
 // Subtle procedural surface maps, shared module-wide. Near-white multipliers:
 // material colour stays in charge, the map only breaks up flatness. Contrast
@@ -215,6 +274,36 @@ function whiteTexShared(): THREE.DataTexture {
     whiteTex.colorSpace = THREE.SRGBColorSpace; whiteTex.needsUpdate = true;
   }
   return whiteTex;
+}
+// Soft radial contact shadow shared by player/hero/remote figures. The
+// old flat-opacity circle had a hard rim that read as a dark disc glued
+// under the feet at Low (coarse shadow map); a gradient falloff grounds
+// the figure without the sticker edge. One texture/material for all.
+let contactShadowMat: THREE.MeshBasicMaterial | null = null;
+function contactShadowMaterial(): THREE.MeshBasicMaterial {
+  if (!contactShadowMat) {
+    let map: THREE.Texture | undefined;
+    if (typeof document !== 'undefined') {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+      const c = cv.getContext('2d')!;
+      const g = c.createRadialGradient(64, 64, 4, 64, 64, 62);
+      g.addColorStop(0, 'rgba(0,0,0,0.46)');
+      g.addColorStop(0.55, 'rgba(0,0,0,0.28)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      c.fillStyle = g; c.fillRect(0, 0, 128, 128);
+      map = new THREE.CanvasTexture(cv);
+    }
+    contactShadowMat = new THREE.MeshBasicMaterial(map
+      ? { map, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }
+      : { color: 0x000000, transparent: true, opacity: 0.2, depthWrite: false });
+  }
+  return contactShadowMat;
+}
+function makeContactShadow(): THREE.Mesh {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.92), contactShadowMaterial());
+  m.rotation.x = -Math.PI / 2; m.position.y = 0.015; m.renderOrder = 1;
+  m.userData.keep = true;
+  return m;
 }
 function skinBumpTexture(): THREE.Texture | undefined {
   if (!detailTexCache.has('skinBump')) {
@@ -509,7 +598,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               diffuseColor.rgb *= 0.94 + mottle * 0.11; // r10: narrower range, blotch read as dirt at portrait distance
               diffuseColor.rgb *= 0.988 + pore * 0.026 - porePit * 0.03;
               diffuseColor.rgb = mix(diffuseColor.rgb,
-                diffuseColor.rgb * vec3(1.04, 0.96, 0.93), smoothstep(0.48, 0.86, blood) * 0.18);
+                diffuseColor.rgb * vec3(1.04, 0.96, 0.93), smoothstep(0.48, 0.86, blood) * 0.26); // r4 pale flat face in noon crop
               // faint cool shadow mottling breaks the uniform clay tone
               diffuseColor.rgb = mix(diffuseColor.rgb,
                 diffuseColor.rgb * vec3(0.93, 0.96, 1.03),
@@ -536,7 +625,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
       m.roughness = 0.68; // r10: matte black shell -> strand sheen can separate locks
       m.bumpMap = cloneTex(strandTexture(), 2, 1.5) ?? null;
       m.bumpScale = 0.09;
-      m.alphaTest = src.map ? 0.3 : 0; // r10 softer fringe edge, gaps still open
+      m.alphaTest = src.map ? 0.2 : 0; // r41 0.3 cut bundle gaps into fringe teeth at 1920 close-up
       m.alphaToCoverage = true;
       m.depthWrite = true;
       m.transparent = false;
@@ -581,7 +670,7 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               float rootShade = 0.74 + 0.26 * smoothstep(1.0, 0.55, vMapUv.y); // r7 deeper root = crown volume, not cap; r10 crown was black cap
               float shaft = smoothstep(0.3, 0.58, vMapUv.y)
                 * smoothstep(0.94, 0.66, vMapUv.y);
-              diffuseColor.rgb *= (0.72 + strand * 0.34 + clump * 0.22) // r7 strand/clump contrast: long hair was solid curtain; r10 narrower, speckle/woven read
+              diffuseColor.rgb *= (${(1 - (GLB_ACCESSORY_FIT.hair.strandAmp + GLB_ACCESSORY_FIT.hair.clumpAmp) / 2).toFixed(2)} + strand * ${GLB_ACCESSORY_FIT.hair.strandAmp} + clump * ${GLB_ACCESSORY_FIT.hair.clumpAmp}) // r41 swing 0.56->0.36: crown read as woven planks in the 1920 close-up
                 * rootShade;
               diffuseColor.rgb += diffuseColor.rgb * vec3(0.22, 0.13, 0.06)
                 * shaft * strand * strand;
@@ -592,15 +681,25 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               // bundle noise so the fringe edge scallops into the
               // HairUnder shadow instead of ending on one straight
               // ruler line across the forehead. Tips break up too.
-              float rootErode = smoothstep(1.0, 0.76, // r7 stronger fringe scallop (bowl line)
-                vMapUv.y + (clump - 0.5) * 0.36 + (strand - 0.5) * 0.14);
-              float tipErode = smoothstep(0.0, 0.24, // r7 long-hair tips feather, no straight curtain hem
-                vMapUv.y + (clump - 0.5) * 0.34 + (strand - 0.5) * 0.24); // r10 tip length variance, no curtain hem
-              diffuseColor.a *= mix(0.1, 1.0, rootErode)
-                * mix(0.12, 1.0, tipErode);
+              // r4 1920 crop: erosion floor 0.1/0.12 thinned locks into
+              // separated ropes and a sawtooth bowl fringe. Raise the
+              // floor + halve the noise swing: locks keep body, fringe
+              // still scallops instead of a ruler line.
+              float rootErode = smoothstep(1.0, 0.76,
+                vMapUv.y + (clump - 0.5) * 0.36 + (strand - 0.5) * 0.14); // r53 wider swing: fringe edge was one straight ruler line across the forehead at 1920 (floors unchanged, locks keep body)
+              float tipErode = smoothstep(0.0, 0.3, // r44 wider clump swing: long-hair hem was one straight curtain edge at 1920 (back view = gameplay view); varied tip lengths, floor unchanged so locks keep body
+                vMapUv.y + (clump - 0.5) * 0.50 + (strand - 0.5) * 0.26); // r55 wider tip swing: hem lengths still one curtain line (hero-female-back)
+              // r55 pow curve: linear erosion bottomed at alpha .58,
+              // above the .2 cutoff, so fringe/hem never actually
+              // broke up — straight slab edges at 1920 (hero-female).
+              // Mid-lock (erode 1) untouched; only root/tip rows thin
+              // into alpha-to-coverage breakup.
+              float erodeK = mix(${GLB_ACCESSORY_FIT.hair.rootFloor}, 1.0, rootErode)
+                * mix(${GLB_ACCESSORY_FIT.hair.tipFloor}, 1.0, tipErode);
+              diffuseColor.a *= pow(erodeK, 2.2);
             }`);
       };
-      m.customProgramCacheKey = () => 'vel-hair11';
+      m.customProgramCacheKey = () => 'vel-hair13'; // r55 pow erosion breakup
       break;
     }
     case 'HairUnder': {
@@ -713,11 +812,14 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
               // low-frequency anisotropic drape variation so large flat
               // garment panels (suit blazer/trousers) stop reading as
               // moulded plastic even where the mesh has no fold geometry
-              float drape = velNoise(vec2(vMapUv.x * 34.0, vMapUv.y * 8.0)) * 0.65
-                + velNoise(vec2(vMapUv.x * 9.0 + 4.7, vMapUv.y * 22.0)) * 0.35;
+              // r4: y-freq 8/22 stretched noise into horizontal bands
+              // across the shirt/pants (1920 crop); near-isotropic drape
+              // breaks the banding while keeping panel variation.
+              float drape = velNoise(vec2(vMapUv.x * 27.0, vMapUv.y * 27.0)) * 0.6
+                + velNoise(vec2(vMapUv.x * 11.0 + 4.7, vMapUv.y * 15.0)) * 0.4;
               // vertical fold streaks + stronger range: flat panels were
               // the clay read on the white shirt / dark trousers
-              float folds = velNoise(vec2(vMapUv.x * 90.0, vMapUv.y * 5.0));
+              float folds = velNoise(vec2(vMapUv.x * 72.0, vMapUv.y * 17.0)); // r4 broken folds, not long stripes
               diffuseColor.rgb *= 0.92 + grain * 0.05 + drape * 0.06
                 + folds * 0.04; // r10 dirty grey blotches on white shirt
             }`);
@@ -765,14 +867,14 @@ function upgradeGlbMaterial(src: THREE.MeshStandardMaterial): THREE.MeshStandard
     case 'Eyebrows': {
       // softer, less painted-on brows
       m.roughness = 1; m.alphaTest = 0.15; m.depthWrite = false; // r10 thinner brow strokes
-      m.transparent = true; m.opacity = 0.9; // painted-on at full opacity; tint darkened in applyGlbAppearance
+      m.transparent = true; m.opacity = 1.0; // r4 brows washed out at gameplay distance
       m.envMapIntensity = 0.1;
       break;
     }
     case 'Eyelashes': {
       // stock lashes are doll-thick; cut the sparse fringe of the card
       m.roughness = 0.85; m.alphaTest = 0.5; m.depthWrite = false; // r10 spiky orange lower-lash fringe cut
-      m.transparent = true; m.opacity = 0.95;
+      m.transparent = true; m.opacity = 1.0; // r4 lash line definition
       m.envMapIntensity = 0.1;
       break;
     }
@@ -810,6 +912,7 @@ const _lifeQuat = new THREE.Quaternion();
 // Temps for aimBone() (locomotion/air pose correction, no per-frame alloc).
 const _aimA = new THREE.Vector3(), _aimB = new THREE.Vector3();
 const _aimQ = new THREE.Quaternion(), _aimQ2 = new THREE.Quaternion();
+const _beltQ = new THREE.Quaternion(), _beltQ2 = new THREE.Quaternion();
 const _pitchDir = new THREE.Vector3();
 const sstep = (a: number, b: number, x: number) => {
   const t = clamp((x - a) / (b - a), 0, 1);
@@ -1028,7 +1131,7 @@ function taperTube(points: V3[], radius: (t: number) => number, seg = 10, flat =
  * perpendicular to it. Width may taper via widthFn(t).
  */
 function ribbon(points: V3[], normals: V3[], width: number, thick: number,
-  widthFn: (t: number) => number = () => 1): THREE.BufferGeometry {
+  widthFn: (t: number) => number = () => 1, crown = 0): THREE.BufferGeometry { // r55 crown>0: padded centre ridge + edge shading (flat strap slab)
   const curve = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(...p)));
   const nCurve = new THREE.CatmullRomCurve3(normals.map(p => new THREE.Vector3(...p)));
   const rows = Math.max(10, points.length * 7);
@@ -1047,23 +1150,29 @@ function ribbon(points: V3[], normals: V3[], width: number, thick: number,
       p.clone().addScaledVector(side, w).addScaledVector(nor, thick / 2),
       p.clone().addScaledVector(side, w).addScaledVector(nor, -thick / 2),
       p.clone().addScaledVector(side, -w).addScaledVector(nor, -thick / 2),
+      p.clone().addScaledVector(nor, thick * (0.5 + crown)), // crown centre
     ]);
   }
   // one vertex strip per face: shared corners averaged normals around the
   // box section and turned straps black
+  const faceShade = [0.80, 0.68, 0.50, 0.68]; // r55 edge/side falloff; only vcol materials read it
   for (let f = 0; f < 4; f++) {
     const f2 = (f + 1) % 4;
+    const cols = f === 0 && crown > 0 ? [0, 4, 1] : [f, f2];
     const base = pos.length / 3;
     for (let r = 0; r <= rows; r++) {
       const t = r / rows;
-      for (const c of [samples[r][f], samples[r][f2]]) {
-        pos.push(c.x, c.y, c.z); col.push(1, 1, 1);
-      }
-      uv.push(0, t * 3, 1, t * 3);
+      cols.forEach((ci, k) => {
+        const c = samples[r][ci];
+        pos.push(c.x, c.y, c.z);
+        const sh = ci === 4 ? 1.10 : faceShade[f];
+        col.push(sh, sh, sh);
+        uv.push(k / (cols.length - 1), t * 3);
+      });
     }
-    for (let r = 0; r < rows; r++) {
-      const a = base + r * 2;
-      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    for (let r = 0; r < rows; r++) for (let k = 0; k < cols.length - 1; k++) {
+      const a = base + r * cols.length + k;
+      idx.push(a, a + 1, a + cols.length, a + 1, a + cols.length + 1, a + cols.length);
     }
   }
   const g = new THREE.BufferGeometry();
@@ -1230,14 +1339,18 @@ const CLIP_MAP: Record<string, { clip: string; y?: number; z?: number }> = {
   idle: { clip: 'Idle' }, walk: { clip: 'Walk' }, run: { clip: 'Run' },
   sprint: { clip: 'Run' }, jump: { clip: 'Jump (in air)' }, fall: { clip: 'Fall' },
   wave: { clip: 'Wave' }, highfive: { clip: 'Cheer' }, dance: { clip: 'Dance (groove)' },
-  sit: { clip: 'Sit idle (chair)', y: -0.06, z: 0.5 },
+  // sit y 0, not -0.06: feet/toes measured -0.036/-0.068 m under
+  // the floor at the old offset; hips ~0.56 puts the seat contact
+  // on a standard chair cushion with soles flat.
+  sit: { clip: 'Sit idle (chair)', y: 0.035, z: 0.5 },
   drive: { clip: 'Drive modern sports car', y: 0.15 },
   passenger: { clip: 'Sit (sports car passenger)', y: 0.15 },
   ride: { clip: 'Ride motorcycle', y: -0.1 },
   swim: { clip: 'Swim forward (front crawl)', y: 0.05 },
   phone: { clip: 'Phone call' }, carry: { clip: 'Carry walk' },
-  photo: { clip: 'Take a picture' }, climb: { clip: 'Climb ladder up', y: -0.6 },
-  crouch: { clip: 'Crouch idle' },
+  // climb y -0.54, not -0.6: toe measured -0.084 m at cycle bottom.
+  photo: { clip: 'Take a picture' }, climb: { clip: 'Climb ladder up', y: -0.5 },
+  crouch: { clip: 'Crouch idle', y: 0.04 }, // toe was -0.05 m at y=0
 };
 // Gait cadence vs ground speed. The mocap clips have fixed stride
 // geometry, so rate ∝ speed (the old speed/1.55, speed/4.1) gave a
@@ -1258,7 +1371,11 @@ function clipRate(anim: string, speed: number): number {
   switch (anim) {
     case 'walk': return walkRate(speed);
     case 'run': case 'sprint': return runRate(speed);
-    case 'carry': return clamp(speed / 1.3, 0.18, 1.5);
+    // Carry clip stride geometry is short (foot amp 0.84 m): the old
+    // speed/1.3 capped at 1.5 skated 35% at 2.6 m/s and ~60% at the
+    // 4.2 m/s carry cap, and the 0.18 floor marched in place at a
+    // standstill. Rate for foot lock, near-freeze when standing.
+    case 'carry': return clamp(speed / 1.18, 0.03, 2.6);
     case 'swim': return clamp(0.55 + speed * 0.22, 0.55, 1.5);
     case 'climb': return 0.9;
     default: return 1;
@@ -1348,6 +1465,55 @@ export function airLegPose(side: number, runK: number, fallK: number,
     [number, number, number];
 }
 export { walkRate, runRate };
+export function carryRate(speed: number): number {
+  return clipRate('carry', speed);
+}
+/** Thigh-pitch amplification for stride lengthening, by speed/blend.
+ * Measured skate (tests/loco-measure.mjs + r8 probe): the old flat
+ * 1.12 + runW*0.28 overstrided (foot dragged backward) at slow walk
+ * 1.0 m/s (skate p50 1.30 — clip stride is near-full while cadence
+ * is low, so steps must shorten, k<1) and through the walk->run
+ * blend 2.6-3.2 m/s (1.09-1.21 — run clip stride is already long
+ * at low run cadence), while walk 1.8, run 4.6 and sprint needed
+ * the full amplification. Vy's shorter legs skate 9-22% at the
+ * same cadence and the right leg skates ~5-10% more than the left
+ * at every speed, so both get extra stride. */
+export function thighAmpK(speed: number, runW: number, sprintK: number,
+  side: number, vy: boolean): number {
+  // Base stride amplification (walk 1.12, full run/sprint on top);
+  // the correction below withholds most of the run term until the
+  // ground speed earns it, because the run clip's stride is already
+  // long at low run cadence (blend overstride measured above). At
+  // speed >= 5.2 the correction is just the +0.02 run base, so the
+  // full base amplification applies where skate was measured.
+  const thighK = 1.12 + runW * (0.28 + sprintK * 0.3);
+  let k = thighK + runW * (0.02 - 0.28 * (1 - sstep(3.4, 5.2, speed)));
+  // Slow walk: shorten the step toward the ground speed.
+  k *= 0.74 + 0.26 * sstep(0.9, 1.8, speed);
+  if (vy) k *= 1.1;
+  if (side < 0) k *= 1.05;
+  return k;
+}
+/** Seated lean for vehicle anims: [roll, pitch] radians. r38: the
+ * bike leaned up to ~0.48 rad under a rider whose torso stayed
+ * perfectly upright (turn lean was gated to the loco layer), so the
+ * rider read as a chess piece glued to a tilting seat. Roll follows
+ * the physics lean atan(v*yawRate/g) with the loco leanZ sign
+ * convention (yawRate > 0 turning left -> roll < 0, top toward
+ * local +x/left); cars get a third of it as cornering sway. Pitch is
+ * inertial: braking (accel < 0) pitches the torso forward, throttle
+ * presses it back. Pure so the sign/clamp contract is unit-tested. */
+export function rideLeanAngles(yawRate: number, speed: number,
+  accel: number, anim: string): [number, number] {
+  const k = anim === 'ride' ? 1
+    : anim === 'drive' || anim === 'passenger' ? 0.3 : 0;
+  if (!k || !Number.isFinite(yawRate) || !Number.isFinite(speed)
+    || !Number.isFinite(accel)) return [0, 0];
+  const roll = clamp(-Math.atan2(Math.abs(speed) * yawRate, 9.81),
+    -0.42, 0.42) * k;
+  const pitch = clamp(-accel * 0.012, -0.055, 0.085) * k;
+  return [roll, pitch];
+}
 
 // ---------------------------------------------------------------- character
 export class Character {
@@ -1405,6 +1571,28 @@ export class Character {
   // unrelated to the gait clip -- a core 'stiff mannequin' cause.
   private glbMode: 'loco' | 'clip' = 'clip';
   private locoW = { idle: 1, walk: 0, run: 0 };
+  // Clip -> loco crossfade ramp. setEffectiveWeight() kills any
+  // fadeIn interpolant (three's stopFading), and the loco branch
+  // sets weights every frame, so entering loco used to slam the
+  // gait clips to full weight in one frame while the emote/sit/fall
+  // clip faded out over 0.28-0.46 s: measured hand jump 0.50 m in
+  // one frame on wave->idle, 0.37 m sit->stand. Ramp the loco
+  // weights in over the same duration the old clip fades out so
+  // cumulative weight stays ~1 (no bind-pose bleed).
+  private locoFade = 1;
+  private locoFadeDur = 0.3;
+  // Pre-life-layer pose snapshot, restored at the next updateGlb.
+  // three's PropertyMixer.apply only writes a property when the
+  // accumulated value CHANGED since last frame, so a constant track
+  // (Crouch idle Hips.position is a single constant key) is never
+  // rewritten — every additive offset (hips.position +=, rot())
+  // then accumulates forever: crouch drifted -10 m in 6 s, and any
+  // constant-track bone in sit/drive/phone slowly spins. Snapshot
+  // the mixer pose, layer offsets on top for render, restore the
+  // snapshot before the next mixer.update so offsets apply once.
+  private poseSnapBones: THREE.Object3D[] = [];
+  private poseSnap: Float32Array | null = null;
+  private poseSnapValid = false;
   private gaitPhase = 0;
   // Air-pose correction weight/time (jump/fall clips raise both arms
   // straight forward — the 'cương thi' read; glbLifeLayer aims the
@@ -1418,6 +1606,11 @@ export class Character {
   // full-height gait in one crossfade — feet planted, no weight.
   private landT = 1;
   private landAmp = 0;
+  // Hips-height correction weight held through the landing
+  // crossfade: airW decays at 11/s but the fall clip (hips
+  // crumpled ~0.4 m) fades over 0.18 s, so mid-blend the pelvis
+  // sank to 0.69 m and toes went 11 cm under the floor.
+  private landHipsW = 0;
   private prevYaw: number | null = null;
   private yawRate = 0;
   private prevSpeedSm = 0;
@@ -1448,6 +1641,13 @@ export class Character {
   private hairUniforms: { uHairTime: { value: number };
     uHairSway: { value: THREE.Vector2 } }[] = [];
   private accessoryHolders: THREE.Group[] = [];
+  // r44 belt lean follow: reference world quats captured at build so
+  // the per-frame blend is delta-based (build pose = zero delta).
+  private beltFollow: {
+    holder: THREE.Group; hips: THREE.Object3D; spine: THREE.Object3D;
+    hipsRef: THREE.Quaternion; spineRef: THREE.Quaternion;
+    holderRef: THREE.Quaternion;
+  } | null = null;
   private accessoryMats: THREE.Material[] = [];
   private accessoryDetailStart = -1;
   private loadToken = 0;
@@ -1476,11 +1676,7 @@ export class Character {
       // LightNPC covers the agent until the hero is ready.
       this.glbOnly = true;
       this.torso = new THREE.Mesh();
-      const shadow = new THREE.Mesh(
-        new THREE.CircleGeometry(0.4, 20),
-        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2, depthWrite: false }));
-      shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.015;
-      shadow.userData.keep = true;
+      const shadow = makeContactShadow();
       this.shadowMesh = shadow;
       this.group.add(shadow);
       this.body.visible = false;
@@ -1673,14 +1869,10 @@ export class Character {
 
     this.buildAccessories(darkM, metal, M);
 
-    // soft contact shadow + name tag
-    const shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.4, 20),
-      M(new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2, depthWrite: false })),
-    );
-    shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.015;
+    // soft contact shadow + name tag (shared gradient material: not in
+    // this.materials, so per-character dispose must not kill it)
+    const shadow = makeContactShadow();
     this.shadowMesh = shadow;
-    shadow.userData.keep = true;
     this.group.add(shadow);
     this.group.add(this.body);
     this.nameTag = this.makeNameTag(name);
@@ -1790,6 +1982,12 @@ export class Character {
     });
     this.group.add(root);
     this.body.visible = false;
+    // Snapshot set: every named node (bones + meshes) plus the root
+    // (landing dip offsets root.position). Accessory holders are
+    // unnamed and rebuilt on appearance change, so they stay out.
+    this.poseSnapBones = [...new Set(this.glbBones.values())];
+    this.poseSnap = new Float32Array((this.poseSnapBones.length + 1) * 7);
+    this.poseSnapValid = false;
     this.mixer = new THREE.AnimationMixer(root);
     for (const clip of asset.animations) {
       const action = this.mixer.clipAction(clip);
@@ -1836,13 +2034,18 @@ export class Character {
         // Fabric textures are neutralised light grey; multi-piece outfits
         // (blazer over blouse) fold to solid factors whose luminance keeps
         // the pieces apart under one tint colour.
+        // r10 close-up gate contrast (deeper shirt/blouse vs skin, richer
+        // denim vs pale shirt): the r13 luminance-adaptive lift
+        // (k up to 0.84, pants grey 0.10) washed that contrast back out
+        // and failed the gate. Keep only its reduced blouse grey-wash
+        // (0.10, was 0.18) and deeper pants multiply (0.98, was 1.05).
         case 'Shirt': m.color.copy(new THREE.Color(a.shirt))
           .multiplyScalar(0.47 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.55, 1)); break; // white tee albedo: blew pale against sunset plaza
         case 'Blouse': m.color.copy(new THREE.Color(a.shirt))
-          .lerp(new THREE.Color(0xb8ab9c), 0.18).multiplyScalar(0.48); break; // r10 blouse/skin contrast
+          .lerp(new THREE.Color(0xb8ab9c), 0.10).multiplyScalar(0.48); break; // r10 blouse/skin contrast
         case 'Pants': m.color.copy(new THREE.Color(a.pants))
           .lerp(new THREE.Color(0x4a4640), 0.19) // denim grey, not saturated navy clay; r10 richer denim vs pale shirt
-          .multiplyScalar(1.05 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.62, 1)); break;
+          .multiplyScalar(0.98 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0.62, 1)); break;
         case 'Shoes': case 'Sneaker leather': m.color.copy(new THREE.Color(a.shoes))
           .lerp(new THREE.Color(0x8a7f72), 0.34) // worn warm grey, not clay white
           .multiplyScalar(0.28 + 0.44 * clamp(base.r * 0.35 + base.g * 0.45 + base.b * 0.2, 0, 1)); break;
@@ -1888,6 +2091,7 @@ export class Character {
       h.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
     }
     this.accessoryHolders = [];
+    this.beltFollow = null;
     for (const m of this.accessoryMats) m.dispose();
     this.accessoryMats = [];
     if (this.accessoryDetailStart >= 0) {
@@ -2118,15 +2322,78 @@ export class Character {
       m.visible = !(this.glbVariant === 'vy' && a.hairStyle === 4);
     if (head && this.glbVariant === 'vy' && a.hairStyle === 4)
       this.buildHeroHair(head, M);
+    // r50 temple/sideburn locks (see GLB_ACCESSORY_FIT.templeLock).
+    // Skipped under beanie/helmet/straw (shell covers the temple);
+    // kept under a cap, where the sideburn is what sells the fit.
+    if (head && a.hat !== 2 && a.hat !== 3 && a.hat !== 4) {
+      const female = this.glbVariant === 'vy';
+      const T = GLB_ACCESSORY_FIT.templeLock;
+      const len = female ? T.femaleLen : T.maleLen;
+      const pos: number[] = [], uv: number[] = [], col: number[] = [], idx: number[] = [];
+      let seed = female ? 424243 : 171717;
+      const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      for (const sd of [-1, 1]) for (let k = 0; k < 6; k++) {
+        const base = pos.length / 3;
+        const z0 = 0.048 - k * 0.012, y0 = (female ? 0.104 : 0.116) - k * 0.005; // r50 root buried in the hairline: 0.128 roots spiked above the silhouette (cat ears)
+        const shadeK = 0.78 + rnd() * 0.34;
+        for (let i = 0; i <= 4; i++) {
+          const t = i / 4;
+          const x = sd * (T.x - 0.016 + Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.5) * 0.016 - t * t * 0.006); // root buried in the narrower crown, belly at the temple, tip tucked
+          const y = y0 - len * (0.82 + (k % 3) * 0.09) * Math.pow(t, 0.94);
+          const z = z0 - t * (female ? 0.020 : 0.030) + Math.sin(t * 4 + k) * 0.002;
+          const w = T.width * 0.5 * (1 - t * 0.62); // r53 tip keeps 38% width: 22% tip vanished, sideburn read as a strand
+          // diagonal ribbon width: pure-z width was edge-on (invisible)
+          // from the front 3/4, the angle players actually see
+          pos.push(x - sd * w * 0.55, y, z - w * 0.84, x + sd * w * 0.55, y, z + w * 0.84);
+          uv.push(0, 1 - t, 1, 1 - t);
+          const c = shadeK * (0.8 + t * 0.3);
+          col.push(c, c, c, c, c, c);
+          if (i > 0) { const b = base + (i - 1) * 2; idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3); }
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx); g.computeVertexNormals();
+      const lockMat = M(new THREE.MeshPhysicalMaterial({
+        map: hairCardTexture(), color: new THREE.Color(a.hair).multiplyScalar(3.1),
+        vertexColors: true, alphaTest: 0.12, side: THREE.DoubleSide, roughness: 0.74,
+        sheen: 0.34, sheenRoughness: 0.5, sheenColor: new THREE.Color(0x5a4030),
+        specularIntensity: 0.26, envMapIntensity: 0.22,
+      }));
+      const locks = new THREE.Mesh(g, lockMat);
+      locks.renderOrder = 2;
+      head.add(locks);
+    }
     if (head && a.hat === 1) {
       const capM = M(mat('#9c4a3a', 0.92, { tex: 'weave', repeat: 3 }));
       const capDark = M(mat('#7e3a2e', 0.92, { tex: 'weave', repeat: 3 }));
       const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), capM);
-      dome.scale.set(0.108, 0.115, 0.116);
-      put(head, dome, [0, 0.098, -0.012], [-0.08, 0, 0], true);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 0.007, 28), capDark);
-      brim.scale.set(0.105, 1.6, 0.13);
-      put(head, brim, [0, 0.096, 0.122], [0.24, 0, 0], true);
+      dome.scale.set(GLB_ACCESSORY_FIT.capDome.rx, GLB_ACCESSORY_FIT.capDome.ry, GLB_ACCESSORY_FIT.capDome.rz);
+      put(head, dome, [0, GLB_ACCESSORY_FIT.capDome.cy, GLB_ACCESSORY_FIT.capDome.cz], [-0.08, 0, 0], true);
+      // r41: full-ellipse disc was 210mm wide reaching z=0.252 — a plank
+      // through the head. Real brim: 164mm wide, front edge z=0.167.
+      const brim = new THREE.Mesh(
+        new THREE.CylinderGeometry(1, 1, GLB_ACCESSORY_FIT.capBrim.thick, 28), capDark);
+      brim.scale.set(GLB_ACCESSORY_FIT.capBrim.rx, 1, GLB_ACCESSORY_FIT.capBrim.rz);
+      put(head, brim, [0, GLB_ACCESSORY_FIT.capBrim.cy, GLB_ACCESSORY_FIT.capBrim.cz], [0.14, 0, 0], true);
+      // r41 panel seams + button (detail LOD): the plain dome read as a
+      // salmon egg; the procedural cap already had both.
+      const D = GLB_ACCESSORY_FIT.capDome;
+      for (const a of [-0.72, 0, 0.72]) {
+        const pts: V3[] = [];
+        for (let i = 0; i <= 4; i++) {
+          const th = 0.18 + (i / 4) * 1.18;
+          pts.push([
+            D.rx * Math.sin(th) * Math.sin(a) * 1.015,
+            D.cy + D.ry * Math.cos(th) * 1.015,
+            D.cz + D.rz * Math.sin(th) * Math.cos(a) * 1.015,
+          ]);
+        }
+        this.detail(seam(head, pts, 0.0016, capDark));
+      }
+      this.detail(ell(head, [0.013, 0.007, 0.013], capDark, [0, D.cy + D.ry + 0.001, D.cz]));
     } else if (head && a.hat === 2) {
       const straw = M(mat('#c8ab76', 0.95, { tex: 'weave', repeat: 4 }));
       const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.215, 0.009, 32), straw);
@@ -2187,17 +2454,26 @@ export class Character {
       const frameM = M(mat('#2c2622', 0.45, { metal: 0.3 }));
       const lensM = M(new THREE.MeshStandardMaterial({
         color: a.glasses === 2 ? '#141d26' : '#a8c8d4', roughness: 0.12, metalness: 0.25,
-        transparent: true, opacity: a.glasses === 2 ? 0.78 : 0.34,
+        transparent: true, opacity: a.glasses === 2 ? 0.78 : GLB_ACCESSORY_FIT.glasses.lensOpacity,
       }));
       for (const sd of [-1, 1]) {
         const w = a.glasses === 2 ? 0.05 : 0.046, hh = a.glasses === 2 ? 0.037 : 0.034;
-        const gz = 0.099;
-        rbox(head, [w, hh, 0.0035], 0.009, lensM, [sd * 0.034, 0.042, gz], [0, sd * 0.1, 0]);
-        rbox(head, [w + 0.005, 0.0045, 0.005], 0.002, frameM, [sd * 0.034, 0.042 + hh / 2, gz + 0.001], [0, sd * 0.1, 0]);
-        rbox(head, [w + 0.005, 0.0045, 0.005], 0.002, frameM, [sd * 0.034, 0.042 - hh / 2, gz + 0.001], [0, sd * 0.1, 0]);
-        seam(head, [[sd * (0.034 + w / 2), 0.054, gz - 0.002], [sd * 0.074, 0.05, 0.02], [sd * 0.075, 0.042, -0.03]], 0.0022, frameM);
+        const gz = 0.099, cy = GLB_ACCESSORY_FIT.glasses.cy; // r41: was 0.042, top bar across the pupil
+        rbox(head, [w, hh, 0.0035], 0.009, lensM, [sd * 0.034, cy, gz], [0, sd * 0.1, 0]);
+        // r41 full rim loop: top/bottom bars alone floated as two lines
+        // with no side rims. One seam loop replaces both bars
+        // (-1 draw, ~-400 tri per side vs the two rounded boxes).
+        const hx = w / 2 + 0.002, hy = hh / 2 + 0.002, cx = sd * 0.034;
+        seam(head, [
+          [cx - hx + 0.007, cy + hy, gz + 0.001], [cx + hx - 0.007, cy + hy, gz + 0.001],
+          [cx + hx, cy + hy - 0.007, gz + 0.001], [cx + hx, cy - hy + 0.007, gz + 0.001],
+          [cx + hx - 0.007, cy - hy, gz + 0.001], [cx - hx + 0.007, cy - hy, gz + 0.001],
+          [cx - hx, cy - hy + 0.007, gz + 0.001], [cx - hx, cy + hy - 0.007, gz + 0.001],
+          [cx - hx + 0.007, cy + hy, gz + 0.001],
+        ], 0.0023, frameM);
+        seam(head, [[sd * (0.034 + w / 2), cy + hh / 2 - 0.004, gz - 0.002], [sd * 0.074, 0.056, 0.02], [sd * 0.075, 0.048, -0.03]], 0.0022, frameM);
       }
-      rbox(head, [0.02, 0.0045, 0.005], 0.002, frameM, [0, 0.055, 0.094]);
+      rbox(head, [0.02, 0.0045, 0.005], 0.002, frameM, [0, 0.061, 0.094]);
     }
     // Belt band covers the Shirt/Pants material split line on the
     // one-piece male outfit (triangle-vote boundary reads sawtooth).
@@ -2217,39 +2493,135 @@ export class Character {
         this.accessoryHolders.push(hips);
       }
       if (hips) {
-        const beltM = M(mat('#43301f', 0.62, { tex: 'weave', repeat: 3 }));
+        const beltM = M(mat('#3a2b1e', 0.66, { tex: 'weave', repeat: 3 })); // r13 less saturated plank brown
         // Narrower + slightly larger ellipse than iteration 3: the
         // shirt poked through the side as a white patch (gate 00)
         // and the 5 cm band read as a plank. Tapered top follows the
         // waist; stitch seams top/bottom sell it as leather.
-        const belt = new THREE.Mesh(loft([
-          { y: -0.027, rx: 0.166, rz: 0.136 },
-          { y: 0.0, rx: 0.168, rz: 0.138 },
-          { y: 0.027, rx: 0.166, rz: 0.137 },
-        ], { seg: 40, exp: 2.4, uvRep: 3 }), beltM);
+        // r13: 54mm band read as a dark plank girdle in the loco crop.
+        // 42mm with a flared bottom ring: a straight 36mm band exposed
+        // the sawtooth Shirt/Pants split triangles below it (r13 shot).
+        // r29 ellipse +4-5mm: pale shirt triangles still poked through
+        // the band's lower edge/sides in the close-upper gate shot.
+        // r41: rx 0.178/height 50mm read as a floating girdle ring in
+        // the 1920 close-up (waist ~0.155 half-width). Narrower ellipse
+        // with a waist-like rx/rz ratio, 44mm tall; lower flare kept
+        // so the Shirt/Pants split line stays covered.
+        const belt = new THREE.Mesh(loft(
+          GLB_ACCESSORY_FIT.belt.rings.map(r => ({ ...r })),
+          { seg: 40, exp: 2.4, uvRep: 3 }), beltM);
         belt.castShadow = true;
         hips.add(belt);
-        const stitchM = M(mat('#a8875e', 0.85));
-        for (const sy of [-0.020, 0.020]) {
+        // r44 waistband skirts under the band: the r41-narrowed ring
+        // left a red shirt triangle poking through the front lower
+        // edge and a pale hem sliver above the side edge (1920
+        // waist-close). Shirt-colour skirt peeks above the band as
+        // the tucked shirt tail, pants-colour skirt below it as the
+        // trouser waistband; both flare past the split line so no
+        // sawtooth triangle can reach the surface. +2 draws, ~+380 tri.
+        const W = GLB_ACCESSORY_FIT.waistband;
+        // Radii stay INSIDE the belt band where they overlap it —
+        // only the part beyond the band edge may show (first cut
+        // flared past the band and read as a red/green sandwich
+        // swallowing the belt in the after shot).
+        const shirtSkirt = new THREE.Mesh(loft([
+          { y: -0.004, rx: 0.16, rz: 0.14 },
+          { y: 0.012, rx: 0.16, rz: 0.142 },
+          { y: W.shirtTopY, rx: 0.154, rz: 0.135 },
+        ], { seg: 32, rows: 3, exp: 2.4, uvRep: 3 }),
+          M(mat(a.shirt, 0.92, { tex: 'weave', repeat: 3, dl: -0.13 }))); // GLB shirt tint renders darker than the raw colour; match it or the skirt is a bright strip
+        hips.add(shirtSkirt);
+        const pantsSkirt = new THREE.Mesh(loft([
+          { y: W.pantsBotY, rx: W.skirtRx, rz: W.skirtRz },
+          { y: -0.034, rx: 0.169, rz: 0.15 },
+          { y: -0.012, rx: 0.164, rz: 0.146 },
+        ], { seg: 32, rows: 3, exp: 2.4, uvRep: 3 }),
+          M(mat(a.pants, 0.94, { tex: 'denim', repeat: 3, dl: -0.045 })));
+        hips.add(pantsSkirt);
+        // r44 lean follow registration (see updateGlb tail): without
+        // it the Hips-only holder kept the ring horizontal while the
+        // skinned torso leaned away — a detached plank in ride/drive.
+        const spineBone = this.glbBones.get('Spine1');
+        if (spineBone && hipsBone) {
+          hips.updateWorldMatrix(true, false);
+          spineBone.updateWorldMatrix(true, false);
+          const hipsRef = new THREE.Quaternion(), spineRef = new THREE.Quaternion();
+          const holderRef = new THREE.Quaternion();
+          hipsBone.getWorldQuaternion(hipsRef);
+          spineBone.getWorldQuaternion(spineRef);
+          hips.getWorldQuaternion(holderRef);
+          this.beltFollow = { holder: hips, hips: hipsBone, spine: spineBone, hipsRef, spineRef, holderRef };
+        }
+        const stitchM = M(mat('#7a5f42', 0.85)); // r41 pale tan read as a wire loop over the band edge
+        for (const [sy, srx, srz] of [[-0.016, 0.1675, 0.1475], [0.007, 0.1625, 0.1425]] as const) { // stitch ring hugs band surface
           const seamPts: V3[] = [];
           for (let i = 0; i <= 24; i++) {
             const ang = (i / 24) * Math.PI * 2;
-            seamPts.push([Math.sin(ang) * 0.169, sy, Math.cos(ang) * 0.139]);
+            seamPts.push([Math.sin(ang) * srx, sy, Math.cos(ang) * srz]);
           }
           this.detail(seam(hips, seamPts, 0.0011, stitchM));
         }
         const buckleM = M(mat('#8a8f94', 0.42, { metal: 0.7, desat: 0 }));
-        rbox(hips, [0.034, 0.022, 0.007], 0.004, buckleM, [0, 0.001, 0.136]);
-        rbox(hips, [0.022, 0.012, 0.004], 0.003, beltM, [0, 0.001, 0.139]);
+        rbox(hips, [0.034, 0.02, 0.007], 0.004, buckleM, [0, -0.002, 0.143]); // r41 buckle sized to the band, was a tiny tag
+        rbox(hips, [0.022, 0.011, 0.004], 0.003, beltM, [0, -0.002, 0.146]);
+      }
+    }
+    // r47 shirt placket + buttons (male asset): the collar V ran into
+    // one smooth clay panel with no button stand — onesie read in
+    // every front shot. Ribbon hugs the centre-front surface curve,
+    // buttons are detail-LOD. Spine2 world-aligned holder like the
+    // backpack straps; +1 draw, buttons detail only.
+    if (this.glbVariant === 'minh') {
+      const spineBone = this.glbBones.get('Spine2');
+      if (spineBone) {
+        spineBone.updateWorldMatrix(true, false);
+        const bw = new THREE.Vector3(), bq = new THREE.Quaternion();
+        spineBone.getWorldPosition(bw); spineBone.getWorldQuaternion(bq);
+        const chest = new THREE.Group();
+        chest.quaternion.copy(bq.invert());
+        chest.position.copy(new THREE.Vector3(0, 1.04, 0).sub(bw)
+          .applyQuaternion(chest.quaternion));
+        spineBone.add(chest);
+        this.accessoryHolders.push(chest);
+        const P = GLB_ACCESSORY_FIT.placket;
+        const placket = new THREE.Mesh(ribbon(
+          [[0, P.topY + 0.03, 0.126], [0, P.topY, 0.141], [0, 0.2, 0.15],
+           [0, 0.08, 0.146], [0, P.botY, 0.138]],
+          [[0, 0.3, 1], [0, 0.15, 1], [0, 0, 1], [0, 0, 1], [0, -0.1, 1]],
+          P.width, 0.004,
+        ), M(mat(a.shirt, 0.92, { tex: 'weave', repeat: 3, dl: -0.085 }))); // r50 dl -0.07 red strip, -0.10 black strip, -0.02 brighter red: -0.085 sits between
+        chest.add(placket);
+        const btnM = M(mat('#2e2a26', 0.45, { desat: 0 }));
+        for (let i = 0; i < P.buttons; i++) {
+          const y = 0.27 - i * 0.085;
+          const z = 0.15 - Math.abs(y - 0.2) * 0.055;
+          this.detail(put(chest, new THREE.Mesh(withColorAttr(new THREE.CylinderGeometry(0.0062, 0.0062, 0.003, 12)), btnM), [0, y, z + 0.002], [Math.PI / 2, 0, 0])); // r50 round button: 13mm square read as a black tag at 1920
+        }
       }
     }
     if (a.backpack > 0) {
-      // Holder maps chest-local coords (procedural buildBackpack) onto Spine2.
+      // r41: Spine2 local axes are not world-aligned, so chest-local
+      // strap coords sliced diagonally through the torso (front straps
+      // invisible, then poking out as shards when offset). Counter-
+      // rotate the holder like the belt holder so buildBackpack coords
+      // are world-aligned at bind pose, anchored at the chest pivot.
       const female = this.glbVariant === 'vy';
-      const spine = holder('Spine2', female ? [0, -0.165, -0.045] : [0, -0.14, -0.032]);
+      const spineBone = this.glbBones.get('Spine2');
+      let spine: THREE.Group | null = null;
+      if (spineBone) {
+        spineBone.updateWorldMatrix(true, false);
+        const bw = new THREE.Vector3(), bq = new THREE.Quaternion();
+        spineBone.getWorldPosition(bw); spineBone.getWorldQuaternion(bq);
+        spine = new THREE.Group();
+        spine.quaternion.copy(bq.invert());
+        spine.position.copy(
+          new THREE.Vector3(0, female ? 0.98 : 1.04, 0).sub(bw).applyQuaternion(spine.quaternion));
+        spineBone.add(spine);
+        this.accessoryHolders.push(spine);
+      }
       if (spine) {
         if (female) spine.scale.set(0.86, 0.94, 0.9);
-        this.buildBackpack(a.backpack, M(mat('#9aa0a4', 0.38, { metal: 0.75, desat: 0 })), M, spine);
+        this.buildBackpack(a.backpack, M(mat('#9aa0a4', 0.38, { metal: 0.75, desat: 0 })), M, spine, true, female);
       }
     }
     if (head && a.accessory === 2) {
@@ -2270,23 +2642,74 @@ export class Character {
         rbox(head, [0.08, 0.0035, 0.004], 0.0015, maskDark, [0, py, 0.121], [0.16, 0, 0]);
     }
     if (a.accessory === 1) {
-      const wrist = holder('LeftHand', [0, -0.03, 0]);
+      // r44: bone +Y runs toward the fingers, so the old holder at
+      // y=-0.03 sat 3cm up the forearm inside the sleeve — band
+      // hidden, only half the black face poked out of the cuff as a
+      // blob (waist-close before). Sit distal of the cuff on wrist
+      // skin: flat strap shell around the wrist (cylinder axis = bone
+      // Y = arm axis), steel case + pale dial so it reads as a watch.
+      const wrist = holder('LeftHand', [0, GLB_ACCESSORY_FIT.watchHolderY, 0]);
       if (wrist) {
-        const band = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.006, 10, 24),
-          M(mat('#2c2622', 0.6, { tex: 'weave', repeat: 2 })));
-        band.rotation.x = Math.PI / 2;
+        const bandM = M(mat('#2c2622', 0.6, { tex: 'weave', repeat: 2 }));
+        bandM.side = THREE.DoubleSide;
+        const band = new THREE.Mesh(
+          new THREE.CylinderGeometry(GLB_ACCESSORY_FIT.watch.bandR, GLB_ACCESSORY_FIT.watch.bandR, 0.02, 20, 1, true),
+          bandM);
         wrist.add(band);
-        const face = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.009, 20),
-          M(mat('#1c2733', 0.25, { metal: 0.4 })));
+        const face = new THREE.Mesh(
+          new THREE.CylinderGeometry(GLB_ACCESSORY_FIT.watch.faceR, GLB_ACCESSORY_FIT.watch.faceR, 0.007, 20),
+          M(mat('#8a9096', 0.32, { metal: 0.75, desat: 0 })));
         face.rotation.z = Math.PI / 2;
-        face.position.set(-0.029, 0, 0);
+        face.position.set(GLB_ACCESSORY_FIT.watch.faceX, 0, 0);
         wrist.add(face);
+        const dial = new THREE.Mesh(
+          new THREE.CylinderGeometry(GLB_ACCESSORY_FIT.watch.faceR * 0.8, GLB_ACCESSORY_FIT.watch.faceR * 0.8, 0.002, 20),
+          M(mat('#d8d2c2', 0.3, { desat: 0 })));
+        dial.rotation.z = Math.PI / 2;
+        dial.position.set(GLB_ACCESSORY_FIT.watch.faceX - 0.0035, 0, 0);
+        this.detail(dial);
+        wrist.add(dial);
       }
     }
     this.trimShadowCasters(4000); // rebuilt accessories must not re-add small casters
   }
+  private snapshotPose() {
+    if (!this.poseSnap || !this.glbRoot) return;
+    const s = this.poseSnap;
+    let o = 0;
+    for (const b of this.poseSnapBones) {
+      s[o++] = b.position.x; s[o++] = b.position.y; s[o++] = b.position.z;
+      s[o++] = b.quaternion.x; s[o++] = b.quaternion.y;
+      s[o++] = b.quaternion.z; s[o++] = b.quaternion.w;
+    }
+    const r = this.glbRoot;
+    s[o++] = r.position.x; s[o++] = r.position.y; s[o++] = r.position.z;
+    s[o++] = r.quaternion.x; s[o++] = r.quaternion.y;
+    s[o++] = r.quaternion.z; s[o++] = r.quaternion.w;
+    this.poseSnapValid = true;
+  }
+  private restorePose() {
+    if (!this.poseSnapValid || !this.poseSnap || !this.glbRoot) return;
+    const s = this.poseSnap;
+    let o = 0;
+    for (const b of this.poseSnapBones) {
+      b.position.set(s[o], s[o + 1], s[o + 2]);
+      b.quaternion.set(s[o + 3], s[o + 4], s[o + 5], s[o + 6]);
+      o += 7;
+    }
+    this.glbRoot.position.set(s[o], s[o + 1], s[o + 2]);
+    this.glbRoot.quaternion.set(s[o + 3], s[o + 4], s[o + 5], s[o + 6]);
+    this.poseSnapValid = false;
+  }
   private updateGlb(dt: number, anim: string, speed: number, snap = false) {
     if (!this.mixer || !this.glbRoot) return;
+    // Undo last frame's additive layer (see poseSnap): the mixer
+    // only rewrites properties whose accumulated value changed, so
+    // without this, offsets on constant tracks accumulate forever.
+    // This also undoes the landing dip on root.position, which the
+    // old code subtracted every frame against the root damping —
+    // equilibrium 0.27 m below ground (measured foot -0.27 m).
+    this.restorePose();
     const spec = CLIP_MAP[anim] ?? CLIP_MAP.idle;
     // Air -> ground: start the landing dip (fallTime still holds the
     // finished fall's duration; the life layer resets it below).
@@ -2294,41 +2717,54 @@ export class Character {
       && anim !== 'jump' && anim !== 'fall') {
       this.landT = 0;
       this.landAmp = clamp(0.3 + this.fallTime * 1.1, 0.3, 1);
+      this.landHipsW = 1;
     }
     const loco = anim === 'idle' || anim === 'walk' || anim === 'run'
       || anim === 'sprint';
-    // Turn rate + acceleration for lean (group yaw is set by the game
-    // each frame; differencing it here works regardless of order).
-    if (dt > 0) {
-      const yaw = this.group.rotation.y;
-      if (this.prevYaw !== null) {
-        let dy = yaw - this.prevYaw;
-        while (dy > Math.PI) dy -= Math.PI * 2;
-        while (dy < -Math.PI) dy += Math.PI * 2;
-        const inst = clamp(dy / dt, -6, 6);
-        this.yawRate += (inst - this.yawRate) * (1 - Math.exp(-dt * 7));
-      }
-      this.prevYaw = yaw;
-      const acc = clamp((speed - this.prevSpeedSm) / Math.max(dt, 1e-3), -8, 8);
-      this.accelSm += (acc - this.accelSm) * (1 - Math.exp(-dt * 5));
-      this.prevSpeedSm += (speed - this.prevSpeedSm) * (1 - Math.exp(-dt * 8));
-    }
+    // yawRate/accelSm are differenced in update() (r38: the
+    // procedural fallback needs them for seated lean too, and it
+    // never reached this GLB-only block).
     this.gaitSpeedSm = snap ? speed
       : dampWeight(this.gaitSpeedSm, speed, dt, 12);
     if (loco) {
       if (this.glbMode !== 'loco' || snap) {
-        // enter blend space: fade out any single clip, start gait clips
+        // Enter blend space: fade out any single clip while the loco
+        // weights ramp in over the same duration (locoFade — a
+        // fadeIn interpolant would be killed by the per-frame
+        // setEffectiveWeight below). Do NOT reset() the gait clips:
+        // resuming their frozen time keeps gait phase continuous
+        // across jump/fall/emote instead of snapping legs to phase 0.
+        const still = ['wave', 'sit', 'phone', 'photo', 'crouch'];
+        // Air exit fades faster: the fall clip's hips crumple must
+        // not outlive the air-pose correction that was cancelling it
+        // (hips sank to 0.59 m, feet -0.14 m, on a standing landing).
+        this.locoFadeDur = still.includes(this.prevAnim) ? 0.4
+          : this.prevAnim === 'jump' || this.prevAnim === 'fall' ? 0.18
+          : 0.28;
+        this.locoFade = snap ? 1 : 0;
         for (const [name, a] of this.actions)
           if (!['Idle', 'Walk', 'Run'].includes(name) && a.isRunning())
-            a.fadeOut(snap ? 0 : 0.28);
+            a.fadeOut(snap ? 0 : this.locoFadeDur);
         for (const name of ['Idle', 'Walk', 'Run']) {
           const a = this.actions.get(name);
-          if (a && !a.isRunning()) { a.reset(); a.play(); }
+          // play() alone does not re-enable an action that a
+          // completed fadeOut stopped (enabled=false, effective
+          // weight pinned 0 — the character then poses on bind-pose
+          // bleed + the fading clip). reset() did, but also zeroed
+          // gait phase; set the flags directly instead.
+          if (a && !a.isRunning()) { a.enabled = true; a.paused = false; a.play(); }
         }
+        // Snap blend weights to the entry speed: locoW is stale from
+        // before the clip (run weight after a long fall would run
+        // the legs in place for ~0.3 s on a standing landing). The
+        // locoFade ramp above is what makes this pop-free.
+        stepLocoWeights(this.locoW, speed, dt, true);
         this.glbMode = 'loco';
         this.currentClip = '';
         if (!snap) this.lifeW = Math.min(this.lifeW, 0.25);
       }
+      if (this.locoFade < 1)
+        this.locoFade = Math.min(1, this.locoFade + dt / this.locoFadeDur);
       // Blend weights from speed alone (anim label lags the physics):
       // idle -> walk -> run with wide overlaps, no pop at thresholds.
       // The label no longer forces idle: a stale 'idle' label at
@@ -2338,13 +2774,13 @@ export class Character {
       const idleA = this.actions.get('Idle');
       const walkA = this.actions.get('Walk');
       const runA = this.actions.get('Run');
-      if (idleA) { idleA.setEffectiveWeight(this.locoW.idle); idleA.setEffectiveTimeScale(1); }
+      if (idleA) { idleA.setEffectiveWeight(this.locoW.idle * this.locoFade); idleA.setEffectiveTimeScale(1); }
       if (walkA) {
-        walkA.setEffectiveWeight(this.locoW.walk);
+        walkA.setEffectiveWeight(this.locoW.walk * this.locoFade);
         walkA.setEffectiveTimeScale(walkRate(this.gaitSpeedSm));
       }
       if (runA) {
-        runA.setEffectiveWeight(this.locoW.run);
+        runA.setEffectiveWeight(this.locoW.run * this.locoFade);
         // Phase-lock run to walk so feet never double-step in the
         // blend. Clip phase origins differ: left foot reaches max
         // forward at walk phase 0.503 but run phase 0.619 (measured),
@@ -2402,14 +2838,28 @@ export class Character {
         action.setEffectiveTimeScale(this.glbRate);
       }
     }
-    const ty = spec.y ?? 0, tz = spec.z ?? 0;
+    // Vy rig stands ~2.5 cm high on the same clips (idle toe min
+    // 0.066 m vs Minh 0.038, walk ankle min 0.123 vs 0.099 — the
+    // hover read). Drop standing/loco clips only; seat/drive/swim
+    // anchors are measured contracts and stay untouched.
+    const vyDrop = this.glbVariant === 'vy' && (loco
+      || anim === 'crouch' || anim === 'wave' || anim === 'dance'
+      || anim === 'highfive' || anim === 'carry') ? -0.025 : 0;
+    const ty = (spec.y ?? 0) + vyDrop, tz = spec.z ?? 0;
     if (snap) this.glbRoot.position.set(0, ty, tz);
     else {
-      const k = 1 - Math.exp(-dt * 10);
+      // 4.5/s, not 10/s: root offsets (sit/crouch/climb/drive)
+      // must travel at crossfade speed — at 10/s the offset was
+      // gone in 0.1 s while the clip blended for 0.4 s, sinking
+      // toes 3-5 cm under the floor on every sit-stand/crouch exit.
+      const k = 1 - Math.exp(-dt * 4.5);
       this.glbRoot.position.y += (ty - this.glbRoot.position.y) * k;
       this.glbRoot.position.z += (tz - this.glbRoot.position.z) * k;
     }
     this.mixer.update(dt);
+    // Snapshot the pure mixer pose; life layer + landing dip offset
+    // it for render and restorePose() undoes them next frame.
+    this.snapshotPose();
     this.glbLifeLayer(anim, speed, dt);
     if (this.landT < 1) {
       // Landing absorption over ~0.3 s: root drops, knees/spine give,
@@ -2417,7 +2867,7 @@ export class Character {
       // knee bend), so the weight reads without foot penetration.
       this.landT = Math.min(1, this.landT + dt / 0.3);
       const dip = Math.sin(this.landT * Math.PI) * this.landAmp;
-      this.glbRoot.position.y -= dip * 0.05;
+      this.glbRoot.position.y -= dip * 0.04;
       const bend = (name: string, x: number) => {
         const b = this.glbBones.get(name);
         if (!b) return;
@@ -2438,6 +2888,24 @@ export class Character {
     for (const u of this.hairUniforms) {
       u.uHairTime.value = this.clock;
       u.uHairSway.value.set(swayX, swayZ);
+    }
+    // r44 belt lean follow: blend the holder's world rotation from
+    // the Hips delta toward the Spine1 delta so the belt + waistband
+    // skirts tilt with the leaning torso instead of staying a
+    // horizontal ring detached from shirt and pants (ride-lean
+    // before shot). Delta-based from build references; zero alloc.
+    const bf = this.beltFollow;
+    if (bf && bf.holder.parent) {
+      bf.hips.updateWorldMatrix(true, false);
+      bf.spine.updateWorldMatrix(true, false);
+      bf.hips.getWorldQuaternion(_beltQ);
+      _beltQ.multiply(_aimQ.copy(bf.hipsRef).invert()); // hips delta
+      bf.spine.getWorldQuaternion(_beltQ2);
+      _beltQ2.multiply(_aimQ.copy(bf.spineRef).invert()); // spine delta
+      _beltQ.slerp(_beltQ2, GLB_ACCESSORY_FIT.beltLeanBlend);
+      _beltQ.multiply(bf.holderRef); // desired holder world quat
+      bf.holder.parent.getWorldQuaternion(_aimQ).invert();
+      bf.holder.quaternion.copy(_aimQ.multiply(_beltQ));
     }
   }
   /**
@@ -2509,6 +2977,11 @@ export class Character {
       this.airTime = 0; this.fallTime = 0;
       this.airW *= Math.exp(-dt * 11);
       if (this.airW < 0.01) this.airW = 0;
+      // Hold full correction until the loco crossfade ends,
+      // then release: decaying in parallel let the fall crumple
+      // pull the pelvis to 0.77 m mid-blend (toe -0.05 m).
+      if (this.locoFade >= 1)
+        this.landHipsW = Math.max(0, this.landHipsW - dt / 0.12);
     }
     // Layer weights ramp instead of switching on the anim label or
     // the crossfade end (both popped). Targets follow the clip
@@ -2518,8 +2991,12 @@ export class Character {
     const locoMode = this.glbMode === 'loco';
     const gaitTarget = locoMode
       ? (this.locoW.walk + this.locoW.run) * (1 - this.airW) : 0;
+    // Crouch gets only a third of the standing contrapposto layer:
+    // full weight dropped the hips 2.5 cm and bent the free knee
+    // 0.21 rad on top of the crouch clip, pushing the left toe
+    // 9 cm under the floor (measured toe min -0.087 m).
     const idleTarget = (locoMode ? this.locoW.idle
-      : anim === 'crouch' ? 1 : 0) * (1 - this.airW);
+      : anim === 'crouch' ? 0.3 : 0) * (1 - this.airW);
     this.gaitLayerW = dampWeight(this.gaitLayerW, gaitTarget, dt, 8);
     this.idleLayerW = dampWeight(this.idleLayerW, idleTarget, dt, 8);
     const gaitW = this.gaitLayerW * this.lifeW;
@@ -2544,7 +3021,7 @@ export class Character {
       : anim === 'run' || anim === 'sprint' || anim === 'jump' || anim === 'fall' ? 0.52
       : anim === 'swim' ? 0.7
       : 0.06;
-    const curlBase = anim === 'drive' ? 0.3
+    const curlBase = anim === 'drive' || anim === 'ride' ? 0.3
       : anim === 'run' || anim === 'sprint' ? 0.38
       : anim === 'wave' || anim === 'highfive' ? 0.05
       : anim === 'idle' || anim === 'walk' || anim === 'sit' || anim === 'passenger'
@@ -2676,8 +3153,9 @@ export class Character {
         // or it skates. Amplify thigh pitch (more forward knee-drive
         // than backward extension at sprint), deepen swing knee bend,
         // and never let the knee lock straight (walk measured 180).
-        const thighK = 1.12 + runW * (0.28 + sprintK * 0.3);
         for (const side of [1, -1] as const) {
+          const thighK = thighAmpK(this.gaitSpeedSm, runW, sprintK,
+            side, this.glbVariant === 'vy');
           const up = side > 0 ? 'LeftUpLeg' : 'RightUpLeg';
           const shin = side > 0 ? 'LeftLeg' : 'RightLeg';
           const foot = side > 0 ? 'LeftFoot' : 'RightFoot';
@@ -2686,8 +3164,10 @@ export class Character {
             thighPitch = Math.atan2(_pitchDir.z, -_pitchDir.y);
           if (this.boneDir(shin, foot))
             shinPitch = Math.atan2(_pitchDir.z, -_pitchDir.y);
-          const kRaw = thighPitch > 0 ? thighK + sprintK * 0.18 : thighK - sprintK * 0.08;
-          const k = 1 + (kRaw - 1) * speedK;
+          // thighAmpK already encodes the speed curve (incl. k<1
+          // step-shortening at slow walk); no extra speedK dilution.
+          const k = thighPitch > 0 ? thighK + sprintK * 0.18
+            : thighK - sprintK * 0.08;
           const thigh = this.aimPitch(up, shin, k, 0,
             1 - runW * 0.16, 0.9 * gaitW);
           const bend = clamp((thighPitch - shinPitch)
@@ -2752,11 +3232,28 @@ export class Character {
         rot('Spine2', 0.03 + Math.sin(t * 1.45) * 0.008, Math.sin(t * 0.3) * 0.02, 0);
         rot('Head', 0.02, Math.sin(t * 0.23) * 0.05, Math.sin(t * 0.31) * 0.015);
       }
-      if (anim === 'drive') {
-        // pronate wrists so palms wrap the rim instead of fisting beside it
-        rot('LeftHand', 0, 0.22, 0.08);
-        rot('RightHand', 0, -0.22, -0.08);
-        rot('Head', 0.015, Math.sin(t * 0.4) * 0.045, 0);
+      if (anim === 'drive' || anim === 'ride' || anim === 'passenger') {
+        // r38 seated lean: torso rolls/pitches with the vehicle
+        // instead of staying upright over a leaning bike (hips take
+        // part, spine the rest, head counter-rolls to keep the
+        // horizon and yaws into the turn). Hands stay nearer the
+        // bar/rim plane because the shoulders roll with it.
+        const [roll, pitch] = rideLeanAngles(this.yawRate,
+          Math.abs(speed), this.accelSm, anim);
+        if (roll || pitch) {
+          rot('Hips', pitch * 0.35, 0, roll * 0.45);
+          rot('Spine', pitch * 0.65, 0, roll * 0.55);
+          rot('Spine2', pitch * 0.4, 0, roll * 0.25);
+          rot('Head', -pitch * 0.5,
+            clamp(this.yawRate * 0.06, -0.18, 0.18)
+              * (anim === 'ride' ? 1 : 0.4), -roll * 0.35);
+        }
+        if (anim === 'drive') {
+          // pronate wrists so palms wrap the rim instead of fisting beside it
+          rot('LeftHand', 0, 0.22, 0.08);
+          rot('RightHand', 0, -0.22, -0.08);
+          rot('Head', 0.015, Math.sin(t * 0.4) * 0.045, 0);
+        }
       }
       rotScale = 1;
     }
@@ -2809,9 +3306,16 @@ export class Character {
       rot('Spine', torsoPitch * 0.5, 0, 0);
       rot('Spine2', torsoPitch * 0.6, 0, 0);
       rot('Head', -torsoPitch * 0.7 + fallK * 0.06, 0, 0);
-      // Hips height: physics moves the group, so the pelvis must stay
-      // at standing height relative to it — cancel the clips' rise
-      // (jump) and crumple drop (fall) instead of floating/sinking.
+    }
+    // Hips height is gated separately from the air pose above: only
+    // the pelvis correction is held through the landing crossfade
+    // (landHipsW). Holding the whole air block kept the unscaled
+    // hand/foot rot() offsets alive after touchdown — toes pointed
+    // 0.34 rad down and wrists twisted while already running.
+    if (this.airW > 0.01 || this.landHipsW > 0.01) {
+      // Physics moves the group, so the pelvis must stay at standing
+      // height relative to it — cancel the clips' rise (jump) and
+      // crumple drop (fall) instead of floating/sinking.
       const hips = this.glbBones.get('Hips');
       if (hips) {
         hips.updateWorldMatrix(true, false);
@@ -2819,9 +3323,12 @@ export class Character {
         this.group.getWorldPosition(_aimB);
         const target = ((this.glbVariant === 'vy' ? 0.9 : 0.95)
           + (anim === 'jump' ? 0.03 : 0)) * this.group.scale.y;
+        // Held through the landing crossfade via landHipsW: the
+        // fall crumple outlives airW and sank the pelvis 26 cm.
+        const hipsW = Math.max(this.airW, this.landHipsW);
         hips.position.y += clamp(target - (_aimA.y - _aimB.y), -0.12, 0.85)
-          * this.airW;
-        hips.position.z += clamp(-(_aimA.z - _aimB.z), -0.2, 0.2) * this.airW;
+          * hipsW;
+        hips.position.z += clamp(-(_aimA.z - _aimB.z), -0.2, 0.2) * hipsW;
       }
     }
     if (idleW > 0.01) {
@@ -2869,9 +3376,9 @@ export class Character {
       const armPose = (kind: number, side: number) => {
         // [shoulderX, shoulderZ, elbow] offsets for one arm
         if (kind === 1 && side > 0) return [0.05, 0.10, -0.64]; // hand to waist
-        if (kind === 2) return [-0.04, -0.04, -0.52]; // low folded forearms
+        if (kind === 2) return [-0.02, -0.01, -0.46]; // low folded forearms, not pressed into ribs
         if (kind === 3 && side < 0) return [0.15, 0.06, -0.22]; // hand drifted back
-        return [0.03, 0.085, -0.30]; // hang: elbows soft, arms off the ribs
+        return [0.03, 0.045, -0.40]; // r4 hang: 0.085 read as stiff A-pose, elbows locked straight in crop
       };
       const kindA = poseOf(stanceSeg - 1), kindB = poseOf(stanceSeg);
       for (const [side, arm, fore] of [[1, 'LeftArm', 'LeftForeArm'],
@@ -3019,6 +3526,9 @@ export class Character {
   private teardownGlb() {
     this.mixer?.stopAllAction();
     this.mixer = null;
+    this.poseSnapValid = false;
+    this.poseSnapBones = [];
+    this.poseSnap = null;
     this.clearGlbAccessories();
     if (this.glbRoot) {
       // qa8h-final texture leak (main term): SkeletonUtils.clone gives
@@ -3781,7 +4291,7 @@ export class Character {
       const frameM = M(mat('#2c2622', 0.45, { metal: 0.3 }));
       const lensM = M(new THREE.MeshStandardMaterial({
         color: a.glasses === 2 ? '#141d26' : '#a8c8d4', roughness: 0.12, metalness: 0.25,
-        transparent: true, opacity: a.glasses === 2 ? 0.78 : 0.34,
+        transparent: true, opacity: a.glasses === 2 ? 0.78 : GLB_ACCESSORY_FIT.glasses.lensOpacity,
       }));
       for (const s of [-1, 1]) {
         const w = a.glasses === 2 ? 0.054 : 0.048, hh = a.glasses === 2 ? 0.041 : 0.037;
@@ -3827,13 +4337,14 @@ export class Character {
   }
 
   private buildBackpack(kind: number, metal: THREE.Material,
-    M: <T extends THREE.Material>(m: T) => T, parent: THREE.Object3D = this.chest) {
+    M: <T extends THREE.Material>(m: T) => T, parent: THREE.Object3D = this.chest,
+    glb = false, female = false) {
     const base = kind === 2 ? '#71808c' : '#8a7263';
     const packM = M(mat(base, 0.95, { tex: 'ripstop', repeat: 3, desat: 0.05, dl: -0.01, vcol: true }));
     const packDark = M(mat(shade(base, -0.02), 0.96, { tex: 'ripstop', repeat: 3, desat: 0.04, dl: 0.03, vcol: true }));
-    const strapM = M(mat(shade(base, -0.045), 0.95, { tex: 'weave', repeat: 2 }));
+    const strapM = M(mat(shade(base, -0.10), 0.95, { tex: 'weave', repeat: 2, vcol: true })); // r55 lighter + ribbon edge shading: near-black flat slab (hero-female)
     const pack = new THREE.Group();
-    pack.position.set(0, 0.168, -0.104);
+    pack.position.set(0, 0.168, glb ? -0.16 : -0.104); // r41 GLB back is deeper; world-aligned holder
     pack.scale.set(0.8, 0.8, 0.68);
     pack.rotation.x = 0.04;
     const body = new THREE.Mesh(loft([
@@ -3903,24 +4414,61 @@ export class Character {
     pack.add(handle);
     parent.add(pack);
 
-    // shoulder straps: padded ribbons hugging trap -> chest -> pack base
+    // shoulder straps: padded ribbons hugging trap -> chest -> pack base.
+    // r41: the procedural path (front z~0.066) sank inside the deeper
+    // GLB chest — front straps invisible, top ends poking out beside
+    // the hair. GLB gets its own path on the measured chest surface
+    // (front z~0.148 at strap x), top end tucked into the pack, both
+    // ends tapered. Procedural path unchanged.
+    // r44: both GLB ends now bury INSIDE the pack body (the r41 ends
+    // floated as brown tabs on the upper back / beside the hair and
+    // at the waist hem — back view is the gameplay view), and the
+    // front run hugs the narrowing waist instead of bowing out as a
+    // suspender arc 3-4cm proud of the shirt.
     for (const s of [-1, 1]) {
+      const fz = GLB_ACCESSORY_FIT.packStrapGlbFrontZ;
+      const st = GLB_ACCESSORY_FIT.packStrapStart, en = GLB_ACCESSORY_FIT.packStrapEnd;
+      const path: V3[] = glb ? [
+        [s * st[0], st[1], st[2]],
+        [s * 0.078, 0.37, -0.09], [s * 0.098, 0.405, -0.02],
+        // r47 continuous surface run: shoulder crest -> chest -> waist
+        // side, no segment sinking into the shirt (grey-blade read).
+        [s * 0.096, 0.390, 0.062], [s * 0.102, 0.362, 0.122], // r55 diagonal run neck->bust->waist: vertical parallel slabs (hero-female)
+        [s * 0.106, 0.3, fz - 0.014], [s * 0.112, 0.16, fz - 0.024],
+        [s * 0.132, 0.082, 0.098], [s * 0.132, 0.078, 0.02], // r53 waist point x .118->.132 wraps the side earlier: pointed strap tip floated on the shirt front below the buckle (hero-face)
+        [s * en[0], en[1], en[2]],
+      ] : [
+        [s * 0.07, GLB_ACCESSORY_FIT.packStrapTopY, -0.128],
+        [s * 0.108, 0.408, -0.045], [s * 0.124, 0.4, 0.028],
+        [s * 0.134, 0.325, 0.068], [s * 0.131, 0.17, 0.066],
+        [s * 0.142, 0.085, 0.0], [s * 0.128, 0.095, -0.055],
+      ];
+      // r50 female front run proud of the bust (see femaleStrap fit)
+      if (glb && female) for (let i = 4; i <= 7; i++) // r55 path already inset; boosts only
+        path[i] = [path[i][0], path[i][1],
+          path[i][2] + GLB_ACCESSORY_FIT.femaleStrap.boosts[i - 4]];
       const strap = new THREE.Mesh(ribbon(
-        [
-          [s * 0.074, 0.385, -0.118], [s * 0.108, 0.408, -0.045], [s * 0.124, 0.4, 0.028],
-          [s * 0.134, 0.325, 0.068], [s * 0.131, 0.17, 0.066], [s * 0.142, 0.085, 0.0],
-          [s * 0.128, 0.095, -0.055],
-        ],
-        [
+        path,
+        glb ? [
+          [0, 0.45, -1], [s * 0.2, 0.6, -0.8], [s * 0.15, 1, -0.25],
+          [s * 0.3, 0.8, 0.55], [s * 0.4, 0.35, 1],
+          [s * 0.5, 0.05, 1], [s * 0.55, 0, 1], [s * 0.65, 0, 0.8],
+          [s * 0.9, 0, 0.3], [s * 0.65, 0, -0.8],
+        ] : [
           [0, 0.45, -1], [s * 0.15, 1, -0.25], [s * 0.35, 0.55, 1], [s * 0.5, 0.05, 1],
           [s * 0.55, 0, 1], [s * 0.85, 0, 0.45], [s * 0.65, 0, -0.8],
         ],
-        0.024, 0.0065, t => 1 - clamp((t - 0.72) / 0.28, 0, 1) * 0.45,
+        glb ? GLB_ACCESSORY_FIT.packStrapWidth : 0.04, 0.008, t => (GLB_ACCESSORY_FIT.packStrapStartTaper
+          + (1 - GLB_ACCESSORY_FIT.packStrapStartTaper) * clamp(t / 0.14, 0, 1))
+          * (1 - clamp((t - 0.78) / 0.22, 0, 1) * 0.48), // r55 waist wrap tapers earlier: pointed dagger tip below buckle
+        glb ? 0.38 : 0,
       ), strapM);
       strap.castShadow = true;
       parent.add(strap);
-      rbox(parent, [0.022, 0.03, 0.01], 0.005, strapM, [s * 0.136, 0.215, 0.082], [0.06, -s * 0.42, 0]);
-      this.detail(rbox(parent, [0.015, 0.02, 0.007], 0.003, metal, [s * 0.14, 0.215, 0.089], [0.06, -s * 0.42, 0]));
+      const bx = female ? GLB_ACCESSORY_FIT.femaleStrap.buckleX : glb ? 0.108 : 0.136; // r55 on the diagonal strap axis
+      const bz = female ? fz + GLB_ACCESSORY_FIT.femaleStrap.buckleZOff : glb ? fz - 0.016 : 0.082; // r47 buckle on strap surface; r50 female buckle was sunk in the bust
+      rbox(parent, [0.034, 0.042, 0.011], 0.005, strapM, [s * bx, 0.215, bz], [0.06, -s * 0.42, 0]);
+      this.detail(rbox(parent, [0.022, 0.028, 0.007], 0.003, metal, [s * (bx + 0.004), 0.215, bz + 0.007], [0.06, -s * 0.42, 0]));
     }
   }
 
@@ -4074,11 +4622,35 @@ export class Character {
     // = guaranteed foot slide on the weak machine). All blend/damp
     // math here is exp-based and stable at this dt; the cap only
     // guards tab-switch spikes.
+    // A NaN/negative dt (rAF timestamp glitch, remote state) used to
+    // poison clock/phase/gait smoothing permanently — every later
+    // frame stayed NaN and the figure froze in a broken pose.
+    if (!(dt > 0)) dt = 0;
     dt = Math.min(dt, 1 / 12);
+    if (!Number.isFinite(speed)) speed = 0;
     this.lastAnim = anim; this.lastSpeed = speed;
     this.fsm.set(anim);
     this.fsm.tick(dt);
     this.clock += dt;
+    // Turn rate + acceleration for lean (group yaw is set by the game
+    // each frame; differencing it here works regardless of order).
+    // r38 moved out of updateGlb so the procedural seated pose leans
+    // with the same signal; updateGlb's snap call (dt=0) never
+    // double-counted it and still does not.
+    if (dt > 0) {
+      const yaw = this.group.rotation.y;
+      if (this.prevYaw !== null) {
+        let dy = yaw - this.prevYaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        const inst = clamp(dy / dt, -6, 6);
+        this.yawRate += (inst - this.yawRate) * (1 - Math.exp(-dt * 7));
+      }
+      this.prevYaw = yaw;
+      const acc = clamp((speed - this.prevSpeedSm) / Math.max(dt, 1e-3), -8, 8);
+      this.accelSm += (acc - this.accelSm) * (1 - Math.exp(-dt * 5));
+      this.prevSpeedSm += (speed - this.prevSpeedSm) * (1 - Math.exp(-dt * 8));
+    }
     // GLB on screen (hero slot, or player/remote after asset load): the
     // procedural body is hidden, so computing its pose every frame —
     // restPose allocation, Object.keys + regex damping over ~40 keys,
@@ -4125,13 +4697,32 @@ export class Character {
       pose.legLX = 0.28; pose.legRX = -0.26; pose.shinLX = 0.42; pose.shinRX = 0.24;
       pose.footLX = 0.42; pose.footRX = 0.42;
       pose.bodyRX = -0.09; pose.headRX = 0.16;
-    } else if (anim === 'sit' || anim === 'drive' || anim === 'passenger') {
+    } else if (anim === 'sit' || anim === 'drive' || anim === 'passenger'
+      || anim === 'ride') {
       pose.bodyY = -0.47; // seat anchor contract (vehicle.seatPosition) — do not change
       pose.legLX = -1.44; pose.legRX = -1.41; pose.shinLX = 1.43; pose.shinRX = 1.4;
       pose.footLX = 0.01; pose.footRX = 0.03;
       pose.legLZ = -0.045; pose.legRZ = 0.05;
       pose.chestRX = 0.05;
-      if (anim === 'drive') {
+      if (anim === 'ride') {
+        // r38: 'ride' fell through to idlePose — the fallback rider
+        // stood upright on the moving bike. Seated grip pose plus
+        // the same lean signal as the GLB layer (body rolls most,
+        // chest adds, head counter-rolls/yaws into the turn).
+        const [roll, pitch] = rideLeanAngles(this.yawRate,
+          Math.abs(speed), this.accelSm, anim);
+        pose.armLX = -0.85; pose.armRX = -0.85;
+        pose.armLZ = -0.22; pose.armRZ = 0.22;
+        pose.foreLX = -0.30; pose.foreRX = -0.30;
+        pose.handLX = -0.3; pose.handRX = -0.3;
+        pose.legLZ = -0.16; pose.legRZ = 0.16; // knees grip the tank
+        pose.shinLX = 1.52; pose.shinRX = 1.52; // feet back on pegs
+        pose.bodyRZ = roll * 0.72; pose.chestRZ = roll * 0.38;
+        pose.chestRX = 0.16 + pitch;
+        pose.headRZ = -roll * 0.42;
+        pose.headRY = clamp(this.yawRate * 0.08, -0.22, 0.22);
+        pose.headRX = -0.06 - pitch * 0.5;
+      } else if (anim === 'drive') {
         const steer = Math.sin(t * 0.7) * 0.09 + Math.sin(t * 0.23) * 0.05;
         pose.armLX = -0.93 + steer * 0.28; pose.armRX = -0.93 - steer * 0.28;
         pose.armLZ = -0.17 + steer * 0.55; pose.armRZ = 0.17 + steer * 0.55;
@@ -4143,12 +4734,20 @@ export class Character {
         pose.chestRY = steer * 0.55; pose.chestRZ = steer * 0.3;
         pose.headRY = steer * 1.1 + Math.sin(t * 0.45) * 0.1;
         pose.headRX = 0.04;
+        const [roll, pitch] = rideLeanAngles(this.yawRate,
+          Math.abs(speed), this.accelSm, anim); // r38 cornering sway
+        pose.bodyRZ = roll * 0.6; pose.chestRZ += roll * 0.4;
+        pose.chestRX += pitch; pose.headRZ = -roll * 0.4;
       } else if (anim === 'passenger') {
         pose.armLX = -0.3; pose.armRX = -0.16;
         pose.armLZ = -0.2; pose.armRZ = 0.28;
         pose.foreLX = -0.85; pose.foreRX = -0.5;
         pose.chestRZ = 0.045; pose.chestRX = 0.09;
         pose.headRY = Math.sin(t * 0.35) * 0.3; pose.headRZ = 0.07;
+        const [roll, pitch] = rideLeanAngles(this.yawRate,
+          Math.abs(speed), this.accelSm, anim); // r38 cornering sway
+        pose.bodyRZ = roll * 0.6; pose.chestRZ += roll * 0.4;
+        pose.chestRX += pitch; pose.headRZ += -roll * 0.4;
         pose.legLZ = -0.06; pose.legRZ = 0.14;
       } else {
         pose.armLX = -0.5; pose.armRX = -0.46; // hands resting toward knees

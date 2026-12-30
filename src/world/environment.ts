@@ -9,7 +9,7 @@ const LIGHT_KEYS=['sunI','hemi','fogNear','fogFar','env','shadowI'] as const;
 /** Visual rain intensity 0..1. Mưa nhẹ / mưa lớn / bão used to render
  *  identically (one boolean): same drops, same fog, same light. */
 export function rainIntensity(weather:string):number{
- const w=(weather||'').toLowerCase();
+ const w=typeof weather==='string'?weather.toLowerCase():''; // r22: non-string save/server value crashed here
  if(w.includes('bão'))return 1;
  if(w.includes('mưa lớn')||w.includes('mưa to'))return .78;
  if(w.includes('mưa'))return .45;
@@ -19,14 +19,14 @@ export function rainIntensity(weather:string):number{
 export function lampGlowFactor(time:number,weather:string):number{
  const t=((time%24)+24)%24;
  const ramp=(a:number,b:number)=>{const k=Math.min(1,Math.max(0,(t-a)/(b-a)));return k*k*(3-2*k);};
- let night=1;
+ let night=Number.isFinite(time)?1:0; // r22: NaN clock read as full night glow
  // r12 night/wet: lamps strike during golden hour (17:21 sunset shot
  // had pools at 0 = dead street) and burn near-full through rain gloom;
  // city pool opacity clamps at 1 over a .5-alpha texture, so reaching
  // full earlier is the only pool-strength lever environment owns.
  if(t>=5&&t<18.8)night=Math.max(ramp(16.9,18.2),1-ramp(5,6.1));
  const rain=rainIntensity(weather);
- const gloom=rain>=1?1:rain>=.7?.85:rain>0?.6:(weather||'').includes('nhiều mây')?.3:0;
+ const gloom=rain>=1?1:rain>=.7?.85:rain>0?.6:(typeof weather==='string'&&weather.toLowerCase().includes('nhiều mây'))?.3:0;
  return Math.min(1,Math.max(night,gloom));}
 
 // Cinematic but gameplay-readable lighting: restrained palette, atmospheric depth
@@ -42,6 +42,9 @@ export class Environment {
  private clouds:{s:THREE.Sprite;speed:number}[]=[];
  private cloudMats:THREE.SpriteMaterial[]=[];
  private puddles:THREE.InstancedMesh;
+ private splashes:THREE.InstancedMesh; // r4 rain ground-hit rings, 1 instanced draw, rain only
+ private splashState:{x:number,y:number,z:number,ph:number}[]=[];
+ private beam:THREE.Group; private beamMat:THREE.ShaderMaterial; // r4 Vịnh Lam lighthouse beam, night only
  private farMats:THREE.MeshBasicMaterial[]=[];
  private farGroup=new THREE.Group();
  private moonGlow:THREE.Sprite;
@@ -71,11 +74,23 @@ export class Environment {
  private inside=false; private wantRain=false; private wantWet=false;
  private particleScale=1; private cloudSpeedMul=1;
  private puddleOffsets:{x:number,z:number,r:number,rot:number}[]=[];
+ // r27: world-anchored puddle spots (seeded from puddleOffsets around
+ // the focus, wrapped by the 150m field width) + post-rain drying.
+ private puddleState:{x:number,z:number}[]=[];
+ private puddleFocusX=1e9; private puddleFocusZ=1e9; private dryTimer=0;
  private puddleGlow=.35; // preset-graded puddle sky-reflection strength (r12)
  private puddleCell=''; private flashTimer=9; private flashT=-1; private flashCap=1;
  private cur={sunI:4.5,hemi:.40,fogNear:230,fogFar:820,env:.30,shadowI:1};
+ private lastLerpT=0; // r54c wall-clock stamp for preset easing (see update)
  private tgt={...this.cur}; private snapLight=true;
  private colorLerps:{c:THREE.Color;t:THREE.Color}[]=[];
+ // r59c: the preset ease is asymptotic — cur/colours never reach tgt,
+ // so update() re-ran 6 scalar lerps + 19 colour lerps + applyLightValues
+ // every rendered frame for the whole session, hours after the flip.
+ // Once every delta is below an invisible epsilon the values snap exact
+ // and the ease block is skipped until the next applyPreset (lightning
+ // timer/flash still run: they are gated separately in update).
+ private lightSettled=false;
 
  constructor(){
   this.scene.fog=new THREE.Fog(0xa8a58e,250,920);
@@ -91,23 +106,43 @@ export class Environment {
      void main(){float h=clamp(v.y,-.08,1.);
        vec3 c=mix(bot,mid,smoothstep(-.02,.11,h));
        c=mix(c,top,smoothstep(.08,.58,h));
-       float d=max(dot(normalize(v),normalize(sunDir)),0.);
-       float az=max(dot(normalize(vec3(v.x,0.,v.z)),normalize(vec3(sunDir.x,0.,sunDir.z))),0.);
+       // r63c: every sun term below is *sunDisc and sunDisc=0 at night/
+       // rain, yet normalize+dot+10-mul chain+2 normalize+pow(az) ran on
+       // every sky fragment there; by day the golden band is also dead
+       // for h>=.34 (its smoothstep factor is 0). Gate both: output is
+       // identical (skipped terms are exactly 0), branches are uniform/
+       // vertically coherent. No FPS claim.
+       if(sunDisc>0.){
+       float d=max(dot(normalize(v),sunDir),0.); // r62c: sunDir is copied from a normalised dir (update) / unit init — per-fragment re-normalising it was dead work on every visible sky pixel
        // sunDisc=0 at night/rain: sunDir then points along the moon/overcast
        // key light, and the disc read as a second moon beside the real one.
-       c+=sunTint*pow(d,340.)*1.05*sunDisc;  // small, soft sun disc
-       c+=sunTint*pow(d,42.)*.28*sunDisc;    // inner corona
-       c+=sunTint*pow(d,9.)*.16*sunDisc;     // warm glow around the sun
-       c+=sunTint*pow(az,2.6)*smoothstep(.34,-.02,h)*.38*sunDisc; // golden horizon band, sun side only (r12: .22 read grey-blue at Medium)
+       // r62c: d^340/d^42/d^9 via pow = 3 SFU log2/exp2 pairs per sky fragment.
+       // Integer powers factor into a shared squaring chain (10 mul):
+       // 340=256+64+16+4, 42=32+8+2, 9=8+1. Exact algebra, float err
+       // ~1e-14 (JS replica bench 58.3->20.0ns, 0.34x; GPU direction
+       // only, no FPS claim). Same coefficients, same disc/corona/glow.
+       float d2=d*d;float d4=d2*d2;float d8=d4*d4;float d16=d8*d8;
+       float d32=d16*d16;float d64=d32*d32;float d128=d64*d64;float d256=d128*d128;
+       c+=sunTint*(d256*d64*d16*d4)*1.05*sunDisc;  // small, soft sun disc
+       c+=sunTint*(d32*d8*d2)*.28*sunDisc;    // inner corona
+       c+=sunTint*(d8*d)*.16*sunDisc;     // warm glow around the sun
+       if(h<.34){float az=max(dot(normalize(vec3(v.x,0.,v.z)),normalize(vec3(sunDir.x,0.,sunDir.z))),0.);
+       c+=sunTint*pow(az,2.6)*smoothstep(.34,-.02,h)*.38*sunDisc;} // golden horizon band, sun side only (r12: .22 read grey-blue at Medium)
+       }
        // r12 city light dome: sodium/LED spill hugging the horizon at
        // night — flat deep-blue sky was half the 'dead night' read.
        // All-azimuth (city surrounds the bay), strongest at h~0.
-       c+=vec3(1.,.6,.3)*cityGlow*smoothstep(.3,-.02,h)*.24; // tuned vs shot: .3 read as dusk, not night dome
-       c+=vec3(.55,.62,.78)*cityGlow*smoothstep(.55,.05,h)*.1; // cool LED wash above the sodium band
-       float band=sin(v.x*7.0+v.z*3.0+h*46.0)*sin(v.z*9.0-h*30.0);
-       c+=vec3(.92,.94,.96)*smoothstep(.55,.95,band)*smoothstep(.5,.14,h)*smoothstep(.015,.09,h)*.05*sunDisc; // thin high cloud streaks; *sunDisc kills the diagonal searchlight band at night/rain
+       c+=vec3(1.,.6,.3)*cityGlow*smoothstep(.17,-.02,h)*.085; // r57b mauve horizon at rain-night (beach shot): sodium x blue bot // r19: dome hugged too high/wide — 21:30 Low shot sky read pale mauve dusk, not night; sodium now only near horizon
+       c+=vec3(.55,.62,.78)*cityGlow*smoothstep(.34,.03,h)*.02; // r19 cool LED wash narrowed with the sodium dome
+       // r63c: cirrus band = 4 sin/fragment, but streak is exactly 0 for
+       // h>=.5, h<=.02 or sunDisc=0 (night/rain/upper sky = most sky
+       // pixels) — gate it, pixel-identical.
+       if(sunDisc>0.&&h>.02&&h<.5){
+       float band=sin(v.x*5.0+v.z*2.0+h*92.0+sin(v.x*13.0-v.z*7.0)*2.2)*sin(v.z*6.0+v.x*3.0-h*18.0);
+       float streak=smoothstep(.70,.98,band)*smoothstep(.5,.16,h)*smoothstep(.02,.1,h);
+       c=mix(c,vec3(.97,.95,.93),streak*.055*sunDisc);} // r61c: r17 whisper (.015, narrow .88-.995 gate) was invisible — noon sky read as flat saturated blue card (visual-r61c/before). Wider softer gate + .055 veil = broken cirrus haze, still no hard stripe edge; *sunDisc kills it at night/rain
        c=mix(c,c*vec3(.84,.94,1.18),smoothstep(.26,.85,h)*.55); // cooler zenith = warm/cool contrast
-       c=mix(c,c*vec3(1.04,.99,.92),smoothstep(.16,-.02,h)*.45); // warm ground haze near horizon
+       c=mix(c,c*vec3(1.04,.99,.92),smoothstep(.16,-.02,h)*.45*(.1+.9*sunDisc)); // r57b night warm haze creamed horizon mauve // r19 warm haze is a daylight effect; at night it creamed the horizon (sunDisc=0)
        c=mix(c,bot,smoothstep(.055,-.08,v.y)*.8); // haze seam at horizon
        c+=vec3(.72,.8,1.)*flash*(1.-h*.55); // lightning sheet flash, brightest low
        c+=(hash(gl_FragCoord.xy)-.5)*.012;   // dither against banding
@@ -178,41 +213,68 @@ export class Environment {
   this.waterMat=new THREE.ShaderMaterial({transparent:false,depthWrite:true,fog:false,
    uniforms:{t:{value:0},deep:{value:new THREE.Color('#1d4252')},
      shallow:{value:new THREE.Color('#57828c')},sun:{value:new THREE.Color('#d9b98e')},
-     fogColor:{value:new THREE.Color('#a8a58e')},storm:{value:0}},
+     fogColor:{value:new THREE.Color('#a8a58e')},fogNear:{value:230},fogFar:{value:820},storm:{value:0}},
    vertexShader:`uniform float t;uniform float storm;varying vec2 vUv;varying float vW;varying float vDist;varying vec3 vWp;
      void main(){vUv=uv;vec3 p=position;
        p.z+=(sin(p.x*.07+t*1.15)*.1+cos(p.y*.055+t*.85)*.09)*(1.+storm*2.2);vW=p.z;
        vec4 wp=modelMatrix*vec4(p,1.);vWp=wp.xyz;
        vec4 mv=viewMatrix*wp;vDist=-mv.z;
        gl_Position=projectionMatrix*mv;}`,
-   fragmentShader:`uniform float t;uniform float storm;uniform vec3 deep;uniform vec3 shallow;uniform vec3 sun;uniform vec3 fogColor;
+   fragmentShader:`uniform float t;uniform float storm;uniform vec3 deep;uniform vec3 shallow;uniform vec3 sun;uniform vec3 fogColor;uniform float fogNear;uniform float fogFar;
      varying vec2 vUv;varying float vW;varying float vDist;varying vec3 vWp;
      void main(){float w=sin(vWp.x*.9+t*1.7)*sin(vWp.z*.82-t*1.35);
        float w2=sin(vWp.x*.21-t*.8+vWp.z*.16);
-       float band=sin(vWp.z*.34-t*1.05+sin(vWp.x*.05)*2.2); // travelling swell bands
+       float band=sin(vWp.z*.34-t*1.05+sin(vWp.x*.05)*2.2+sin(vWp.x*.23+vWp.z*.11)*1.5); // r57b ruler-straight bright stripes across night sea // travelling swell bands
        vec3 c=mix(deep,shallow,.26+.22*w+.14*w2+vW*.85+.1*band);
        // fresnel sky reflection: grazing view mirrors the warm sky, steep view
        // stays deep teal — the flat teal slab was a big 'kid' tell at the beach.
        vec3 vd=normalize(cameraPosition-vWp);
-       float fres=pow(1.-max(vd.y,0.),2.4);
-       c=mix(c,mix(shallow*1.12,sun,.3),fres*.4);
-       float glit=smoothstep(.84,1.,sin(vWp.x*2.6+t*2.3)*sin(vWp.z*2.2-t*1.9));
-       c+=sun*(smoothstep(.95,1.,w)*.18+glit*.26); // sunset glitter path, capped
-       c+=vec3(.9,.93,.9)*smoothstep(.96-storm*.1,1.,band)*(.13+storm*.3); // foam crest flecks, storm-whipped
+       // r63c: pow(x,2.4) SFU log2/exp2 per sea fragment -> deg-5 poly
+       // (least-squares fit on [0,1], max err 4e-4; x.3 mix => colour
+       // err <=1.2e-4, far under 1/255. JS replica 17.0->9.0ns 0.53x,
+       // GPU direction only, no FPS claim.)
+       float fx=1.-max(vd.y,0.);float fres=fx*fx*(.3253+fx*(1.1712+fx*(-.7320+fx*.2359)));
+       c=mix(c,mix(shallow*1.12,sun,.3),fres*.3);
+       float glit=smoothstep(.96,1.,sin(vWp.x*2.6+t*2.3+sin(vWp.z*.7)*2.)*sin(vWp.z*2.2-t*1.9+sin(vWp.x*.6)*2.)); // r57b regular 2.4m polka-dot glitter grid (An Binh foreground) // r43c glitter dots were polka-dot discs at Low
+       c+=sun*(smoothstep(.95,1.,w)*.1+glit*.07); // sunset glitter path, capped
+       c+=vec3(.9,.93,.9)*smoothstep(.96-storm*.1,1.,band)*(.06+storm*.3); // foam crest flecks, storm-whipped
        float shore=min(vWp.x>290.?vWp.x-292.:1e3,vWp.z>186.?vWp.z-188.:1e3);
-       float lap=.5+.5*sin(shore*1.15-t*1.5+sin(vWp.x*.14+vWp.z*.11)*2.0);
-       float foam=(1.-smoothstep(0.,8.5,shore))*smoothstep(.32,.92,lap);
-       c=mix(c,vec3(.88,.9,.86),foam*.55);            // lapping shore foam, animated
+       // r62c: lap/lace/foam = 15 sin() per sea fragment, yet both mixes
+       // are identically zero once shore>=26 (foam arg >=24.7>7 even at
+       // lace=0; shelf smoothstep saturated) — most of the sea plane is
+       // open water. Gate the whole shore block: pixel-identical output,
+       // branch is spatially coherent (only shoreline tiles diverge).
+       if(shore<26.){
+       float lap=.5+.5*sin(shore*1.15-t*1.5+sin(vWp.x*.14+vWp.z*.11)*2.0+sin(vWp.x*1.35+sin(vWp.z*2.9)*1.7)*.9+sin(vWp.z*1.6+sin(vWp.x*2.2)*1.4)*.7); // r43c lap front fingers along shore, not one straight scallop row
+       // r41b: one smooth lap band printed a solid white paper stripe
+       // along the whole shoreline. A two-axis lace field scallops the
+       // band edge and breaks it into foam fingers; mix eased so the
+       // wet sand shows through between them.
+       float lace=.55+.45*sin(vWp.x*1.7+sin(vWp.z*2.3)*3.1)*sin(vWp.z*1.9-t*.7+sin(vWp.x*1.3)*2.7);
+       lace=clamp(lace*(.7+.3*sin(vWp.x*.043+sin(vWp.z*.031)*2.1)*sin(vWp.z*.037+1.7))*(.82+.18*sin((vWp.x+vWp.z)*.11)),0.,1.); // r46c long-period amplitude: foam scallops faded in/out along the shore instead of one uniform detached row
+       float foam=(1.-smoothstep(0.,7.,shore+lace*2.6-1.3))*smoothstep(.45,.95,lap*(0.55+0.65*lace));
+       c=mix(c,vec3(.88,.9,.86),foam*.42);            // lapping shore foam, animated
        c=mix(c,shallow*1.12,(1.-smoothstep(0.,26.,shore))*.35); // shallow shelf tint
-       float f=smoothstep(250.,920.,vDist);c=mix(c,fogColor,f*.82);
+       }
+       // Fog range tracks the eased preset (applyLightValues): the old
+       // fixed 250-920m left the sea ~4% fogged at 340m in a storm/
+       // rain-night where the city is 100% fogged — a bright teal slab
+       // shining through weather that hides everything else. The .82
+       // cap stays: horizon sea keeps a whisper of colour vs the sky.
+       float f=smoothstep(fogNear,fogFar,vDist);c=mix(c,fogColor,f*.82);
        gl_FragColor=vec4(c,1.);
        #include <tonemapping_fragment>
        #include <colorspace_fragment>
        }`});
   this.water=new THREE.Mesh(new THREE.PlaneGeometry(640,940,8,11),this.waterMat);
   this.water.rotation.x=-Math.PI/2;this.water.position.set(612,.02,80);this.water.renderOrder=1;this.scene.add(this.water);
-  const seaSouth=new THREE.Mesh(new THREE.PlaneGeometry(940,540,11,7),this.waterMat);
-  seaSouth.rotation.x=-Math.PI/2;seaSouth.position.set(40,.015,458);seaSouth.renderOrder=1;this.scene.add(seaSouth);
+  // r39b: south plane used to run x[-430,510], overlapping the east
+  // plane (x>=292) over a 218x362m SE corner: two wave-displaced
+  // sheets 5mm apart intersecting/z-fighting in view of the beach.
+  // It now ends where the east plane begins; same tri/draw.
+  const seaSouth=new THREE.Mesh(new THREE.PlaneGeometry(232,540,3,7),this.waterMat); // r57b ran x[-430,292]: pale polka sea flooded An Binh orchard/rice south of z188
+  seaSouth.rotation.x=-Math.PI/2;seaSouth.position.set(176,.015,458); // x[60,292], meets east plane
+  seaSouth.renderOrder=1;this.scene.add(seaSouth);
 
   const starGeo=new THREE.BufferGeometry();const pos:number[]=[];
   for(let i=0;i<600;i++){const a=Math.random()*Math.PI*2,e=Math.random()*Math.PI*.48,r=740;
@@ -221,8 +283,16 @@ export class Environment {
   this.stars=new THREE.Points(starGeo,new THREE.PointsMaterial({color:0xe8eef4,size:1.5,
     sizeAttenuation:false,transparent:true,opacity:0,fog:false}));
   this.scene.add(this.stars);
-  this.moon=new THREE.Mesh(new THREE.SphereGeometry(17,12,9),
-    new THREE.MeshBasicMaterial({color:0xe9e2d2,fog:false}));
+  {const cv=document.createElement('canvas');cv.width=256;cv.height=128;
+   const c=cv.getContext('2d')!;c.fillStyle='#e9e2d2';c.fillRect(0,0,256,128);
+   let seed=41;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647;};
+   for(let i=0;i<26;i++){c.fillStyle=`rgba(158,156,146,${.16+rnd()*.22})`; // maria blotches, not a flat disc (r4)
+     c.beginPath();c.ellipse(rnd()*256,18+rnd()*92,10+rnd()*30,7+rnd()*18,rnd()*3,0,7);c.fill();}
+   for(let i=0;i<40;i++){c.fillStyle=`rgba(120,118,110,${.12+rnd()*.16})`;
+     c.beginPath();c.arc(rnd()*256,rnd()*128,1.5+rnd()*4,0,7);c.fill();}
+   const tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;
+   this.moon=new THREE.Mesh(new THREE.SphereGeometry(17,16,12),
+     new THREE.MeshBasicMaterial({map:tex,color:0xf2ead8,fog:false}));}
   this.scene.add(this.moon);
   this.moonGlow=new THREE.Sprite(new THREE.SpriteMaterial({
     map:Environment.glowTexture(),color:0xcfd8e4,transparent:true,opacity:.5,depthWrite:false,fog:false}));
@@ -237,9 +307,9 @@ export class Environment {
   // falling drop at speed; the old .13 dots read as snow/dust in stills.
   const streakCv=document.createElement('canvas');streakCv.width=16;streakCv.height=64;
   {const c=streakCv.getContext('2d')!;const g=c.createLinearGradient(0,0,0,64);
-   g.addColorStop(0,'rgba(255,255,255,0)');g.addColorStop(.5,'rgba(255,255,255,.75)');
-   g.addColorStop(1,'rgba(255,255,255,1)');c.fillStyle=g;
-   c.fillRect(6,0,4,64);} // r12: wider/brighter core — streaks vanished against night facades
+   g.addColorStop(0,'rgba(255,255,255,0)');g.addColorStop(.55,'rgba(255,255,255,.5)');
+   g.addColorStop(1,'rgba(255,255,255,.8)');c.fillStyle=g;
+   c.fillRect(7,0,2,64);} // r33b: 4px full-alpha core read as white bars in the foreground; 2px softer core, near-camera drops excluded in update()
   // Additive: streaks catch lamp/sky light instead of alpha-blending
   // toward invisibility on dark ground (r12 dry-rain read). Same 1 draw.
   this.rain=new THREE.Points(this.rainGeo,new THREE.PointsMaterial({color:0xd9e9f4,size:.8,
@@ -253,10 +323,23 @@ export class Environment {
   // puddle reflected nothing and read as dry dark ground. Emissive
   // sky-blue = baked sky reflection; intensity is graded per preset
   // (puddleGlow) and shimmered in update(). Still 1 instanced draw.
+  // r33b: uniform-emissive 10-gon with .76-1.16 lobe radius read at
+  // night as a white kite streak with a hard rim. Radial alpha fade
+  // (soft shoreline) + gentler multi-lobe outline: the
+  // reflection now dies out at the edge like real standing water.
+  const fadeCv=document.createElement('canvas');fadeCv.width=fadeCv.height=128;
+  {const c=fadeCv.getContext('2d')!;const g=c.createRadialGradient(64,64,4,64,64,64);
+   g.addColorStop(0,'#ffffff');g.addColorStop(.5,'#d8d8d8');
+   g.addColorStop(.82,'#595959');g.addColorStop(1,'#000000');
+   c.fillStyle=g;c.fillRect(0,0,128,128);}
   const puddleMat=new THREE.MeshStandardMaterial({color:'#2c4453',roughness:.03,metalness:.08,
-    emissive:'#4a7592',emissiveIntensity:.6,
+    emissive:'#4a7592',emissiveIntensity:.6,alphaMap:new THREE.CanvasTexture(fadeCv),
     transparent:true,opacity:.65,envMapIntensity:2.4,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
   this.puddles=new THREE.InstancedMesh(new THREE.CircleGeometry(1,10),puddleMat,40);
+  {const pp=this.puddles.geometry.attributes.position as THREE.BufferAttribute;
+   for(let i=1;i<pp.count;i++){const px=pp.getX(i),py=pp.getY(i),a=Math.atan2(py,px);
+     const f=.9+.06*Math.sin(a*3+1.3)+.035*Math.sin(a*5-.7); // irregular shoreline, no kite lobes
+     pp.setXY(i,px*f,py*f);}}
   // Offsets only: world Y is resolved per snap-cell in update() through
   // groundHeightFn. Fixed y=.068 put every puddle under the pass road
   // (~13 m up) and floating over dips elsewhere.
@@ -264,6 +347,34 @@ export class Environment {
     z:(Math.random()-.5)*150, // r12: 260m spread = ~1 puddle in frame; 150m puts wet read around the player
     r:.85+Math.random()*1.7,rot:Math.random()*Math.PI}); // r12: .55-1.8m discs were sub-pixel at street distance
   this.puddles.visible=false;this.scene.add(this.puddles);
+  {const rg=new THREE.RingGeometry(.455,.5,14);rg.rotateX(-Math.PI/2);
+   this.splashes=new THREE.InstancedMesh(rg,new THREE.MeshBasicMaterial({color:0xcfe0ea,
+     transparent:true,opacity:.08,depthWrite:false,blending:THREE.AdditiveBlending}),44); // r54c rings stamped white circles on sand/deck // r30b/r33b: thick bright rings read as white circles stamped on the plaza; thin+faint ripple only
+   const m4=new THREE.Matrix4(),col=new THREE.Color(0,0,0);
+   for(let i=0;i<44;i++){this.splashState.push({x:0,y:-10,z:0,ph:Math.random()});
+     m4.makeScale(.001,.001,.001);this.splashes.setMatrixAt(i,m4);this.splashes.setColorAt(i,col);}
+   this.splashes.visible=false;this.splashes.frustumCulled=false;this.scene.add(this.splashes);}
+  {this.beamMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,
+     blending:THREE.AdditiveBlending,side:THREE.DoubleSide,fog:false,
+     uniforms:{op:{value:0}},
+     vertexShader:`varying vec2 vUv;varying vec3 vN;varying vec3 vW;
+       void main(){vUv=uv;vN=normalize(mat3(modelMatrix)*normal);
+         vec4 wp=modelMatrix*vec4(position,1.);vW=wp.xyz;
+         gl_Position=projectionMatrix*viewMatrix*wp;}`,
+     fragmentShader:`uniform float op;varying vec2 vUv;varying vec3 vN;varying vec3 vW;
+       void main(){vec3 vd=normalize(cameraPosition-vW);
+         float edge=pow(abs(dot(normalize(vN),vd)),2.1); // r54c softer silhouette: 1.4 read as a solid white wedge across the dusk sky
+         float a=op*pow(vUv.y,1.7)*edge;
+         gl_FragColor=vec4(vec3(1.,.86,.62)*a,a);
+         #include <tonemapping_fragment>
+         #include <colorspace_fragment>
+       }`});
+   this.beam=new THREE.Group();this.beam.position.set(238,19.1,188); // lamp room (city.ts)
+   for(const ry of[0,Math.PI]){const cg=new THREE.ConeGeometry(7.5,95,20,1,true);
+     cg.rotateZ(Math.PI/2);cg.translate(47.5,0,0); // apex at lamp, widening outward
+     const cone=new THREE.Mesh(cg,this.beamMat);cone.rotation.y=ry;
+     cone.frustumCulled=false;this.beam.add(cone);}
+   this.beam.visible=false;this.scene.add(this.beam);}
 
   // Atmospheric depth: layered ridge silhouettes + far city, fog:false with preset
   // haze colours (scene fog would bleach them into white pyramids). The whole group
@@ -293,8 +404,8 @@ export class Environment {
    const geos:THREE.BufferGeometry[]=[];
    for(let i=0;i<42;i++){const a=i/42*Math.PI*2+((i*31)%10)*.01,r=980+((i*41)%130);
      if(Math.sin(a)>.4&&Math.cos(a)>.2)continue;
-     const h=10+((i*47)%24),g=new THREE.BoxGeometry(18+((i*29)%26),h,16);
-     g.rotateY(a);g.translate(Math.cos(a)*r,h/2-8,Math.sin(a)*r);geos.push(g);}
+     const h=7+((i*47)%15),g=new THREE.BoxGeometry(30+((i*29)%38),h,16); // r52a low wide sunk skyline: tall narrow boxes stamped teal slabs on the horizon
+     g.rotateY(a);g.translate(Math.cos(a)*r,h/2-10,Math.sin(a)*r);geos.push(g);}
    // manual merge (positions only needed for basic material)
    let total=0;for(const g of geos)total+=(g.index?g.toNonIndexed():g).attributes.position.count;
    const pos=new Float32Array(total*3);let off=0;
@@ -305,7 +416,7 @@ export class Environment {
    geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
    {const cc=new Float32Array(total*3); // vertical gradient on far towers too
     for(let i=0;i<total;i++){const t=Math.min(1,Math.max(0,(pos[i*3+1]+8)/64));
-      const v=.58+.42*t;cc[i*3]=v;cc[i*3+1]=v;cc[i*3+2]=v;}
+      const v=.72+.28*t;cc[i*3]=v;cc[i*3+1]=v;cc[i*3+2]=v;} // r52a hazier base: dark foot made each slab read solid
     geo.setAttribute('color',new THREE.BufferAttribute(cc,3));}
    for(const g of geos)g.dispose();
    const city=new THREE.Mesh(geo,cityMat);city.renderOrder=1;this.farGroup.add(city);}
@@ -357,59 +468,81 @@ export class Environment {
   let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647;};
   for(let i=0;i<30;i++){const x=26+rnd()*204,y=30+rnd()*36,r=13+rnd()*27;
     const g=c.createRadialGradient(x,y-r*.35,1,x,y,r);
-    g.addColorStop(0,'rgba(255,255,255,.20)');g.addColorStop(.65,'rgba(255,255,255,.10)');
+    g.addColorStop(0,'rgba(255,255,255,.26)');g.addColorStop(.65,'rgba(255,255,255,.11)'); // r14 brighter cumulus tops
     g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;
     c.beginPath();c.ellipse(x,y,r,r*.52,0,0,7);c.fill();}
   const base=c.createLinearGradient(0,44,0,96);
-  base.addColorStop(0,'rgba(190,198,208,0)');base.addColorStop(1,'rgba(190,198,208,.13)');
+  base.addColorStop(0,'rgba(168,176,190,0)');base.addColorStop(1,'rgba(168,176,190,.20)'); // r14 shaded cloud base = form, not white smear
   c.fillStyle=base;c.fillRect(0,44,256,52);
   const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;return t;}
 
  private presetApplied=''; private weatherApplied=''; private wetApplied:boolean|null=null;
- setTimeWeather(time:number,weather:string){this.time=time;this.weather=weather;
-  const rain=weather.includes('mưa')||weather.includes('bão');
-  const preset:LightPreset=rain&&(time>=18.6||time<5)?'rainNight'
+ setTimeWeather(time:number,weather:string){
+  // r22: normalise here, not only in Game — 25.5 used to fall through
+  // to 'night' with a wrong sun angle, NaN poisoned the clock, and a
+  // capitalised 'Mưa Lớn' graded rainLevel (rainIntensity lowercases)
+  // yet never showed rain. Invalid values keep the previous state.
+  weather=typeof weather==='string'?weather:this.weather;
+  const t=Number.isFinite(time)?((time%24)+24)%24:this.time;
+  this.time=t;this.weather=weather;
+  const wl=weather.toLowerCase();
+  const rain=wl.includes('mưa')||wl.includes('bão');
+  const preset:LightPreset=rain&&(t>=18.6||t<5)?'rainNight'
    :rain?'rain' // grey overcast day, never bright noon
-   :time>=5&&time<8?'dawn'
-   :time>=8&&time<16?'noon'
-   :time>=16&&time<18.6?'sunset' // 17:21 = bright golden hour
+   :t>=5&&t<8?'dawn'
+   :t>=8&&t<16?'noon'
+   :t>=16&&t<18.6?'sunset' // 17:21 = bright golden hour
    :'night';
-  const wet=rain||weather.includes('ướt');
+  const wet=rain||wl.includes('ướt');
   // Game calls this every fixed step (60/s): re-applying the preset each
   // time re-parsed ~20 colour strings and rebuilt the conf object per
   // step — pure GC/CPU churn in the frame loop. Only real changes apply.
   // Weather itself is part of the key: mưa nhẹ -> bão shares the 'rain'
   // preset but must still re-grade fog/light/drop count.
   if(preset===this.presetApplied&&weather===this.weatherApplied&&wet===this.wetApplied)return;
+  // r27: puddles vanished the same frame rain stopped (the count-26
+  // wet-after-rain grade was unreachable: wantWet went false with the
+  // weather). Ground now dries over ~75s; update() counts it down.
+  // Only a wet->dry edge arms it, so dry->dry changes never extend it.
+  if(wet)this.dryTimer=0;
+  else if(this.wetApplied===true)this.dryTimer=75;
   this.presetApplied=preset;this.weatherApplied=weather;this.wetApplied=wet;
   this.rainLevel=rainIntensity(weather);
-  this.wantRain=rain;this.wantWet=wet;
+  this.wantRain=rain;this.wantWet=wet||this.dryTimer>0;
   this.applyPreset(preset);
   this.refreshRainVisibility();}
  /** Interior: no rain column through the roof, no puddles on the floor. */
  setInside(v:boolean){if(v!==this.inside){this.inside=v;this.refreshRainVisibility();}}
  private refreshRainVisibility(){
   this.rain.visible=this.wantRain&&!this.inside;
+  this.splashes.visible=this.wantRain&&!this.inside;
   this.puddles.visible=this.wantWet&&!this.inside;}
  /** Quality particles scale the drop count (Low was paying full 1600). */
- setParticleScale(v:number){this.particleScale=Math.min(1.25,Math.max(.1,v||1));
+ setParticleScale(v:number){
+  // r24: v||1 turned the custom-quality slider's 0 (Hạt hiệu ứng tắt)
+  // into FULL rain, and a NaN scale reset a weak machine's .15 to 1.
+  // 0 now means off; invalid keeps the previous scale.
+  if(!Number.isFinite(v))return;
+  this.particleScale=Math.min(1.25,Math.max(0,v));
   this.applyRainCount();}
  private applyRainCount(){
   const lvl=this.rainLevel;
   const scaleF=.45+.55*Math.min(1,this.particleScale);
-  const count=lvl>0?Math.round(1600*(.45+.55*lvl)*scaleF):0; // r12: light rain was 51% of buffer, read as drizzle dust
+  const count=lvl>0&&this.particleScale>0?Math.round(1600*(.45+.55*lvl)*scaleF):0; // r12: light rain was 51% of buffer, read as drizzle dust; r24 scale 0 = no drops
   this.rainGeo.setDrawRange(0,Math.min(1600,count));
   const m=this.rain.material as THREE.PointsMaterial;
-  m.opacity=.52+.3*lvl;m.size=.62+.24*lvl; // tuned vs shot: bigger additive streaks read as snow flakes // additive streaks: visible vs dark facades, capped <1
+  m.opacity=.34+.16*lvl;m.size=.38+.12*lvl; // r30b/r33b: additive streaks were white rectangles/bars; thinner+fainter, still visible vs facades
   this.puddles.count=lvl>=.7?40:lvl>0?32:26; // wet-after-rain keeps 26
-  (this.puddles.material as THREE.MeshStandardMaterial).opacity=.52+.34*Math.max(lvl,.35);}
+  this.splashes.count=this.particleScale>0?(lvl>=.7?44:28):0; // r24: particles off = no splash rings either (puddles stay: wet ground, not particles)
+  (this.puddles.material as THREE.MeshStandardMaterial).opacity=.34+.18*Math.max(lvl,.35);} // r54c fainter + r30b: puddle discs read as white-rimmed stickers at night
  /** QA/debug + scheduler entry: one sheet-lightning strike now. */
  forceLightning(distance=.35){this.flashT=0;
   this.flashCap=typeof matchMedia!=='undefined'
     &&matchMedia('(prefers-reduced-motion: reduce)').matches?.45:1;
-  this.onLightning?.(Math.min(1,Math.max(0,distance)));}
+  // r22: NaN distance reached the thunder callback as NaN gain/delay.
+  this.onLightning?.(Math.min(1,Math.max(0,Number.isFinite(distance)?distance:.35)));}
 
- applyPreset(p:LightPreset){this.preset=p;
+ applyPreset(p:LightPreset){
   const conf={
    // Round9 grade: pastel-flat was a key/fill problem, not exposure. The
    // shadowed plaza read as one blue-grey field because hemi-sky blue +
@@ -423,15 +556,21 @@ export class Environment {
    // shadowI = sun.shadow.intensity (uniform): full modelling shadow
    // in sun, soft/faint under overcast + moonlight where a hard black
    // shadow patch is physically wrong and read as flat dark slabs.
-   dawn:{top:'#42648c',mid:'#97897a',bot:'#eec48e',sun:'#ffc98c',sunI:4.45,hemiSky:'#b3c6d6',hemiGnd:'#77644a',hemi:.48,fog:'#a8987e',fogNear:245,fogFar:860,cloud:'#eed9b8',farFar:'#a89e8c',farMid:'#86999c',farNear:'#68808e',city:'#5a6e7c',env:.36,cloudOp:.95,shadowI:.95},
-   noon:{top:'#2a5688',mid:'#7398b0',bot:'#bcc9b2',sun:'#ffedd0',sunI:4.6,hemiSky:'#b8d0e2',hemiGnd:'#6e7855',hemi:.52,fog:'#9dab9f',fogNear:340,fogFar:1080,cloud:'#f6f7f2',farFar:'#aebcb2',farMid:'#90a6ac',farNear:'#6f8a96',city:'#5f7884',env:.40,cloudOp:.9,shadowI:1},
-   sunset:{top:'#33507a',mid:'#8d7f74',bot:'#f0b26a',sun:'#ffae5e',sunI:4.5,hemiSky:'#b8ac9c',hemiGnd:'#7d5c38',hemi:.38,fog:'#8f7355',fogNear:230,fogFar:820,cloud:'#eec39a',farFar:'#a2947c',farMid:'#7d8474',farNear:'#57665a',city:'#5a6a66',env:.30,cloudOp:.9,shadowI:1}, // r12: warm mid/hemi/fog — Medium sunset read grey-blue (cool fill dominated shadowed ground)
-   rain:{top:'#4e5c66',mid:'#75858d',bot:'#9a9c8e',sun:'#c8cbc2',sunI:.62,hemiSky:'#869aa4',hemiGnd:'#55503e',hemi:.78,fog:'#93988c',fogNear:60,fogFar:380,cloud:'#78858e',farFar:'#8b979c',farMid:'#75868c',farNear:'#5f727c',city:'#54666e',env:.22,cloudOp:1.5,shadowI:.5}, // r12 env .17->.22: wet sheen on standard materials
-   night:{top:'#0a1626',mid:'#1d3852',bot:'#3a4a5c',sun:'#c4dcf2',sunI:.85,hemiSky:'#38526c',hemiGnd:'#4a3a28',hemi:.52,fog:'#1a2c3c',fogNear:85,fogFar:500,cloud:'#3a5066',farFar:'#344a5e',farMid:'#2a4054',farNear:'#23384a',city:'#20344a',env:.10,cloudOp:.5,shadowI:.75}, // r12: sodium ground bounce + stronger moon key; pools/warm windows pop against cooler sky
-   rainNight:{top:'#071120',mid:'#16283a',bot:'#2c4256',sun:'#b4cfe4',sunI:.48,hemiSky:'#364e62',hemiGnd:'#3d3226',hemi:.52,fog:'#162636',fogNear:55,fogFar:340,cloud:'#2e4254',farFar:'#2c4256',farMid:'#24384a',farNear:'#1f3244',city:'#1c2e40',env:.085,cloudOp:.7,shadowI:.45}}[p]; // r12: env/hemi up = wet sheen, warm bounce under lamps
+   dawn:{deep:'#21485a',shallow:'#5d8a90',top:'#42648c',mid:'#97897a',bot:'#eec48e',sun:'#ffc98c',sunI:4.45,hemiSky:'#b3c6d6',hemiGnd:'#77644a',hemi:.48,fog:'#a8987e',fogNear:245,fogFar:860,cloud:'#eed9b8',farFar:'#a89e8c',farMid:'#7d968c',farNear:'#5d7a6e',city:'#72848c',env:.36,cloudOp:.95,shadowI:.95},
+   noon:{deep:'#1d4a5e',shallow:'#5f9298',top:'#24507e',mid:'#6d92ac',bot:'#c2cdb4',sun:'#ffedd0',sunI:4.6,hemiSky:'#b8d0e2',hemiGnd:'#7c8663',hemi:.52,fog:'#9dab9f',fogNear:340,fogFar:1080,cloud:'#f6f7f2',farFar:'#aebcb2',farMid:'#86a89c',farNear:'#5f8478',city:'#7d929a',env:.40,cloudOp:.9,shadowI:1},
+   sunset:{deep:'#1a3e50',shallow:'#54808a',top:'#2c4a74',mid:'#87766a',bot:'#f2b26a',sun:'#ffb066',sunI:4.5,hemiSky:'#b4aca0',hemiGnd:'#6e5236',hemi:.38,fog:'#8a7358',fogNear:230,fogFar:820,cloud:'#f0c9a0',farFar:'#9c9280',farMid:'#75806e',farNear:'#4f6056',city:'#6a7268',env:.30,cloudOp:.95,shadowI:1}, // r14: deeper blue zenith + near-neutral fill — r12 warm fill x warm palettes made the whole frame brown; warm key/horizon kept, shade now separates cool
+   rain:{deep:'#263f49',shallow:'#4d666e',top:'#4e5c66',mid:'#75858d',bot:'#9a9c8e',sun:'#c8cbc2',sunI:.62,hemiSky:'#869aa4',hemiGnd:'#55503e',hemi:.78,fog:'#93988c',fogNear:60,fogFar:380,cloud:'#78858e',farFar:'#8b979c',farMid:'#75868c',farNear:'#5f727c',city:'#6d7d84',env:.22,cloudOp:1.5,shadowI:.5}, // r12 env .17->.22: wet sheen on standard materials
+   night:{deep:'#0e2636',shallow:'#2e4e5e',top:'#0e1e36',mid:'#1d324c',bot:'#2b3e54',sun:'#c4dcf2',sunI:.85,hemiSky:'#38526c',hemiGnd:'#4a3a28',hemi:.52,fog:'#1a2c3c',fogNear:85,fogFar:500,cloud:'#3a5066',farFar:'#344a5e',farMid:'#2a4054',farNear:'#23384a',city:'#2a3f56',env:.10,cloudOp:.5,shadowI:.75}, // r12: sodium ground bounce + stronger moon key; pools/warm windows pop against cooler sky
+   rainNight:{deep:'#0b1f2e',shallow:'#274455',top:'#071222',mid:'#101f30',bot:'#1a2a3c',sun:'#b4cfe4',sunI:.44,hemiSky:'#2e4256',hemiGnd:'#3d3226',hemi:.5,fog:'#101e2c',fogNear:55,fogFar:340,cloud:'#22344a',farFar:'#1e3044',farMid:'#1a2a3c',farNear:'#162636',city:'#1e3044',env:.085,cloudOp:.7,shadowI:.3}}[p]; // r30b: 21:00 rain sky read pale grey dusk + hard moon-shadow band; darker sky/fog, fainter overcast shadow // r12: env/hemi up = wet sheen, warm bounce under lamps
+  if(!conf)return; // r22: invalid preset used to crash on conf.sunI after stomping this.preset
+  this.preset=p;
+  // r27: a direct applyPreset() left presetApplied stale, so the next
+  // setTimeWeather() with the pre-existing time/weather hit the cache
+  // early-return and the direct preset stuck (noon clock, night sky).
+  this.presetApplied=p;
   // Grade by intensity/cover: bão darker + closer fog than mưa lớn,
   // mưa nhẹ stays readable; nhiều mây dims noon, hoàng hôn trong clears.
-  const lvl=this.rainLevel,w=this.weather;
+  const lvl=this.rainLevel,w=(this.weather||'').toLowerCase(); // r22: match setTimeWeather/rainIntensity casing
   const sunMul=lvl>=1?.5:lvl>=.7?.78:lvl>0?1.18:w.includes('nhiều mây')?.8:1;
   const fogMul=lvl>=1?.6:lvl>=.7?.85:lvl>0?1.22:1;
   const cloudMul=lvl>=1?1.35:w.includes('nhiều mây')?1.9
@@ -454,6 +593,8 @@ export class Environment {
   L(fog.color,conf.fog);
   L(this.waterMat.uniforms.fogColor.value as THREE.Color,conf.fog);
   L(this.waterMat.uniforms.sun.value as THREE.Color,conf.sun);
+  L(this.waterMat.uniforms.deep.value as THREE.Color,conf.deep); // r4: sea was sunset-teal at midnight
+  L(this.waterMat.uniforms.shallow.value as THREE.Color,conf.shallow);
   this.cloudMats.forEach((m,i)=>{L(m.color,conf.cloud);
     m.opacity=(.22-i*.045)*conf.cloudOp*cloudMul;});
   if(this.farMats[0])L(this.farMats[0].color,conf.farFar);
@@ -467,8 +608,10 @@ export class Environment {
   // physical program (38 new programs measured at Low entry) plus
   // raised IBL fragment cost on the weak preset. Game's loop adopts
   // the HDRI for reflection presets when it lands.
+  this.lightSettled=false;this.lastLerpT=0; // r59c: ease (re)starts next update; stale wall stamp would jump it
   if(this.snapLight){this.cur={...this.tgt};this.snapLight=false;
-    for(const e of this.colorLerps)e.c.copy(e.t);this.applyLightValues(0);}
+    for(const e of this.colorLerps)e.c.copy(e.t);this.applyLightValues(0);
+    this.lightSettled=true;}
   // Overcast hides the sky: stars/moon used to shine through a storm.
   const starOp=p==='night'?.9:p==='rainNight'&&lvl<.7?.12:0;
   (this.stars.material as THREE.PointsMaterial).opacity=starOp;this.stars.visible=starOp>0;
@@ -483,8 +626,10 @@ export class Environment {
   (this.moonGlow.material as THREE.SpriteMaterial).opacity=.68*(1-lvl); // r12: moon halo was a faint dot
   (this.skyMat.uniforms.sunDisc.value as number)=night?0:p==='rain'?.12:1;
   (this.skyMat.uniforms.cityGlow.value as number)=
-    p==='night'?1:p==='rainNight'?.85:p==='sunset'?.3:p==='dawn'?.18:0;
-  this.puddleGlow=night?1:p==='rain'?.72:.38;
+    p==='night'?.8:p==='rainNight'?.55:p==='sunset'?.3:p==='dawn'?.18:0; // r57b rain scatters city dome, not amplify it
+  this.puddleGlow=night?.58:p==='rain'?.48:.34; // r54c cyan glow disc on the boardwalk at rain-night // r33b: full-strength emissive at night outshone the wet street around it
+  this.beam.visible=night;
+  this.beamMat.uniforms.op.value=p==='rainNight'?.2:.16; // r54c rain scatter, but .3 was a solid searchlight bar in stills
   if(this.birds)this.birds.visible=!night&&p!=='rain';
   this.applyRainCount();}
  private applyLightValues(flash:number){
@@ -493,22 +638,59 @@ export class Environment {
   this.hemi.intensity=this.cur.hemi+flash*.85;
   const fog=this.scene.fog as THREE.Fog;
   fog.near=this.cur.fogNear;fog.far=this.cur.fogFar;
+  this.waterMat.uniforms.fogNear.value=this.cur.fogNear;
+  this.waterMat.uniforms.fogFar.value=this.cur.fogFar;
   (this.scene as any).environmentIntensity=this.cur.env;
   (this.skyMat.uniforms.flash.value as number)=flash*.5;}
 
  private tmpDir=new THREE.Vector3(); private tmpMoon=new THREE.Vector3(-280,320,-440);
+ private splashM4=new THREE.Matrix4(); private splashCol=new THREE.Color();
  private shadowCell=''; private shadowAge=1;
  private shadowFocusX=1e9; private shadowFocusZ=1e9; private shadowPreset='';
  update(dt:number,focus:THREE.Vector3,camera:THREE.Camera,freezeShadow=false){
+  // r22: NaN dt poisoned water time/light lerp/rain for the session,
+  // NaN focus teleported the sun/sky to NaN, and a huge dt wrapped
+  // clouds/rain past their recycle bounds. Game already caps frame
+  // dt at .1, so the cap is a no-op on the shipped path.
+  if(!focus||!camera||!Number.isFinite(focus.x)||!Number.isFinite(focus.y)
+    ||!Number.isFinite(focus.z)||!Number.isFinite(camera.position.x)
+    ||!Number.isFinite(camera.position.y)||!Number.isFinite(camera.position.z))return;
+  dt=Number.isFinite(dt)?Math.min(.1,Math.max(0,dt)):0;
   this.waterMat.uniforms.t.value+=dt;
+  if(this.dryTimer>0){this.dryTimer-=dt; // r27 post-rain drying (see setTimeWeather)
+    if(this.dryTimer<=0){this.dryTimer=0;this.wantWet=false;this.refreshRainVisibility();}}
   // Ease light/fog/colours toward the preset target; lightning rides on
   // top. Sheet lightning only in mưa lớn/bão (thunder audio syncs via
   // onLightning — the two used to run independent random timers).
-  {const k=1-Math.exp(-dt*2.2);
-   for(const key of LIGHT_KEYS)
-     this.cur[key]+=(this.tgt[key]-this.cur[key])*k;
-   for(const e of this.colorLerps)e.c.lerp(e.t,k);
-   if(this.rainLevel>=.7&&!freezeShadow){this.flashTimer-=dt;
+  {const rainTimer=this.rainLevel>=.7&&!freezeShadow;
+   // r59c settled fast path: base light already exact at tgt, no flash
+   // in flight and no lightning timer to tick — nothing in this block
+   // can change, so skip the lerps/apply (and the performance.now).
+   if(!this.lightSettled||this.flashT>=0||rainTimer){
+   const nowMs=performance.now();
+   // r54c: dt is capped at .1 above, so on a weak machine at 2-5fps the
+   // preset ease ran 2-5x slower than real time — 21:30 rain still read
+   // as mauve sunset ~9s after the flip (beach shot, sunI 3.56 vs target
+   // .34). Ease on wall-clock elapsed (clamped .5s so a hidden tab does
+   // not pop the whole sky in one frame); gameplay dt stays capped.
+   const realDt=this.lastLerpT?Math.min(.5,Math.max(0,(nowMs-this.lastLerpT)/1000)):dt;
+   this.lastLerpT=nowMs;
+   if(!this.lightSettled){
+     const k=1-Math.exp(-Math.max(dt,realDt)*2.2);
+     // Epsilon snap: fog metres / intensity units / colour channels all
+     // far below one visible step (colour 1/4096 << 1/255).
+     let settled=true;
+     for(const key of LIGHT_KEYS){
+       this.cur[key]+=(this.tgt[key]-this.cur[key])*k;
+       const eps=key==='fogNear'||key==='fogFar'?.05:2e-4;
+       if(Math.abs(this.tgt[key]-this.cur[key])>eps)settled=false;}
+     for(const e of this.colorLerps){e.c.lerp(e.t,k);
+       if(Math.abs(e.t.r-e.c.r)>1/4096||Math.abs(e.t.g-e.c.g)>1/4096
+         ||Math.abs(e.t.b-e.c.b)>1/4096)settled=false;}
+     if(settled){for(const key of LIGHT_KEYS)this.cur[key]=this.tgt[key];
+       for(const e of this.colorLerps)e.c.copy(e.t);
+       this.lightSettled=true;}}
+   if(rainTimer){this.flashTimer-=dt;
      if(this.flashTimer<=0){this.flashTimer=this.rainLevel>=1
        ?6+Math.random()*11:16+Math.random()*22;
        this.forceLightning(.2+Math.random()*.75);}}
@@ -520,6 +702,7 @@ export class Environment {
      if(t>.8){this.flashT=-1;flash=0;}}
    this.lightningFlash=Math.min(1,flash)*this.flashCap;
    this.applyLightValues(this.lightningFlash);}
+   else this.lightningFlash=0;}
   const ang=((this.time-6)/12)*Math.PI,elev=Math.sin(ang);
   // 17:21 must read as bright golden hour (sun ~21 deg up, long clear shadows),
   // not dusk: floor the elevation instead of letting it sink to the horizon.
@@ -589,21 +772,65 @@ export class Environment {
    const pm=this.puddles.material as THREE.MeshStandardMaterial;
    const tt=performance.now()*.001;
    pm.emissiveIntensity=this.puddleGlow*(.85+.22*Math.sin(tt*2.7)+.13*Math.sin(tt*6.3+1.7));}
-  if(this.puddles.visible){ // follow on a coarse snap grid; 60 m snap
-   // keeps pops at the far edge. Per-instance Y from the real ground so
-   // puddles sit on the pass road / rural lanes, not under them.
+  if(this.beam.visible)this.beam.rotation.y+=dt*.22;
+  if(this.splashes.visible){const m4=this.splashM4,col=this.splashCol; // hoisted: was 2 allocs/frame all rain
+   const n=this.splashes.count;
+   for(let i=0;i<n;i++){const st=this.splashState[i];st.ph+=dt*1.7;
+     // r24: initial state sits at y=-10 (underground at origin) and
+     // only recycled on phase wrap, so the first ~0.6s of rain had
+     // no ground splashes; rings also resumed at the pre-interior
+     // spot after leaving a building elsewhere. Recycle at once.
+     if(st.ph>=1||st.y<-5||(st.x-focus.x)**2+(st.z-focus.z)**2>1600){
+       // Forced recycle keeps a random phase: resetting all 44 to 0
+       // would pulse every ring in sync for the rest of the rain.
+       st.ph=st.ph>=1?0:Math.random()*.9;
+       st.x=focus.x+(Math.random()-.5)*52;st.z=focus.z+(Math.random()-.5)*52;
+       st.y=(this.groundHeightFn?this.groundHeightFn(st.x,st.z):0)+.09;}
+     const sc=.2+st.ph*.6; // r54c ring max dia .8m: 1.02m hoops read as painted circles
+     m4.makeScale(sc,1,sc);m4.setPosition(st.x,st.y,st.z);
+     this.splashes.setMatrixAt(i,m4);
+     const f=(1-st.ph)*.4;col.setRGB(f*.92,f,f*1.05);this.splashes.setColorAt(i,col);} // r54c cooler+fainter ripple
+   this.splashes.instanceMatrix.needsUpdate=true;
+   if(this.splashes.instanceColor)this.splashes.instanceColor.needsUpdate=true;}
+  if(this.puddles.visible){
+   // r27: puddles used to ride a 60m snap grid — crossing a cell edge
+   // by 2m teleported ALL 40 puddles 60m in one frame, including
+   // ones beside the player. Spots are now world-anchored: seeded
+   // around the focus, each wraps by the 150m field width only when
+   // it falls >75m behind, and a teleport-sized jump reseeds. The
+   // 60m snap survives only for the district reflection tint.
+   // Per-instance Y from the real ground so puddles sit on the pass
+   // road / rural lanes, not under them.
    const px=Math.round(focus.x/60)*60,pz=Math.round(focus.z/60)*60;
-   this.puddles.position.set(px,0,pz);
    const cellKey=px+','+pz;
    if(cellKey!==this.puddleCell){this.puddleCell=cellKey;
+     const dc:[number,number,string][]=[[0,0,'#5a7d94'],[-185,35,'#8a6238'],[205,95,'#4a7d8a'],
+       [-35,-225,'#4c6a86'],[225,-85,'#8a5c34'],[-225,185,'#6d6242']];
+     let best=dc[0],bd=1e18;for(const d of dc){const dd=(px-d[0])**2+(pz-d[1])**2;if(dd<bd){bd=dd;best=d;}}
+     (this.puddles.material as THREE.MeshStandardMaterial).emissive.set(best[2]);} // r4: sodium old-town vs LED centre reflection
+   const jumped=Math.hypot(focus.x-this.puddleFocusX,focus.z-this.puddleFocusZ)>150;
+   this.puddleFocusX=focus.x;this.puddleFocusZ=focus.z;
+   let changed:number[]|null=null; // null = reseed (all), else wrapped indices only
+   if(jumped||this.puddleState.length!==this.puddleOffsets.length){
+     this.puddleState=this.puddleOffsets.map(o=>({x:focus.x+o.x,z:focus.z+o.z}));}
+   else{changed=[];
+     for(let i=0;i<this.puddleState.length;i++){const st=this.puddleState[i];let moved=false;
+       if(st.x-focus.x>75){st.x-=150;moved=true;}
+       else if(st.x-focus.x<-75){st.x+=150;moved=true;}
+       if(st.z-focus.z>75){st.z-=150;moved=true;}
+       else if(st.z-focus.z<-75){st.z+=150;moved=true;}
+       if(moved)changed.push(i);}}
+   if(!changed||changed.length){
      const m4=new THREE.Matrix4(),q=new THREE.Quaternion(),e=new THREE.Euler();
-     this.puddleOffsets.forEach((o,i)=>{
-       const wx=px+o.x,wz=pz+o.z;
+     const v=new THREE.Vector3(),sc=new THREE.Vector3();
+     for(const i of changed??this.puddleOffsets.keys()){
+       const o=this.puddleOffsets[i];
+       const wx=this.puddleState[i].x,wz=this.puddleState[i].z;
        const gy=this.groundHeightFn?this.groundHeightFn(wx,wz):0;
        e.set(-Math.PI/2,0,o.rot);q.setFromEuler(e);
-       m4.compose(new THREE.Vector3(o.x,gy+.06,o.z),q,
-         new THREE.Vector3(o.r,o.r*.42,1)); // elongated = reflection streak toward viewer axis
-       this.puddles.setMatrixAt(i,m4);});
+       m4.compose(v.set(wx,gy+.06,wz),q,
+         sc.set(o.r,o.r*.58,1)); // r33b: .42 squash turned the disc into a kite streak; .58 keeps a wet sheen shape
+       this.puddles.setMatrixAt(i,m4);}
      this.puddles.instanceMatrix.needsUpdate=true;}}
   if(this.rain.visible){this.rain.position.set(focus.x,focus.y-1,focus.z); // column anchored at the player's feet, not sea level (pass ground is ~13 m up)
    const a=this.rainGeo.attributes.position as THREE.BufferAttribute;
@@ -614,10 +841,22 @@ export class Environment {
    const gust=1+.45*Math.sin(performance.now()*.0007)+.25*Math.sin(performance.now()*.0023);
    const driftX=dt*(1.5+lvl*10)*gust,driftZ=dt*lvl*3.5*gust;
    const n=this.rainGeo.drawRange.count;
+   // r33b: world-attenuated point size makes a drop 0.5m from the lens
+   // a thick white bar across the foreground. Keep a 2.4m exclusion
+   // bubble around the camera (local coords): drops slide around it
+   // instead of crossing the near plane as bars.
+   const cx=camera.position.x-this.rain.position.x,
+     cy=camera.position.y-this.rain.position.y,
+     cz=camera.position.z-this.rain.position.z;
    for(let i=0;i<n*3;i+=3){arr[i+1]-=fall;arr[i]+=driftX;arr[i+2]+=driftZ;
      if(arr[i]>45)arr[i]-=90;if(arr[i+2]>45)arr[i+2]-=90;
-     if(arr[i+1]<0){arr[i+1]=45;arr[i]=(Math.random()-.5)*90;arr[i+2]=(Math.random()-.5)*90;}}
-   a.needsUpdate=true;}}
+     if(arr[i+1]<0){arr[i+1]=45;arr[i]=(Math.random()-.5)*90;arr[i+2]=(Math.random()-.5)*90;}
+     const dx=arr[i]-cx,dy=arr[i+1]-cy,dz=arr[i+2]-cz,d2=dx*dx+dy*dy+dz*dz;
+     if(d2<5.76){const d=Math.sqrt(d2)||.001,s=2.4/d;
+       arr[i]=cx+dx*s;arr[i+1]=cy+dy*s;arr[i+2]=cz+dz*s;}}
+   // Upload only the drawn drops: needsUpdate alone re-uploads the
+   // full 1600-drop buffer even when quality/intensity draws ~500.
+   a.clearUpdateRanges();a.addUpdateRange(0,n*3);a.needsUpdate=true;}}
 
  private shadowSizeApplied=0; private shadowDistApplied=-1;
  /** One shadow refresh on the next render (r10: after the budgeted
@@ -631,6 +870,12 @@ export class Environment {
   if(this.preset==='rain'||this.preset==='rainNight')return;
   if(this.sun.castShadow){this.sun.shadow.needsUpdate=true;this.shadowAge=0;}}
  setShadow(size:number,dist:number){
+  // r22: NaN/negative size/dist poisoned mapSize + shadow frustum.
+  if(!Number.isFinite(size)||!Number.isFinite(dist)||size<=0||dist<=0)return;
+  // r24: no ceiling — a garbage size (100000) went straight into
+  // mapSize and the next shadow pass tried to allocate it. 4096 is
+  // the cinematic preset, the largest shipped value.
+  size=Math.min(4096,Math.max(128,Math.round(size)));
   // applyQuality() calls this on every preset/resize/menu transition:
   // forcing needsUpdate each time re-rendered the whole shadow pass even
   // when size/frustum were identical (a hitch on every Auto step).
