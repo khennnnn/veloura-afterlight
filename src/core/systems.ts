@@ -10,10 +10,32 @@ import { normalizeStory, defaultStory, sanitizeChoices } from '../game/story';
 import { sanitizeAppearance, sanitizeText } from '../../shared/protocol';
 export class EventBus<T extends Record<string, unknown> = Record<string, unknown>> {
   private map = new Map<string, Set<(v:any)=>void>>();
+  // Sole-listener cache (r58): emit's size===1 fast path still minted
+  // a Set iterator (values().next()) on every toast/dialogue emit.
+  // on/off maintain the single listener per key; emit reads it
+  // directly (bench 13.7->9.9ns, 0.72x). Multi-listener keys have no
+  // entry and take the snapshot path unchanged.
+  private sole = new Map<string,(v:any)=>void>();
   private scratch:((v:any)=>void)[][]=[]; private depth=0;
-  on<K extends keyof T>(k:K, fn:(v:T[K])=>void){ if(!this.map.has(k as string)) this.map.set(k as string,new Set()); this.map.get(k as string)!.add(fn as any); return ()=>this.off(k,fn); }
-  off<K extends keyof T>(k:K, fn:(v:T[K])=>void){ this.map.get(k as string)?.delete(fn as any); }
-  emit<K extends keyof T>(k:K, v:T[K]){ const set=this.map.get(k as string); if(!set?.size)return;
+  // Teardown generation (r38): clear() only emptied the map, so an
+  // in-flight multi-listener dispatch kept calling the snapshot after
+  // teardown (dispose triggered from a listener, e.g. result->quit,
+  // still toasted/dialogued into the dead UI). emit captures the
+  // generation and stops when it moves.
+  private gen=0;
+  on<K extends keyof T>(k:K, fn:(v:T[K])=>void){ if(!this.map.has(k as string)) this.map.set(k as string,new Set()); const set=this.map.get(k as string)!; set.add(fn as any);
+    if(set.size===1)this.sole.set(k as string,fn as any); else this.sole.delete(k as string);
+    return ()=>this.off(k,fn); }
+  off<K extends keyof T>(k:K, fn:(v:T[K])=>void){ const set=this.map.get(k as string);
+    // Drop the emptied set too: on/off churn over distinct keys leaked
+    // one Set+key per key forever (1000 keys -> map.size 1000, r38).
+    if(set&&set.delete(fn as any)){
+      if(!set.size){this.map.delete(k as string);this.sole.delete(k as string);}
+      else if(set.size===1)this.sole.set(k as string,set.values().next().value as any);
+      else this.sole.delete(k as string);} }
+  emit<K extends keyof T>(k:K, v:T[K]){ const soleFn=this.sole.get(k as string);
+    if(soleFn){ try{soleFn(v);}catch(err){console.error('[veloura] event listener',k,err);} return; }
+    const set=this.map.get(k as string); if(!set?.size)return;
     // Snapshot into a reused per-depth scratch array: a listener may
     // unsubscribe (or subscribe, or emit re-entrantly) during dispatch,
     // and the old [...set] allocated on every toast/dialogue emit.
@@ -21,16 +43,19 @@ export class EventBus<T extends Record<string, unknown> = Record<string, unknown
     // listeners AND the fixed step that emitted (endFrame never ran,
     // so the same pressed key re-fired the emit next step until the
     // 30-error loop halt). The error is still surfaced to the console.
-    if(set.size===1){ // the game's toast/dialogue/state shape
-      const fn=set.values().next().value as (v:any)=>void;
-      try{fn(v);}catch(err){console.error('[veloura] event listener',k,err);}
-      return; }
     const buf=this.scratch[this.depth]??(this.scratch[this.depth]=[]);
     buf.length=0; for(const fn of set)buf.push(fn);
-    this.depth++;
-    try{ for(let i=0;i<buf.length;i++){ try{buf[i](v);}catch(err){console.error('[veloura] event listener',k,err);} } }
+    const gen=this.gen; this.depth++;
+    try{ for(let i=0;i<buf.length;i++){
+      // A listener unsubscribed before its turn (by an earlier
+      // listener) no longer fires — the snapshot alone called it
+      // anyway, so off() during dispatch was a no-op for this emit.
+      // Subscribing during dispatch still waits for the next emit
+      // (snapshot), and nested emits dispatch depth-first.
+      if(this.gen!==gen||!set.has(buf[i]))continue;
+      try{buf[i](v);}catch(err){console.error('[veloura] event listener',k,err);} } }
     finally{ this.depth--; buf.length=0; } }
-  clear(){ this.map.clear(); }
+  clear(){ this.map.clear(); this.sole.clear(); this.gen++; }
 }
 export type EntityId = number;
 export class ECS {
@@ -76,12 +101,43 @@ export class ObjectPool<T> {
   private free:T[]=[]; private used=new Set<T>(); private created=0; private peakUsed=0; private dropped=0;
   private readonly max:number; private readonly disposeFn?:(v:T)=>void;
   constructor(private factory:()=>T, private reset:(v:T)=>void=()=>{}, prewarm=0, opts:PoolOptions<T>={}){
-    this.max=opts.max&&opts.max>0?Math.floor(opts.max):Infinity; this.disposeFn=opts.dispose;
-    const n=Math.min(prewarm,this.max===Infinity?prewarm:this.max);
-    for(let i=0;i<n;i++){this.free.push(factory());this.created++;}
+    // Cap sanitize (r38): max<=0/NaN read as UNBOUNDED (the exact
+    // inversion of a computed budget going negative — 1000 acquires
+    // sailed past max:-5), and max:0.5 floored to a dead pool.
+    // Explicit undefined/Infinity stays unbounded; a finite cap is
+    // honoured (0 = no objects, fractional rounds up to 1); NaN
+    // garbage gets the smallest safe pool instead of no cap at all.
+    this.max=opts.max===undefined||opts.max===Infinity?Infinity
+      :Number.isFinite(opts.max)?Math.max(opts.max>0?1:0,Math.floor(opts.max)):1;
+    this.disposeFn=opts.dispose;
+    // prewarm=Infinity with no cap looped forever allocating; a
+    // finite cap still prewarms to the cap, unbounded prewarm is
+    // clamped to a sane burst (shipped pools prewarm 40/120).
+    const want=Number.isFinite(prewarm)?Math.max(0,Math.floor(prewarm))
+      :this.max===Infinity?4096:this.max;
+    const n=Math.min(want,this.max);
+    try{ for(let i=0;i<n;i++){ const v=factory();
+      // Duplicate/null factory output in prewarm would hand the same
+      // object to two acquirers (used is a Set, free was not checked).
+      if(v==null||this.free.includes(v))throw new Error('ObjectPool factory returned a duplicate/null object');
+      this.free.push(v);this.created++; } }
+    catch(err){ // A factory throwing mid-prewarm (skid factory adds a
+      // mesh to the scene per call) orphaned every object already
+      // made: dispose them before the constructor propagates.
+      for(const v of this.free){ try{this.disposeFn?.(v);}catch{} }
+      this.free.length=0; this.created=0; throw err; }
   }
   acquire():T|null{ let v=this.free.pop();
-    if(v===undefined){ if(this.created>=this.max){this.dropped++;return null;} v=this.factory(); this.created++; }
+    if(v===undefined){ if(this.created>=this.max){this.dropped++;return null;}
+      v=this.factory();
+      // Null/duplicate factory output (r38): null was counted in
+      // created+used forever (release(null) is a no-op, so a capped
+      // pool shrank permanently and the null looked like a cap hit
+      // with dropped untouched); a duplicate of a live object was
+      // handed to a second owner. Refuse without consuming a slot —
+      // and never dispose the duplicate, its first owner still has it.
+      if(v==null||this.used.has(v)){this.dropped++;return null;}
+      this.created++; }
     this.used.add(v); if(this.used.size>this.peakUsed)this.peakUsed=this.used.size; return v; }
   release(v:T|null|undefined){ if(v==null||!this.used.delete(v))return false;
     // A throwing reset used to strand the object: removed from `used`,
@@ -91,30 +147,85 @@ export class ObjectPool<T> {
     try{ this.reset(v); }catch(err){ this.created--;
       try{this.disposeFn?.(v);}catch{} throw err; }
     this.free.push(v); return true; }
-  // Deleting the current entry during Set iteration is defined-safe,
-  // so releaseAll needs no [...used] copy.
-  releaseAll(){ for(const v of this.used)this.release(v); }
+  // Snapshot first: a reset hook that acquires (respawn-on-release)
+  // added the new object to `used` mid-iteration, and the live Set
+  // walk then released that brand-new live object too. A throwing
+  // reset likewise stranded every object after it in `used`; release
+  // the rest, then surface the first error. releaseAll is a teardown
+  // path, never a per-frame one, so the copy is free.
+  releaseAll(){ let err:unknown; let threw=false;
+    for(const v of [...this.used]){ try{this.release(v);}
+      catch(e){ if(!threw){threw=true;err=e;} } }
+    if(threw)throw err; }
   /** Iterate live objects without allocating a copy (safe to release inside). */
   forEachUsed(fn:(v:T)=>void){ for(const v of this.used)fn(v); }
   get usedCount(){return this.used.size;}
   /** Drop free objects down to `keep`, disposing them (memory-pressure valve). */
-  trim(keep=0){ let n=0; while(this.free.length>keep){ const v=this.free.pop()!; this.created--; n++; try{this.disposeFn?.(v);}catch{} } return n; }
+  trim(keep=0){ // keep<0 looped forever: free.length (0) stays > -1
+    // while pop() returns undefined and created counts down without
+    // bound — a computed memory budget must never hang the tab.
+    const floor=Number.isFinite(keep)?Math.max(0,Math.floor(keep)):0;
+    let n=0; while(this.free.length>floor){ const v=this.free.pop()!; this.created--; n++; try{this.disposeFn?.(v);}catch{} } return n; }
   disposeAll(){ const all=[...this.used,...this.free]; this.used.clear(); this.free.length=0; this.created=0;
     for(const v of all){ try{this.disposeFn?.(v);}catch{} } return all.length; }
   stats(){return {free:this.free.length,used:this.used.size,created:this.created,peakUsed:this.peakUsed,dropped:this.dropped,max:this.max===Infinity?null:this.max};}
 }
+// Dense-grid window for SpatialHash (r55): cell coords in [-48,48)
+// on both axes index a flat array instead of a Map. At the game's
+// cell=28 that is ±1344m (world bounds ±1150; cell=24 still covers
+// ±1152m), so every gameplay collider/query stays in the grid and
+// the Map only holds out-of-window overflow. Measured on a 4000-
+// collider field (dense centre): query r=48 687->443ns, r=20
+// 182->119ns, sparse r=48 269->110ns — 16-25 Map.get probes per
+// query were the dominant cost once candidates are few. The grid
+// array is lazy (first in-window insert) and holey, so hashes that
+// never see an in-window insert pay nothing. Query iteration order
+// (cx,cz ascending, insertion order inside a cell) is unchanged;
+// only the wide-radius fallback walks grid cells before overflow
+// cells instead of overall cell-creation order.
+const SPATIAL_GRID_R=48,SPATIAL_GRID_W=96;
 export class SpatialHash<T extends {x:number;z:number}> {
   // Array cells, not Sets: queryInto walks 25 cells per collider query
   // at 60Hz and Set iteration allocates an iterator per cell. Insert
   // each value once (the collider registry does); remove() splices.
-  private cells=new Map<number,T[]>();
-  constructor(private cell=24){}
+  private cells=new Map<number,T[]>(); // overflow outside the grid window
+  private grid:(T[]|undefined)[]|null=null;
+  private gridOccupied=new Set<number>();
+  private cell:number;
+  constructor(cell=24){this.cell=Number.isFinite(cell)&&cell>0?cell:24;}
+  // Public-by-cast mutable knob, same self-heal as ChunkStreamer: a
+  // negative/NaN cell made every query return empty (minCx>maxCx /
+  // NaN comparisons) while insert still filed entries nobody could find.
+  private sanitizeCell(){if(!Number.isFinite(this.cell)||this.cell<=0)this.cell=24;}
   // Numeric cell key: string keys allocated ~25 strings per collider query
   // at 60Hz sim (player+vehicle+camera) = steady GC pressure on weak CPUs.
-  private key(x:number,z:number){return (Math.floor(x/this.cell)<<16)^(Math.floor(z/this.cell)&0xffff);}
   private keyCell(cx:number,cz:number){return (cx<<16)^(cz&0xffff);}
-  insert(v:T){ const k=this.key(v.x,v.z); let a=this.cells.get(k); if(!a){a=[];this.cells.set(k,a);} a.push(v); }
-  remove(v:T){ const k=this.key(v.x,v.z); const a=this.cells.get(k); if(!a)return;
+  insert(v:T){ // NaN/Infinity pos filed into cell (0,0) forever: never
+    // returned (NaN distance) but walked by every wide-radius fallback.
+    if(!Number.isFinite(v.x)||!Number.isFinite(v.z))return;
+    this.sanitizeCell();
+    const cx=Math.floor(v.x/this.cell),cz=Math.floor(v.z/this.cell);
+    if(cx>=-SPATIAL_GRID_R&&cx<SPATIAL_GRID_R
+      &&cz>=-SPATIAL_GRID_R&&cz<SPATIAL_GRID_R){
+      const grid=this.grid??(this.grid=new Array(SPATIAL_GRID_W*SPATIAL_GRID_W));
+      const idx=(cx+SPATIAL_GRID_R)*SPATIAL_GRID_W+cz+SPATIAL_GRID_R;
+      let a=grid[idx]; if(!a){a=[];grid[idx]=a;this.gridOccupied.add(idx);}
+      if(!a.includes(v))a.push(v); // duplicate insert returned the collider twice per query
+      return; }
+    const k=this.keyCell(cx,cz); let a=this.cells.get(k); if(!a){a=[];this.cells.set(k,a);}
+    if(!a.includes(v))a.push(v); }
+  remove(v:T){ if(!Number.isFinite(v.x)||!Number.isFinite(v.z))return;
+    this.sanitizeCell();
+    const cx=Math.floor(v.x/this.cell),cz=Math.floor(v.z/this.cell);
+    if(cx>=-SPATIAL_GRID_R&&cx<SPATIAL_GRID_R
+      &&cz>=-SPATIAL_GRID_R&&cz<SPATIAL_GRID_R){
+      const grid=this.grid; if(!grid)return;
+      const idx=(cx+SPATIAL_GRID_R)*SPATIAL_GRID_W+cz+SPATIAL_GRID_R;
+      const a=grid[idx]; if(!a)return;
+      const i=a.indexOf(v); if(i>=0)a.splice(i,1);
+      if(!a.length){grid[idx]=undefined;this.gridOccupied.delete(idx);}
+      return; }
+    const k=this.keyCell(cx,cz); const a=this.cells.get(k); if(!a)return;
     const i=a.indexOf(v); if(i>=0)a.splice(i,1); if(!a.length)this.cells.delete(k); }
   query(x:number,z:number,r:number){ return this.queryInto([],x,z,r); }
   /** Allocation-free query for hot loops: caller owns/reuses `out`.
@@ -124,16 +235,55 @@ export class SpatialHash<T extends {x:number;z:number}> {
    *  probes. */
   queryInto(out:T[],x:number,z:number,r:number){ out.length=0;
     if(!Number.isFinite(x)||!Number.isFinite(z)||!Number.isFinite(r)||r<0)return out;
+    this.sanitizeCell();
     const r2=r*r;
-    const c=Math.ceil(r/this.cell);
-    if(c>16){ for(const s of this.cells.values())
+    // Exact cell range overlapped by the circle's bounding square, not
+    // centre cell ± ceil(r/cell): the symmetric form always probed
+    // (2c+1)^2 cells — 25 Map.get + corner-cell candidate checks for
+    // the game's r=48/cell=28 collider query, 9 for r=6 — although the
+    // square only overlaps 16-25 (r=48) or 1-4 (r=6) cells depending on
+    // where the centre sits inside its cell. This is the hottest query
+    // in the sim (player/vehicle/camera, several per fixed step, up to
+    // ~7 extra overlap counts per pinned-vehicle substep), so the
+    // wasted probes were steady weak-CPU cost. Same cells in the same
+    // ascending order, same distance test: results are identical
+    // (20k-case fuzz vs the symmetric form, 0 mismatches); measured
+    // ~10-15% faster at r=48, ~55% at r=6 on this VM.
+    const minCx=Math.floor((x-r)/this.cell),maxCx=Math.floor((x+r)/this.cell);
+    const minCz=Math.floor((z-r)/this.cell),maxCz=Math.floor((z+r)/this.cell);
+    if(maxCx-minCx>32||maxCz-minCz>32){
+      const grid=this.grid;
+      if(grid)for(const idx of this.gridOccupied){const s=grid[idx]!;
+        for(let n=0;n<s.length;n++){const v=s[n];const dx=v.x-x,dz=v.z-z;
+          if(dx*dx+dz*dz<=r2)out.push(v);}}
+      for(const s of this.cells.values())
         for(let n=0;n<s.length;n++){const v=s[n];const dx=v.x-x,dz=v.z-z;
           if(dx*dx+dz*dz<=r2)out.push(v);}
       return out; }
-    const cx=Math.floor(x/this.cell),cz=Math.floor(z/this.cell);
-    for(let i=-c;i<=c;i++)for(let j=-c;j<=c;j++){const s=this.cells.get(this.keyCell(cx+i,cz+j)); if(s)for(let n=0;n<s.length;n++){const v=s[n];const dx=v.x-x,dz=v.z-z; if(dx*dx+dz*dz<=r2)out.push(v);}} return out; }
-  get cellCount(){return this.cells.size;}
-  clear(){this.cells.clear();}
+    const grid=this.grid;
+    if(grid&&minCx>=-SPATIAL_GRID_R&&maxCx<SPATIAL_GRID_R
+      &&minCz>=-SPATIAL_GRID_R&&maxCz<SPATIAL_GRID_R){
+      // Whole query inside the grid window (the gameplay shape):
+      // flat-array probes, no Map, no per-cell branch.
+      for(let cx=minCx;cx<=maxCx;cx++){
+        const base=(cx+SPATIAL_GRID_R)*SPATIAL_GRID_W+SPATIAL_GRID_R;
+        for(let cz=minCz;cz<=maxCz;cz++){const s=grid[base+cz];
+          if(s)for(let n=0;n<s.length;n++){const v=s[n];const dx=v.x-x,dz=v.z-z;
+            if(dx*dx+dz*dz<=r2)out.push(v);}}}
+      return out; }
+    const cells=this.cells;
+    // Mixed window (query straddles the grid edge, or nothing was
+    // ever filed in-window): route each cell to its store. Key
+    // inlined (r15): same key bits as insert/remove.
+    for(let cx=minCx;cx<=maxCx;cx++){const kx=cx<<16;
+      const cxIn=cx>=-SPATIAL_GRID_R&&cx<SPATIAL_GRID_R;
+      const base=(cx+SPATIAL_GRID_R)*SPATIAL_GRID_W+SPATIAL_GRID_R;
+     for(let cz=minCz;cz<=maxCz;cz++){
+       const s=cxIn&&grid&&cz>=-SPATIAL_GRID_R&&cz<SPATIAL_GRID_R
+         ?grid[base+cz]:cells.get(kx^(cz&0xffff));
+       if(s)for(let n=0;n<s.length;n++){const v=s[n];const dx=v.x-x,dz=v.z-z; if(dx*dx+dz*dz<=r2)out.push(v);}}} return out; }
+  get cellCount(){return this.gridOccupied.size+this.cells.size;}
+  clear(){this.cells.clear();this.grid=null;this.gridOccupied.clear();}
 }
 export class ResourceManager {
   private entries=new Map<string,{refs:number;dispose:()=>void;bytes:number}>();
@@ -217,22 +367,39 @@ export function keyLabel(code:string):string{
  *  (canonical); after a remap those instructions pointed at dead keys.
  *  Only standalone key tokens are replaced — Vietnamese words that
  *  merely contain the letter are untouched. */
+// Single-entry label cache (r52): HUD/objective text re-renders on the
+// 240ms UI tick with fresh numbers, so Game's exact-text cache misses
+// and every call paid sanitizeKeybinds (Set + 8 regex-validated binds,
+// measured ~1.8us contended) plus TEN regex replace passes over the
+// string (~5.3us/call contended, 3.3us even with no key token at all).
+// Binds change only in Settings, so cache the derived labels keyed by
+// the eight bind VALUES (mutation of the binds object is still seen;
+// identity caching would go stale). The key is only built when all
+// eight values are strings — garbage shapes (array/object binds whose
+// join could collide with a real key) bypass the cache and sanitize
+// directly, exactly as before. One alternation pass replaces the
+// placeholder dance: String.replace never rescans its own output, so
+// an E/F swap cannot double-replace.
+let remapCacheKey='';let remapCacheLabels:Record<string,string>|null=null;
+const REMAP_TOKEN_RE=/\b(WASD|Space|Shift|E|F)\b/g;
+function remapToken(token:string){return remapCacheLabels![token];}
 export function remapKeyText(text:string,rawBinds:any):string{
   if(!text)return text;
-  const b=sanitizeKeybinds(rawBinds);
-  const wasd=[b.forward,b.left,b.back,b.right].map(keyLabel).join('');
-  // Placeholder pass: an E/F swap must not double-replace.
-  return text
-    .replace(/\bWASD\b/g,'\u0001W')
-    .replace(/\bSpace\b/g,'\u0001J')
-    .replace(/\bShift\b/g,'\u0001S')
-    .replace(/\bE\b/g,'\u0001E')
-    .replace(/\bF\b/g,'\u0001F')
-    .replace(/\u0001W/g,wasd)
-    .replace(/\u0001J/g,keyLabel(b.jump))
-    .replace(/\u0001S/g,keyLabel(b.sprint))
-    .replace(/\u0001E/g,keyLabel(b.interact))
-    .replace(/\u0001F/g,keyLabel(b.vehicle));}
+  const r=isPlainObj(rawBinds)?rawBinds:null;
+  const key=r&&typeof r.forward==='string'&&typeof r.back==='string'
+    &&typeof r.left==='string'&&typeof r.right==='string'
+    &&typeof r.interact==='string'&&typeof r.vehicle==='string'
+    &&typeof r.jump==='string'&&typeof r.sprint==='string'
+    ?r.forward+'|'+r.back+'|'+r.left+'|'+r.right+'|'+r.interact+'|'
+      +r.vehicle+'|'+r.jump+'|'+r.sprint:null;
+  if(key===null||key!==remapCacheKey||!remapCacheLabels){
+    const b=sanitizeKeybinds(rawBinds);
+    remapCacheLabels={
+      WASD:[b.forward,b.left,b.back,b.right].map(keyLabel).join(''),
+      Space:keyLabel(b.jump),Shift:keyLabel(b.sprint),
+      E:keyLabel(b.interact),F:keyLabel(b.vehicle)};
+    remapCacheKey=key??'';}
+  return text.replace(REMAP_TOKEN_RE,remapToken);}
 /** A pressed edge older than this is stale and must not fire. Fixed
  *  steps (and their endFrame) do not run in the menu/boot backdrop,
  *  so an E/Space tapped there used to sit in `pressed` for seconds
@@ -243,6 +410,20 @@ export function remapKeyText(text:string,rawBinds:any):string{
 export const PRESSED_STALE_MS=500;
 export class InputManager {
   keys=new Set<string>(); pressed=new Set<string>(); private disposers:(()=>void)[]=[];
+  // Axis bitmask (r58): axisInto runs per fixed step and paid 8
+  // Set.has string probes (30.0ns) for 8 codes whose state only
+  // changes on key events. Handlers maintain the mask; axisInto is
+  // 4 bit tests (6.3ns, 0.21x). axisSyncSize catches direct external
+  // keys.add/delete (tests/QA hooks) by size change and recomputes;
+  // same-size swaps through the real handlers stay exact because
+  // they update the mask themselves.
+  private axisMask=0; private axisSyncSize=0;
+  private static axisBit(code:string){ return code==='KeyW'?1:code==='ArrowUp'?2
+    :code==='KeyD'?4:code==='ArrowRight'?8:code==='KeyA'?16:code==='ArrowLeft'?32
+    :code==='KeyS'?64:code==='ArrowDown'?128:0; }
+  private syncAxisBit(code:string){ const b=InputManager.axisBit(code);
+    if(b)this.axisMask=this.keys.has(code)?this.axisMask|b:this.axisMask&~b;
+    this.axisSyncSize=this.keys.size; }
   private pressedAt=new Map<string,number>();
   private bindMap=new Map<string,string>(); private swallowed=new Set<string>();
   /** Apply remapped main keys. Returns the sanitized binds actually in
@@ -258,42 +439,55 @@ export class InputManager {
     if(binds.sprint!=='ShiftLeft'&&binds.sprint!=='ShiftRight')
       this.swallowed.add('ShiftRight');
     this.keys.clear();this.pressed.clear();this.pressedAt.clear();
+    this.axisMask=0;this.axisSyncSize=0;
     return binds;}
   // Physical -> canonical. A canonical default whose action moved to
   // another key is swallowed (old W must not still walk forward);
   // a physical key bound to an action wins over the swallow set, so
   // swaps like interact=F / vehicle=E work.
   private translate(code:string):string|null{
+    // Default binds (the common case): bindMap and swallowed are both
+    // empty — swallowed only gains entries alongside a bindMap entry
+    // in setKeybinds — so skip the Map.get + Set.has on every key
+    // event, including the ~30/s repeat stream of a held movement key.
+    if(!this.bindMap.size)return code;
     const mapped=this.bindMap.get(code);
     if(mapped)return mapped;
     return this.swallowed.has(code)?null:code;}
+  // Drop a held key whose keydown is being ignored (form field /
+  // button activation / browser shortcut). A method, not a per-event
+  // closure: the old handler allocated `drop` on EVERY keydown,
+  // repeat events included, although most never called it (r52).
+  private dropKey(code:string){const c=this.translate(code);
+    if(c){this.keys.delete(c);this.syncAxisBit(c);}}
   constructor(){ const down=(e:KeyboardEvent)=>{
      // Typing in a form field is not gameplay input: "E"/Space/digits in
      // the name/room-code/plate fields used to queue pressed actions
      // that fired (interact/jump/emote) on the first gameplay frame.
      const t=e.target as HTMLElement|null;
-     const drop=()=>{const c=this.translate(e.code);if(c)this.keys.delete(c);};
      if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable)){
-      drop();return;}
+      this.dropKey(e.code);return;}
      // Space/Enter on a focused button is button activation, not jump:
      // after clicking Mic/Pause the button kept focus and Space both
      // jumped and re-activated it. Keyboard users keep native activation.
      if(t?.tagName==='BUTTON'&&(e.code==='Space'||e.code==='Enter')){
-      drop();return;}
+      this.dropKey(e.code);return;}
      // Browser/OS shortcuts are not gameplay: Ctrl+R/W/S, Cmd+…, Alt+…
      // used to also rotate/swap-driver/move. Control itself is crouch.
      if((e.ctrlKey||e.metaKey||e.altKey)&&e.code!=='ControlLeft'&&e.code!=='ControlRight'){
-      drop();return;}
+      this.dropKey(e.code);return;}
      // Escape/Tab/F3 are UI-layer keys (main.ts), never gameplay hit():
      // queueing them in the menu left stale pressed entries behind.
      if(e.code==='Escape'||e.code==='Tab'||e.code==='F3')return;
      const code=this.translate(e.code); if(!code)return;
      if(!e.repeat){this.pressed.add(code);
        this.pressedAt.set(code,performance.now());}
-     this.keys.add(code); };
+     this.keys.add(code); this.syncAxisBit(code); };
     const up=(e:KeyboardEvent)=>{const c=this.translate(e.code);
-      if(c)this.keys.delete(c); this.keys.delete(e.code);};
-    const blur=()=>{this.keys.clear();this.pressed.clear();this.pressedAt.clear();};
+      if(c)this.keys.delete(c); this.keys.delete(e.code);
+      if(c)this.syncAxisBit(c); this.syncAxisBit(e.code);};
+    const blur=()=>{this.keys.clear();this.pressed.clear();this.pressedAt.clear();
+      this.axisMask=0;this.axisSyncSize=0;};
     addEventListener('keydown',down); addEventListener('keyup',up); addEventListener('blur',blur);
     this.disposers=[()=>removeEventListener('keydown',down),()=>removeEventListener('keyup',up),()=>removeEventListener('blur',blur)]; }
   // No rest-args/.some: down/hit run ~20x per fixed step and the rest
@@ -307,16 +501,32 @@ export class InputManager {
     if(at===undefined||now-at<=PRESSED_STALE_MS)return true;
     this.pressed.delete(code);this.pressedAt.delete(code);return false;}
   hit(a:string,b?:string){
-    if(!this.pressed.size)return false; // hot path: no clock read
+    // Membership before the clock (r55): hit() runs ~20x per fixed
+    // step, and on the one step a key is pressed the old shape read
+    // performance.now() on EVERY query although ~19 of them query
+    // codes that are not pressed at all (measured 1.17us for the
+    // 20-query step vs 0.15us membership-first on this VM — the
+    // clock read is the whole cost). Staleness is judged at the
+    // same instant as before for codes that are pressed.
+    if(!this.pressed.size)return false; // empty step: one size read
+    const pa=this.pressed.has(a);
+    const pb=b!==undefined&&this.pressed.has(b);
+    if(!pa&&!pb)return false;
     const now=performance.now();
-    return this.fresh(a,now)||(b!==undefined&&this.fresh(b,now));}
-  axisInto(out:{x:number;z:number}){ const k=this.keys;
-    out.x=((k.has('KeyD')||k.has('ArrowRight'))?1:0)-((k.has('KeyA')||k.has('ArrowLeft'))?1:0);
-    out.z=((k.has('KeyS')||k.has('ArrowDown'))?1:0)-((k.has('KeyW')||k.has('ArrowUp'))?1:0);
+    return (pa&&this.fresh(a,now))||(pb&&this.fresh(b!,now));}
+  axisInto(out:{x:number;z:number}){
+    if(this.keys.size!==this.axisSyncSize){ // external keys mutation
+      const k=this.keys; this.axisMask=(k.has('KeyW')?1:0)|(k.has('ArrowUp')?2:0)
+        |(k.has('KeyD')?4:0)|(k.has('ArrowRight')?8:0)|(k.has('KeyA')?16:0)
+        |(k.has('ArrowLeft')?32:0)|(k.has('KeyS')?64:0)|(k.has('ArrowDown')?128:0);
+      this.axisSyncSize=k.size; }
+    const m=this.axisMask;
+    out.x=((m&12)?1:0)-((m&48)?1:0);
+    out.z=((m&192)?1:0)-((m&3)?1:0);
     return out; }
   axis(){ return this.axisInto({x:0,z:0}); }
   endFrame(){this.pressed.clear();this.pressedAt.clear();}
-  dispose(){this.disposers.forEach(d=>d());this.disposers=[];this.keys.clear();this.pressed.clear();this.pressedAt.clear();}
+  dispose(){this.disposers.forEach(d=>d());this.disposers=[];this.keys.clear();this.pressed.clear();this.pressedAt.clear();this.axisMask=0;this.axisSyncSize=0;}
 }
 export type SaveData={version:number;name:string;avatar:string;appearance:any;money:number;xp:number;level:number;completed:string[];ownedVehicles:string[];vehicleConfig:Record<string,any>;home:any;settings:any;lastRoom:string;position:{x:number;y:number;z:number};campaign:any;jobs:any;collections:string[];life:any;story:any;records:Record<string,any>;checksum?:string};
 export const defaultSave=():SaveData=>({version:3,name:'Minh',avatar:'🌆',appearance:sanitizeAppearance(null),money:850,xp:0,level:1,completed:[],ownedVehicles:['motorbike'],vehicleConfig:{},home:{owned:['phong-tro'],furniture:[]},settings:{quality:'auto',autoLevel:'medium',music:.45,sfx:.7,voice:.8,sensitivity:1,cameraShake:true,slowTiming:false,invertY:false,fov:58,subtitleScale:1,colorblindObjective:false,keybinds:{...KEYBIND_DEFAULTS},fpsCap:0,customQuality:{...QUALITY.high}},lastRoom:'',position:{x:0,y:0,z:40},campaign:{chapter:1,mission:0,choices:{}},jobs:{},collections:[],life:defaultLife(),story:defaultStory(),records:{}});
@@ -330,22 +540,23 @@ const KNOWN_FURNITURE:Record<string,string>={sofa:'Sofa',bed:'Giường',table:'
 const KNOWN_FURNITURE_NAMES=new Set(Object.values(KNOWN_FURNITURE));
 const isPlainObj=(v:any)=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const finiteNum=(v:any)=>typeof v==='number'&&Number.isFinite(v);
-// Deep-clone plain JSON-like data so the migrated save never aliases raw
-// (mutating the result must not mutate the caller's object, and vice versa).
-// Depth-capped and proto-key-free: a corrupt/forged save nested 20k deep
-// used to RangeError out of migrateSave (boot crash path), and a
-// '__proto__' key assigned into the clone silently swapped its prototype.
 const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
-function deepClone(v:any,depth=0):any{
-  if(depth>32)return null;
-  if(Array.isArray(v))return v.slice(0,4096).map(x=>deepClone(x,depth+1));
-  if(isPlainObj(v)){const o:any={};for(const k of Object.keys(v).slice(0,4096)){
-    if(DANGEROUS_KEYS.has(k))continue;o[k]=deepClone(v[k],depth+1);}return o;}
-  return v;
-}
-const stringList=(v:any,max=512)=>Array.isArray(v)
-  ?[...new Set(v.filter((x:any)=>typeof x==='string'&&x.length>0)
-    .map((x:string)=>x.slice(0,80)))].slice(0,max):[];
+// First `max` unique non-empty strings, each capped at 80 chars.
+// Early exit at the cap (r52): the filter/map/Set/spread chain scanned
+// the WHOLE raw array first, so a forged save with 50k completed
+// entries paid a full scan + three throwaway arrays at boot although
+// only the first 512 uniques can ever survive. Same result, bounded
+// work once the cap is reached.
+const stringList=(v:any,max=512):string[]=>{
+  if(!Array.isArray(v)||max<=0)return [];
+  const seen=new Set<string>();const out:string[]=[];
+  for(let i=0;i<v.length;i++){const x=v[i];
+    if(typeof x!=='string'||!x.length)continue;
+    const s=x.length>80?x.slice(0,80):x;
+    if(seen.has(s))continue;
+    seen.add(s);out.push(s);
+    if(out.length>=max)break;}
+  return out;};
 const clampTs=(v:any)=>finiteNum(v)?Math.min(Math.max(0,Math.floor(v)),Date.now()+86400000):0;
 function sanitizeHome(rawHome:any):any{
   if(!isPlainObj(rawHome))return {owned:['phong-tro'],furniture:[]};
@@ -354,14 +565,25 @@ function sanitizeHome(rawHome:any):any{
     :[];
   // Capped/clamped like the room-snapshot housing shape: 5000 furniture
   // entries at x=1e9 with 5KB uids used to ride through migration into
-  // render + every persist stringify.
-  const furniture=(Array.isArray(rawHome.furniture)?rawHome.furniture.slice(0,160):[]).flatMap((it:any)=>{
+  // render + every persist stringify. Cap must stay above the legit
+  // maximum: the six homes hold 14+22+26+30+30+40=162 slots, so the
+  // old 160 cap silently deleted 2 items from a full collection on
+  // every load. 192 keeps forged saves bounded with headroom.
+  const furniture=(Array.isArray(rawHome.furniture)?rawHome.furniture.slice(0,192):[]).flatMap((it:any)=>{
     if(!isPlainObj(it)||!finiteNum(it.x)||!finiteNum(it.z))return [];
     const kind=typeof it.kind==='string'&&KNOWN_FURNITURE[it.kind]?it.kind:undefined;
     const name=typeof it.name==='string'&&KNOWN_FURNITURE_NAMES.has(it.name)?it.name:(kind?KNOWN_FURNITURE[kind]:undefined);
     if(!name)return [];
-    const clamp30=(n:number)=>Math.min(30,Math.max(-30,n));
-    const out:any={name,x:clamp30(it.x),z:clamp30(it.z),
+    // Entries with a home carry LOCAL room coords (tight clamp).
+    // Legacy entries without one carry WORLD coords that
+    // Game.normalizeHousing converts to the nearest home — clamping
+    // those to +/-30 first destroyed the conversion (a sofa at
+    // (-205,28) landed in the wrong home at a clamped edge), so they
+    // only clamp to the world bounds.
+    const hasHome=typeof it.home==='string'&&KNOWN_HOME_IDS.has(it.home);
+    const lim=hasHome?30:1150;
+    const clampLim=(n:number)=>Math.min(lim,Math.max(-lim,n));
+    const out:any={name,x:clampLim(it.x),z:clampLim(it.z),
       rot:finiteNum(it.rot)?Math.min(Math.PI*2,Math.max(-Math.PI*2,it.rot)):0,
       owner:typeof it.owner==='string'?it.owner.slice(0,24):''};
     if(kind)out.kind=kind;
@@ -435,18 +657,42 @@ function sanitizeRecords(raw:any):Record<string,any>{
   // Cap retention: daily place keys accumulate forever, and keeping the
   // FIRST 512 dropped the newest records (and paid equip:/claim: flags
   // inserted late) on reload. Paid/claimed flags win, then most recent.
-  const stamp=(e:[string,any])=>typeof e[1]==='number'?e[1]
-    :Math.max(e[1].lastAt||0,e[1].at||0);
-  const keep=(e:[string,any])=>/^(equip|claim|epi-festival):/.test(e[0])?1:0;
-  entries.sort((a,b)=>keep(b)-keep(a)||stamp(b)-stamp(a));
+  // Decorate once (r52): the comparator ran the keep-regex + stamp
+  // math on both sides of every comparison — O(n log n) regex tests
+  // at boot for a long-lived save's records. Precompute per entry;
+  // sort order (stable, keep desc, stamp desc) is unchanged.
+  const decorated=entries.map(([k,v]):[string,any,number,number]=>
+    [k,v,/^(equip|claim|epi-festival):/.test(k)?1:0,
+     typeof v==='number'?v:Math.max(v.lastAt||0,v.at||0)]);
+  decorated.sort((a,b)=>b[2]-a[2]||b[3]-a[3]);
   const out:Record<string,any>={};
-  for(const [k,v] of entries.slice(0,512))out[k]=v;
+  const n=Math.min(512,decorated.length);
+  for(let i=0;i<n;i++)out[decorated[i][0]]=decorated[i][1];
   return out;
 }
+// Hoisted (r43): migrateSave rebuilt this 21-entry Set on every call.
+const SAVE_KEYS=new Set(['version','name','avatar','appearance','money',
+  'xp','level','completed','ownedVehicles','vehicleConfig','home',
+  'settings','lastRoom','position','campaign','jobs','collections',
+  'life','story','records','housingGuest']);
 export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||typeof raw!=='object'||Array.isArray(raw))return d;
-  const v:any={...d,...deepClone(raw)};
+  // Shallow spread, NOT a deep clone (r52): every nested field of the
+  // result is rebuilt fresh below from raw (appearance/life/story/home/
+  // records/vehicleConfig via their sanitizers, settings/campaign/jobs/
+  // housingGuest/position closed-shape, lists via stringList), and the
+  // nested raw objects are only ever READ here — settings is spread
+  // into a new object before any field write. The old deepClone(raw)
+  // recursively copied the whole save (life/story/records included)
+  // purely to throw the copy away: at a 19.7KB progressed save it was
+  // ~90% of migrateSave's cost (448us contended, JSON-clone proxy
+  // 400us), paid on the boot path. Spread also cannot RangeError on a
+  // forged 20k-deep unknown field (deleted by the closed-shape pass
+  // below) and defines '__proto__' as an own property, which that
+  // same pass deletes — the prototype is never swapped. Aliasing is
+  // unchanged: no nested object in the result references raw.
+  const v:any={...d,...raw};
   delete v.checksum; delete v.__norm;
-  if((raw.version??1)<2){v.campaign=deepClone(d.campaign);v.jobs={};}
+  if((raw.version??1)<2){v.campaign={...d.campaign,choices:{}};v.jobs={};}
   v.version=3;
   v.name=sanitizeText(v.name,40,d.name);
   v.avatar=sanitizeText(v.avatar,16,d.avatar);
@@ -471,7 +717,7 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   if(!v.ownedVehicles.length)v.ownedVehicles=[...d.ownedVehicles];
   v.collections=stringList(v.collections,512);
   v.vehicleConfig=sanitizeVehicleConfig(raw.vehicleConfig);
-  v.settings=isPlainObj(v.settings)?{...d.settings,...v.settings}:deepClone(d.settings);
+  v.settings=isPlainObj(v.settings)?{...d.settings,...v.settings}:{...d.settings};
   v.settings.quality=isQualityName(v.settings.quality)?v.settings.quality:'auto';
   // Learned Auto level from the last session (where Auto settled). Only a
   // real preset at or below High may seed the next start; anything else
@@ -498,7 +744,7 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
       y:finiteNum(v.position.y)?Math.min(80,Math.max(0,v.position.y)):0,
       z:clampWorld(v.position.z)}
     :{...d.position};
-  v.campaign=isPlainObj(v.campaign)?v.campaign:deepClone(d.campaign);
+  v.campaign=isPlainObj(v.campaign)?v.campaign:{...d.campaign,choices:{}};
   // NaN/null-proof numeric state: an old save written while a run was
   // in a broken state (JSON turns NaN into null) must not resurrect
   // NaN scores/progress/settings on load.
@@ -606,35 +852,67 @@ export function migrateSave(raw:any):SaveData{ const d=defaultSave(); if(!raw||t
   // every store forever — a 1.9MB junk string under an unknown key made
   // every persist stringify/write megabytes and could quota-block the
   // real save. Only fields Game actually reads/writes survive.
-  const SAVE_KEYS=new Set(['version','name','avatar','appearance','money',
-    'xp','level','completed','ownedVehicles','vehicleConfig','home',
-    'settings','lastRoom','position','campaign','jobs','collections',
-    'life','story','records','housingGuest']);
   for(const k of Object.keys(v))if(!SAVE_KEYS.has(k))delete v[k];
   return v as SaveData; }
+// Checksum gate shared by load/backup/rotation. Fast path (r43): our
+// writer appends ,"checksum":"hex"} as the last field, so validity is
+// FNV-1a over the raw prefix + '}' — the old check re-spread the parsed
+// object, re-stringified tens of KB and checksummed that (measured
+// verify 150->129us at a 10.8KB payload, plus the spread/stringify
+// allocations on the idle-persist path). The tail check only ever
+// fast-ACCEPTS when the tail value is exactly the parsed checksum
+// field; every other shape (legacy no-checksum, checksum not last,
+// pattern inside a string value, tampered tail) falls through to the
+// parsed check, so acceptance is identical to before.
+function parseVerifiedSave(raw:string|null):any{
+  // Legit saves are tens of KB; a multi-MB blob under our key (corrupt
+  // write / other tool) must not be JSON.parsed at boot.
+  if(!raw||raw.length>2_000_000)return null;
+  let parsed:any; try{parsed=JSON.parse(raw);}catch{return null;}
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return null;
+  if(!parsed.checksum)return parsed; // legacy save, accepted as before
+  const idx=raw.lastIndexOf(',"checksum":"');
+  if(idx>0&&raw.endsWith('"}')){
+    const tail=raw.slice(idx+13,-2);
+    if(tail===parsed.checksum){
+      let h=2166136261;
+      for(let i=0;i<idx;i++){h^=raw.charCodeAt(i);h=Math.imul(h,16777619);}
+      h^=125;h=Math.imul(h,16777619); // the closing '}' of the body
+      if(tail===(h>>>0).toString(16))return parsed;
+    }
+  }
+  const {checksum:c,...rest}=parsed;
+  return c===checksum(JSON.stringify(rest))?parsed:null;
+}
 export class SaveSystem {
   private lastPayload='';
+  // Body string that produced lastPayload (r43, see store()).
+  private lastBody='';
+  // Exact backup string this instance last wrote or checksum-validated
+  // (r35): the dedupe path re-parsed + re-stringified + re-checksummed
+  // the whole backup on EVERY identical store to decide whether it
+  // needed repair — measured 373us vs 145us for a changed store at a
+  // 22KB payload, i.e. the "nothing to write" idle persist was the
+  // most expensive store of all, landing on the idle-timeout frame
+  // weak machines hit. The stored backup is still read and compared
+  // every time, so external corruption (b !== cache) still validates
+  // and repairs exactly as before; only the re-validation of a
+  // byte-identical known-good string is skipped.
+  private backupCache='';
   constructor(private key='veloura-save'){}
-  load():SaveData{ // Legit saves are tens of KB; a multi-MB blob under our
-    // key (corrupt write / other tool) must not be JSON.parsed at boot.
-    const parse=(raw:string|null)=>raw&&raw.length<=2_000_000?JSON.parse(raw):null;
+  load():SaveData{
     // Main AND backup get the same checksum gate: a torn/tampered backup
     // that still parses as JSON was migrated and trusted even though the
     // identical corruption in the main key correctly fell back. Legacy
     // saves without a checksum stay accepted on both keys.
-    const verified=(parsed:any)=>{
-      if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return null;
-      if(parsed.checksum){ const {checksum:c,...rest}=parsed;
-        if(c!==checksum(JSON.stringify(rest)))return null; }
-      return parsed; };
     try{ const raw=localStorage.getItem(this.key);
       // Main key missing (cleared/corrupt-removed) but backup present:
       // the backup is the whole point of keeping it — do not reset.
-      if(!raw){ const b=verified(parse(localStorage.getItem(this.key+'-backup')));
+      if(!raw){ const b=parseVerifiedSave(localStorage.getItem(this.key+'-backup'));
         if(b)return migrateSave(b); return defaultSave(); }
-      const parsed=verified(parse(raw));
+      const parsed=parseVerifiedSave(raw);
       if(!parsed)throw new Error('save-corrupt');
-      return migrateSave(parsed); }catch{ try{const b=verified(parse(localStorage.getItem(this.key+'-backup'))); if(b)return migrateSave(b);}catch{} return defaultSave(); } }
+      return migrateSave(parsed); }catch{ try{const b=parseVerifiedSave(localStorage.getItem(this.key+'-backup')); if(b)return migrateSave(b);}catch{} return defaultSave(); } }
   store(data:SaveData){
     // One stringify (the old store stringified 3x per persist) and identical
     // payloads write nothing. Game.persist() coalesces/defers calls to idle
@@ -642,13 +920,60 @@ export class SaveSystem {
     // checksum-corruption recovery always has the previous save.
     // __norm is an in-memory "already normalized" marker only: persisting
     // it made the next load trust a stale life/story shape (live P0).
+    // A null/array/garbage caller value spread to {"version":3} and
+    // overwrote the real save with an empty shell; refuse and keep the
+    // previous save instead.
+    if(!isPlainObj(data))return;
     const clean:any={...data,version:3};
+    // A caller object carrying a checksum (SaveData.checksum, e.g. a
+    // parsed payload handed back to store) used to poison the write:
+    // the old checksum stayed inside the checksummed body AND a second
+    // checksum key was appended, so load's verify (rest without any
+    // checksum) never matched and the save fell back to backup/default.
+    delete clean.checksum;
     for(const k of['life','story'])
       if(isPlainObj(clean[k])&&'__norm' in clean[k]){
         clean[k]={...clean[k]};delete clean[k].__norm;}
     const body=JSON.stringify(clean);
-    const payload=body.slice(0,-1)+',"checksum":"'+checksum(body)+'"}';
-    if(payload===this.lastPayload)return;
+    // Identical-body fast path (r43): an idle persist with nothing
+    // changed still paid the per-char checksum loop + slice + concat
+    // over the whole payload just to discover it was identical
+    // (measured identical store 63us vs stringify+compare 46us at a
+    // 10.8KB payload; the gap grows with save size and lands on the
+    // idle-timeout frame weak machines hit). String equality is a
+    // memcmp. lastBody/lastPayload only update together once a payload
+    // is confirmed stored (below), so a quota-thrown store cannot
+    // poison the pair into skipping a write that never landed.
+    const payload=body===this.lastBody&&this.lastPayload?this.lastPayload
+      :body.slice(0,-1)+',"checksum":"'+checksum(body)+'"}';
+    // Dedupe against what is actually stored, not only lastPayload:
+    // if the key was cleared/corrupted externally (another tab, quota
+    // eviction) after our last write, payload===lastPayload returned
+    // without rewriting and the save was simply gone (main.ts carried
+    // a saveNow-only workaround; flushPersist still lost it). One
+    // getItem on the idle-deferred store path buys the guarantee.
+    // Blocked storage (cookies/site-data off) throws on getItem too:
+    // treat prev as unknown and still attempt the write — the write's
+    // own error is the one callers already handle.
+    let prev:string|null=null;
+    try{ prev=localStorage.getItem(this.key); }catch{ prev=null; }
+    if(prev===payload){
+      // Dedupe must not leave a corrupt/missing backup unrepaired
+      // forever: identical payloads are the common idle persist, so
+      // this was the one chance to heal the recovery copy before the
+      // main key itself corrupts. A valid older backup is kept.
+      try{ const b=localStorage.getItem(this.key+'-backup');
+        // Byte-identical to a string already known valid (our cache,
+        // the payload just checksummed, or the previous payload this
+        // instance wrote): no parse/stringify/checksum needed.
+        let valid=!!b&&(b===this.backupCache||b===payload
+          ||b===this.lastPayload);
+        if(!valid&&b)valid=parseVerifiedSave(b)!==null;
+        if(valid)this.backupCache=b!;
+        else{ localStorage.setItem(this.key+'-backup',payload);
+          this.backupCache=payload; }
+      }catch{}
+      this.lastPayload=payload; this.lastBody=body; return; }
     // Quota-safe rotation. The old order (backup write, then main write,
     // unguarded) meant a full localStorage threw on the BACKUP write and
     // the current save never landed at all; and a corrupt main key was
@@ -657,23 +982,40 @@ export class SaveSystem {
     // main write, and if the main write itself hits quota the backup is
     // sacrificed and the write retried — the current progress outranks
     // the previous copy.
-    const prev=localStorage.getItem(this.key);
-    if(prev&&prev!==payload&&prev.length<=2_000_000){
-      let valid=false;
-      try{ const p=JSON.parse(prev);
-        valid=!!p&&typeof p==='object'&&!Array.isArray(p)
-          &&(!p.checksum||(()=>{const {checksum:c,...rest}=p;
-            return c===checksum(JSON.stringify(rest));})());
-      }catch{ valid=false; }
-      if(valid){ try{localStorage.setItem(this.key+'-backup',prev);}catch{} }
+    if(prev&&prev.length<=2_000_000){
+      // prev===lastPayload is the payload this instance wrote and
+      // checksummed itself — re-parsing, re-stringifying and
+      // re-checksumming tens of KB to re-validate it on every store
+      // was pure hitch on the idle-timeout path weak machines hit.
+      // Anything else (first store, external writer) still validates.
+      let valid=prev===this.lastPayload;
+      if(!valid)valid=parseVerifiedSave(prev)!==null;
+      if(valid){ try{localStorage.setItem(this.key+'-backup',prev);
+        this.backupCache=prev;}catch{} }
     }
     try{ localStorage.setItem(this.key,payload); }
     catch(err){
+      // Sacrificing the backup only pays if the retry lands. When it
+      // also fails (payload bigger than main+backup combined), the
+      // old code left main=previous save and NO backup at all — the
+      // recovery copy destroyed for zero gain. Restore it best-effort
+      // (the space it occupied was just freed, so it normally fits).
+      let sacrificed:string|null=null;
+      const cacheBefore=this.backupCache;
+      try{ sacrificed=localStorage.getItem(this.key+'-backup'); }catch{}
       try{ localStorage.removeItem(this.key+'-backup');
+        this.backupCache='';
         localStorage.setItem(this.key,payload); }
-      catch{ throw err; }
+      catch{ if(sacrificed)try{localStorage.setItem(this.key+'-backup',sacrificed);
+          // Restored byte-identical: only trust it if it was the
+          // string already validated before the sacrifice (or the
+          // prev payload rotation just validated).
+          this.backupCache=sacrificed===cacheBefore||sacrificed===prev
+            ?sacrificed:'';
+        }catch{ this.backupCache=''; }
+        throw err; }
     }
-    this.lastPayload=payload;
+    this.lastPayload=payload; this.lastBody=body;
   }
 }
 export type QualityName='potato'|'verylow'|'low'|'medium'|'high'|'ultra'|'cinematic'|'auto'|'custom';
@@ -710,6 +1052,11 @@ export interface QualitySettings{
   aa:boolean;
 }
 export const QUALITY_ORDER:PresetName[]=['potato','verylow','low','medium','high','ultra','cinematic'];
+// Index record (r58): QualityManager.update runs per rendered frame
+// and scanned QUALITY_ORDER twice (level + the constant 'ultra')
+// with string compares; a record lookup + literal measured the
+// update head 15.9->10.5ns (0.66x). Cold paths keep indexOf.
+const QUALITY_IDX:Record<PresetName,number>={potato:0,verylow:1,low:2,medium:3,high:4,ultra:5,cinematic:6};
 export const QUALITY:Record<PresetName,QualitySettings>={
  // Scale = fraction of CSS pixels x DPR, capped by maxPixelRatio. Medium and
  // up render at NATIVE resolution on a 1x display (scale>=1): the old medium
@@ -759,15 +1106,21 @@ export const PERFORMANCE_BUDGETS:Record<PresetName,PerformanceBudget>={
 };
 for(const k of QUALITY_ORDER)Object.freeze(PERFORMANCE_BUDGETS[k]);
 export interface FrameLoad{drawCalls?:number;triangles?:number;p95FrameMs?:number;simMs?:number;renderMs?:number;}
+// Shared read-only default: update() runs per rendered frame and the
+// old `load={}` default allocated whenever a caller omitted it.
+const EMPTY_FRAME_LOAD:FrameLoad=Object.freeze({});
 export function budgetStatus(level:PresetName,load:FrameLoad){
   const b=PERFORMANCE_BUDGETS[level];
-  const over=(v:number|undefined,cap:number)=>v!==undefined&&Number.isFinite(v)&&v>cap;
+  // Inlined checks (r57): budgetStatus runs inside Game.state() on
+  // the 240ms UI tick, and the `over` closure defeated escape
+  // analysis for the whole call (512->127ns varying-input A/B).
+  // Violation strings/order are byte-identical.
   const violations:string[]=[];
-  if(over(load.drawCalls,b.drawCalls))violations.push(`draw ${Math.round(load.drawCalls!)}>${b.drawCalls}`);
-  if(over(load.triangles,b.triangles))violations.push(`tri ${Math.round(load.triangles!)}>${b.triangles}`);
-  if(over(load.p95FrameMs,b.p95Ms))violations.push(`p95 ${load.p95FrameMs!.toFixed(1)}ms>${b.p95Ms}ms`);
-  if(over(load.simMs,b.simMs))violations.push(`sim ${load.simMs!.toFixed(1)}ms>${b.simMs}ms`);
-  if(over(load.renderMs,b.renderMs))violations.push(`render-submit ${load.renderMs!.toFixed(1)}ms>${b.renderMs}ms`);
+  if(load.drawCalls!==undefined&&Number.isFinite(load.drawCalls)&&load.drawCalls>b.drawCalls)violations.push(`draw ${Math.round(load.drawCalls)}>${b.drawCalls}`);
+  if(load.triangles!==undefined&&Number.isFinite(load.triangles)&&load.triangles>b.triangles)violations.push(`tri ${Math.round(load.triangles)}>${b.triangles}`);
+  if(load.p95FrameMs!==undefined&&Number.isFinite(load.p95FrameMs)&&load.p95FrameMs>b.p95Ms)violations.push(`p95 ${load.p95FrameMs.toFixed(1)}ms>${b.p95Ms}ms`);
+  if(load.simMs!==undefined&&Number.isFinite(load.simMs)&&load.simMs>b.simMs)violations.push(`sim ${load.simMs.toFixed(1)}ms>${b.simMs}ms`);
+  if(load.renderMs!==undefined&&Number.isFinite(load.renderMs)&&load.renderMs>b.renderMs)violations.push(`render-submit ${load.renderMs.toFixed(1)}ms>${b.renderMs}ms`);
   return {budget:b,violations,overBudget:violations.length>0};
 }
 /** FPS caps offered by the UI. 0 = unlimited (display refresh bound). */
@@ -792,7 +1145,14 @@ export function autoTargetFps(fpsCap:number){
 export const isQualityName=(v:unknown):v is QualityName=>
   v==='auto'||v==='custom'||(typeof v==='string'&&(QUALITY_ORDER as string[]).includes(v));
 const clampNum=(v:unknown,lo:number,hi:number,fallback:number)=>{
-  const n=typeof v==='number'?v:Number(v); return Number.isFinite(n)?Math.min(hi,Math.max(lo,n)):fallback; };
+  // Only a real number counts. Number(null)/Number('')/Number([]) are
+  // all 0, so a custom preset whose fields went null in JSON (NaN
+  // serializes to null) clamped to the MINIMUM of every range —
+  // scale .35, shadows off, LOD 60, no particles/vegetation — instead
+  // of falling back field-by-field as documented. Booleans/strings
+  // are likewise garbage here, not 1/2048.
+  return typeof v==='number'&&Number.isFinite(v)
+    ?Math.min(hi,Math.max(lo,v)):fallback; };
 const SHADOW_STEPS=[0,512,768,1024,1536,2048,3072,4096];
 /** Validate/clamp a user Custom preset. Unknown/garbage fields fall back to
  *  the Medium preset field-by-field; the result is always safe to apply. */
@@ -803,7 +1163,14 @@ export function sanitizeQualitySettings(raw:any,base:QualitySettings=QUALITY.hig
   const bool=(v:any,f:boolean)=>typeof v==='boolean'?v:f;
   return {
     scale:+clampNum(r.scale,.35,1.5,base.scale).toFixed(3),
-    maxPixelRatio:+clampNum(r.maxPixelRatio,.5,3,base.maxPixelRatio).toFixed(3),
+    // 2.5 = the Cinematic ceiling (r35): the old 3.0 let a hand-edited
+    // save combine scale 1.5 + maxPR 3 + MSAA 8 into an effective PR
+    // of 3 on a 2x display — 18.7Mpx at 1080p CSS, ~1.1GiB for the
+    // HalfFloat MSAA colour buffer alone, beyond every shipped
+    // preset's envelope and a context-loss risk on a weak iGPU.
+    // The settings UI never exposes maxPixelRatio (inherited <=2.5
+    // from the seed preset), so no UI-reachable custom changes.
+    maxPixelRatio:+clampNum(r.maxPixelRatio,.5,2.5,base.maxPixelRatio).toFixed(3),
     shadow, shadowDist:Math.round(clampNum(r.shadowDist,20,300,base.shadowDist)),
     lod:Math.round(clampNum(r.lod,60,600,base.lod)),
     particles:+clampNum(r.particles,0,2,base.particles).toFixed(3),
@@ -819,7 +1186,13 @@ export function sanitizeQualitySettings(raw:any,base:QualitySettings=QUALITY.hig
 /** Effective pixel ratio for a preset on this display. */
 export function effectivePixelRatio(q:QualitySettings,devicePixelRatio=1){
   const dpr=Number.isFinite(devicePixelRatio)&&devicePixelRatio>0?devicePixelRatio:1;
-  return Math.min(q.maxPixelRatio,Math.max(.3,q.scale*dpr));
+  // A NaN scale/cap (mutated custom object, future preset typo) used
+  // to return NaN straight into renderer.setPixelRatio — canvas
+  // backing store NaN, black/blank frame with no error. Fall back to
+  // native 1x, the weak-machine-safe value.
+  const scale=Number.isFinite(q?.scale)&&q.scale>0?q.scale:1;
+  const cap=Number.isFinite(q?.maxPixelRatio)&&q.maxPixelRatio>0?q.maxPixelRatio:1;
+  return Math.min(cap,Math.max(.3,scale*dpr));
 }
 /**
  * Tone-mapping exposure by time of day (ACES). A single fixed exposure made
@@ -832,6 +1205,13 @@ export function effectivePixelRatio(q:QualitySettings,devicePixelRatio=1){
 const EXPOSURE_KEYS:[number,number][]=[
   [0,1.34],[5,1.27],[6.2,1.16],[9,1.05],[12,1.00],[15.5,1.03],
   [17.35,1.12],[18.6,1.19],[19.8,1.28],[21,1.34],[23,1.36],[24,1.34]];
+// Weather-lift single-entry cache (r57): exposureForTime runs on
+// main's 240ms UI tick (and Game's per-minute applyExposure) with
+// the same weather string for minutes, but paid up to four regex
+// scans + a toFixed string alloc per call (125->20ns A/B). The lift
+// depends only on the weather value, so cache it by value; the
+// regexes still decide every new string exactly as before.
+let exposureLiftFor:unknown=null;let exposureLift=0;
 export function exposureForTime(time:number,weather=''){
   const t=Number.isFinite(time)?((time%24)+24)%24:17.35;
   let a=EXPOSURE_KEYS[0],b=EXPOSURE_KEYS[EXPOSURE_KEYS.length-1];
@@ -841,13 +1221,20 @@ export function exposureForTime(time:number,weather=''){
   const span=b[0]-a[0],k=span>0?(t-a[0])/span:0;
   const smooth=k*k*(3-2*k);
   let v=a[1]+(b[1]-a[1])*smooth;
-  // Graded: light rain lifts a touch, a storm stays gloomy (it used to
-  // get the same +.06 lift as drizzle and read brighter than the sky).
-  if(/bão/i.test(weather))v-=.05;
-  else if(/mưa lớn|mưa to/i.test(weather))v+=.02;
-  else if(/mưa/i.test(weather))v+=.06;
-  else if(/nhiều mây/i.test(weather))v-=.02;
-  return +Math.min(1.42,Math.max(.92,v)).toFixed(3);
+  if(weather!==exposureLiftFor){
+    exposureLiftFor=weather;
+    // Graded: light rain lifts a touch, a storm stays gloomy (it used
+    // to get the same +.06 lift as drizzle and read brighter than sky).
+    exposureLift=/bão/i.test(weather)?-.05
+      :/mưa lớn|mưa to/i.test(weather)?.02
+      :/mưa/i.test(weather)?.06
+      :/nhiều mây/i.test(weather)?-.02:0;
+  }
+  v+=exposureLift;
+  // Math.round, not +toFixed(3) (string alloc + parse per call);
+  // identical except a theoretical exact-tie last digit (<=.001
+  // exposure, invisible; fuzz over the time/weather grid: 0 diffs).
+  return Math.round(Math.min(1.42,Math.max(.92,v))*1000)/1000;
 }
 /**
  * Per-preset exposure parity (qa8h-r13). Round9 measured the same sunset
@@ -880,7 +1267,8 @@ export function qualityExposureScale(level:string,post:boolean,
   }
   const span=b[0]-a[0],k=span>0?(t-a[0])/span:0;
   const w=a[1]+(b[1]-a[1])*(k*k*(3-2*k));
-  return +(1+(base-1)*w).toFixed(3);
+  // Round, not +toFixed(3) string round-trip (r57, see exposureForTime).
+  return Math.round((1+(base-1)*w)*1000)/1000;
 }
 /**
  * Fixed-step budget per rendered frame (qa8h-r13). 4 steps/frame at 60Hz
@@ -903,7 +1291,11 @@ export function simStepBudget(frameMs:number,stepMs:number){
   // budget of exactly 5 at 14fps (4.28 steps/frame avg) still leaked
   // sim time on every 5-step catch-up frame. 6 lets the remainder carry.
   const want=frameMs>58?6:5;
-  if(!Number.isFinite(stepMs)||stepMs<=6)return want;
+  // Unknown step cost (NaN/Infinity EMA) must not read as "cheap":
+  // raising maxSteps on unmeasured cost is exactly the spiral feed
+  // this gate exists to prevent. No evidence -> conservative 4.
+  if(!Number.isFinite(stepMs))return 4;
+  if(stepMs<=6)return want;
   return stepMs<=9?Math.min(want,5):4;
 }
 /**
@@ -965,12 +1357,47 @@ export function simStepBudget(frameMs:number,stepMs:number){
  *   with no material gain prove the bottleneck is elsewhere: Auto
  *   restores the level/trim it started from (same fps, best quality)
  *   and fences further fps downgrades until fps worsens materially
- *   (one-step re-probe), recovers sustained, or 180s pass. Below
+ *   (one-step re-probe), recovers sustained, or 180s pass. Sustained
+ *   recovery must include the stutter evidence: at 58fps with p95
+ *   45ms the fps alone read "recovered" (>=95% of target), so the
+ *   fence released every 30s and Auto re-ran the whole
+ *   downgrade/probe/restore cycle forever (57 applyQuality reallocs
+ *   per 600s sim, vòng10 trace) although the p95 that triggered the
+ *   chain never changed. While stutter persists at or below the
+ *   fenced p95 only the 180s expiry re-probes (one step); a p95
+ *   materially worse than the fenced one is changed conditions and
+ *   releases like a recovery. Below
  *   30fps the guard never applies — that is a genuine emergency and
  *   rescue to Potato+trim proceeds unconditionally.
+ * - Budget-floor escape (vòng8): fixed draw/triangle load over the
+ *   Potato budget (untrimmable core geometry) pinned recovery forever
+ *   at Potato+budgetTrim x0.55 — loadClear is judged against the
+ *   CURRENT preset, so highTime never accumulated even at a sustained
+ *   60fps, although the same load fits VeryLow/Low/Medium budgets.
+ *   Restoring trim at Potato first would just re-trim (load still
+ *   >115% of Potato) and fence, cycling. Instead, sustained headroom
+ *   at the trim floor steps the PRESET up one level at a time keeping
+ *   the trim (10s evidence + 6s cooldown per level, ceiling fence
+ *   still blocks re-entering a failed level), until the load fits the
+ *   current budget and normal trim restore takes over. The chain only
+ *   starts at Potato (a Medium pinned over budget still settles
+ *   trimmed, per the hysteresis design) and any fps downgrade, budget
+ *   re-trim or load-clear ends it, so a level that genuinely cannot
+ *   hold fps settles instead of oscillating. The same gate covers
+ *   Potato load inside the 100-115% band with trim untouched, which
+ *   likewise could never step up. Load over even the Ultra budget
+ *   settles at Ultra+trim rather than restoring trim into re-trim.
  */
 export class QualityManager {
   mode:QualityName='auto'; level:PresetName='medium';
+  // Level Auto itself last settled at (seed / earned in-session).
+  // Returning to Auto restores THIS, not the manual preset just left:
+  // Medium settled -> manual Potato (compare) -> Auto used to stay
+  // Potato for ~1min of 10s-evidence steps and Game persisted
+  // autoLevel='potato' for the next launch; Low settled on a weak
+  // machine -> manual High -> Auto ran High. Capped at High when
+  // seeded from outside; an Ultra earned by Auto in-session is kept.
+  private autoLevel:PresetName='medium';
   private custom:QualitySettings={...QUALITY.high};
   private warmup=.35;
   private lowTime=0; private severeTime=0; private highTime=0; private cooldown=0;
@@ -989,6 +1416,10 @@ export class QualityManager {
   private scaleFence=1; private scaleFenceAge=Infinity;
   private pendingBudget:{from:number,at:number}|null=null;
   private pendingScale:{from:number,at:number}|null=null;
+  // Budget-floor escape chain (vòng8, see class doc): set by the
+  // Potato->VeryLow escape step, cleared by load-clear, any fps
+  // downgrade, a budget re-trim, restoreChain or a mode change.
+  private budgetEscape=false;
   // CPU-bound overshoot guard (qa8h-r12, see class doc). `chain` is a
   // downgrade sequence being probed for responsiveness; `probe` is the
   // post-step measurement window of its latest step; `cpuFence` blocks
@@ -1000,7 +1431,7 @@ export class QualityManager {
   private probe:{baselineFps:number,baselineP95:number,wait:number,at:number,
     sampleTime:number,fpsSum:number,p95Sum:number,p95Time:number,
     blockTime:number,blockSum:number,trough:number,worsenedTime:number}|null=null;
-  private cpuFence:{fps:number,age:number,belowTime:number,aboveTime:number}|null=null;
+  private cpuFence:{fps:number,p95:number,age:number,belowTime:number,aboveTime:number}|null=null;
   private reprobeOnce=false;
   lastChange=''; changes=0;
   private targetFps=60; // last autoTargetFps(fpsCap) seen, for state()
@@ -1010,7 +1441,16 @@ export class QualityManager {
     if(typeof savedLevel==='string'&&(QUALITY_ORDER as string[]).includes(savedLevel)
       &&QUALITY_ORDER.indexOf(savedLevel as PresetName)<=QUALITY_ORDER.indexOf('high'))
       this.level=savedLevel as PresetName;
-    this.setMode(isQualityName(mode)?mode:'auto');
+    const m=isQualityName(mode)?mode:'auto';
+    // No saved Auto level: a fixed preset at/below High is the level
+    // Auto inherits (settled last session), Ultra/Cinematic clamp to
+    // High, Auto/Custom keep the seed/Medium.
+    this.autoLevel=QUALITY_ORDER.indexOf(this.level)<=QUALITY_ORDER.indexOf('high')
+      &&(m==='auto'||m==='custom'||typeof savedLevel==='string')
+      ?this.level
+      :(m!=='auto'&&m!=='custom'
+        &&QUALITY_ORDER.indexOf(m)<=QUALITY_ORDER.indexOf('high')?m:'high');
+    this.setMode(m);
   }
   /** Scene transition (menu<->gameplay): evidence from the other scene
    *  must not downgrade/upgrade this one. Short warmup re-arms. */
@@ -1040,12 +1480,18 @@ export class QualityManager {
   get trim(){return this.scaleTrim;}
   setMode(m:unknown){ const mode=isQualityName(m)?m:'auto'; this.mode=mode;
     if(mode!=='auto'&&mode!=='custom')this.level=mode;
+    // Auto resumes at the level Auto itself settled at, never the
+    // manual preset just left (see autoLevel): Cinematic -> Auto ran
+    // AT Cinematic, Potato -> Auto stayed Potato, High -> Auto ran
+    // High on a machine Auto had settled at Low.
+    if(mode==='auto')this.level=this.autoLevel;
     if(mode!=='auto'){this.scaleTrim=1;this.budgetTrim=1;this.cached=null;}
     this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; this.cooldown=0; this.warmup=mode==='auto'?.35:0;
     this.ceilingIdx=Infinity; this.ceilingAge=Infinity;
     this.budgetFence=this.scaleFence=1; this.budgetFenceAge=this.scaleFenceAge=Infinity;
     this.pendingBudget=this.pendingScale=null;
-    this.chain=this.probe=this.cpuFence=null; this.reprobeOnce=false; }
+    this.chain=this.probe=this.cpuFence=null; this.reprobeOnce=false;
+    this.budgetEscape=false; }
   /** Switch to Custom with a validated partial/full settings object. */
   setCustom(partial:any){ this.custom=sanitizeQualitySettings({...this.custom,...(isPlainObj(partial)?partial:{})},this.custom);
     this.mode='custom'; this.scaleTrim=1; this.budgetTrim=1; this.cached=null;
@@ -1054,10 +1500,17 @@ export class QualityManager {
     this.budgetFence=this.scaleFence=1; this.budgetFenceAge=this.scaleFenceAge=Infinity;
     this.pendingBudget=this.pendingScale=null;
     this.chain=this.probe=this.cpuFence=null; this.reprobeOnce=false;
+    this.budgetEscape=false;
     return this.customSettings; }
   /** Seed Custom from a preset (UI "start from High, then tweak"). */
   customFromPreset(name:PresetName){ return this.setCustom({...QUALITY[name]}); }
-  private step(dir:1|-1,reason:string,steps=1,cooldown=dir<0?1.4:10){
+  // `levelFirst` (budget-floor escape): step the preset up KEEPING
+  // both trims, skipping the usual trim-restore-first order — at
+  // Potato with fixed over-budget load, restoring budgetTrim first
+  // re-trims within the cooldown and fences, so recovery never
+  // reaches the preset whose budget actually fits the load.
+  private step(dir:1|-1,reason:string,steps=1,cooldown=dir<0?1.4:10,levelFirst=false){
+    if(dir<0)this.budgetEscape=false; // fps failure ends the escape
     const startIdx=QUALITY_ORDER.indexOf(this.level);
     let moved=false;
     for(let s=0;s<steps;s++){
@@ -1066,15 +1519,15 @@ export class QualityManager {
           this.scaleFence=this.pendingScale.from; this.scaleFenceAge=0; }
         this.pendingScale=null;
         this.scaleTrim=Math.max(.75,+(this.scaleTrim*.9).toFixed(3)); this.cached=null; moved=true; // sharpness floor
-      }else if(dir>0&&this.budgetTrim<1&&this.budgetTrim<this.budgetFence-1e-9){
+      }else if(dir>0&&!levelFirst&&this.budgetTrim<1&&this.budgetTrim<this.budgetFence-1e-9){
         const from=this.budgetTrim;
         this.budgetTrim=Math.min(1,this.budgetFence,+(this.budgetTrim/.85).toFixed(3));
         this.pendingBudget={from,at:this.clock}; this.cached=null; moved=true;
-      }else if(dir>0&&this.scaleTrim<1&&this.scaleTrim<this.scaleFence-1e-9){
+      }else if(dir>0&&!levelFirst&&this.scaleTrim<1&&this.scaleTrim<this.scaleFence-1e-9){
         const from=this.scaleTrim;
         this.scaleTrim=Math.min(1,this.scaleFence,+(this.scaleTrim/.85).toFixed(3));
         this.pendingScale={from,at:this.clock}; this.cached=null; moved=true;
-      }else if(dir>0&&(this.budgetTrim<1||this.scaleTrim<1)){
+      }else if(dir>0&&!levelFirst&&(this.budgetTrim<1||this.scaleTrim<1)){
         break; // trim restore is fenced: do not step the level up either
       }else{
         const idx=QUALITY_ORDER.indexOf(this.level); const next=QUALITY_ORDER[idx+dir];
@@ -1112,19 +1565,21 @@ export class QualityManager {
     // after (grace + 0.25s severe), just not on our own hitch.
     this.warmup=Math.max(this.warmup,.45);
     this.cooldown=cooldown; this.changes++;
+    if(this.mode==='auto')this.autoLevel=this.level;
     this.lastChange=`${reason} -> ${this.level}${this.scaleTrim<1?' x'+this.scaleTrim:''}${this.budgetTrim<1?' budget x'+this.budgetTrim:''}`;
     return true;
   }
   /** Restore the level/trim a non-responsive chain started from and
    *  fence fps downgrades at the measured fps (qa8h-r12). The ceiling
    *  fence stays: the restored level is held, not upgraded past. */
-  private restoreChain(postFps:number){
+  private restoreChain(postFps:number,postP95=0){
     const chain=this.chain!;
     this.level=QUALITY_ORDER[chain.originIdx];
     this.scaleTrim=chain.originTrim; this.cached=null;
     this.pendingScale=null;
-    this.cpuFence={fps:postFps,age:0,belowTime:0,aboveTime:0};
-    this.chain=this.probe=null;
+    this.autoLevel=this.level;
+    this.cpuFence={fps:postFps,p95:postP95,age:0,belowTime:0,aboveTime:0};
+    this.chain=this.probe=null; this.budgetEscape=false;
     this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0;
     this.warmup=Math.max(this.warmup,.45); this.cooldown=2; this.changes++;
     this.lastChange=`downgrade non-responsive (${Math.round(chain.originFps)}->${Math.round(postFps)}fps, CPU-bound) -> restored ${this.level}${this.scaleTrim<1?' x'+this.scaleTrim:''}`;
@@ -1134,10 +1589,16 @@ export class QualityManager {
    *  the measurement window: severe/critical keep the 1s rescue pace,
    *  low-only steps wait 2.4s so an oscillating trace's trough is
    *  sampled like-for-like instead of phase luck deciding. Below
-   *  30fps is an emergency: no probe, no fence, rescue proceeds. */
+   *  the emergency rate is no-probe/no-fence rescue. That rate is
+   *  target-relative (r32): the old absolute 30fps meant a cap-30
+   *  machine at 28fps (93% of its cap, p95 stutter) bypassed the
+   *  CPU-bound probe on every step and walked Medium->Potato+scale
+   *  trim at unchanged fps, while cap 45 fenced correctly. 58% of
+   *  target capped at 30 keeps target>=52 behaviour identical. */
+  private emergencyFps(target:number){return Math.min(30,target*.58);}
   private rescueStep(reason:string,steps:number,cooldown:number,
-                     fps:number,p95:number,wait:number){
-    if(fps<30){ this.chain=this.probe=this.cpuFence=null; this.reprobeOnce=false;
+                     fps:number,p95:number,wait:number,target:number){
+    if(fps<this.emergencyFps(target)){ this.chain=this.probe=this.cpuFence=null; this.reprobeOnce=false;
       return this.step(-1,reason,steps,cooldown); }
     if(this.cpuFence){ this.lowTime=this.severeTime=0; return false; }
     // A chain left over from an earlier episode whose fps has since
@@ -1151,7 +1612,7 @@ export class QualityManager {
     if(!this.step(-1,reason,steps,cooldown)){
       // Nowhere left to step (Potato at trim floor) after a probed
       // step bought nothing: that is non-responsive too.
-      return this.chain.steps>0?this.restoreChain(fps)
+      return this.chain.steps>0?this.restoreChain(fps,p95)
         :(this.chain=null,false);
     }
     this.chain.steps+=steps; this.chain.idleTime=0;
@@ -1170,15 +1631,30 @@ export class QualityManager {
     if(probe.blockTime>=.25)trough=Math.min(trough,probe.blockSum/probe.blockTime);
     if(!Number.isFinite(trough))trough=avg;
     const postP95=probe.p95Time>0?probe.p95Sum/probe.p95Time:0;
-    const p95Resolved=probe.baselineP95>0&&postP95>0
-      &&(postP95<=(1000/target)*2.2||postP95<=probe.baselineP95*.8);
     this.cooldown=0;
     // Settled in the dead band (trough, not phase-lucky average) or
     // the stutter that triggered the step is gone: rescue worked. A
     // stutter-triggered step does not succeed on fps alone — avg fps
     // was already in the dead band while p95 kept firing severe.
+    // p95Resolved requires a stutter baseline: a healthy p95 that was
+    // never stutter (steady CPU-bound 45fps, p95 22ms) used to count
+    // as "resolved" on every probe, clearing the chain each step so
+    // the two-step restore never fired and Auto walked Medium->Potato
+    // +scale-trim at unchanged fps in production, where Game always
+    // feeds profiler.p95 (the r12 tests fed no p95, so they passed).
     const stutterTrigger=probe.baselineP95>(1000/target)*2.2;
-    if((!stutterTrigger&&trough>=target*.82)||p95Resolved){
+    const p95Resolved=stutterTrigger&&postP95>0
+      &&(postP95<=(1000/target)*2.2||postP95<=probe.baselineP95*.8);
+    // A step triggered from INSIDE the dead band (budget-floor
+    // rescue at fps 94% of a cap-30 target, r32) cannot succeed by
+    // merely staying in that band: trough>=82% was already true
+    // before the step, so the chain cleared every time and Auto
+    // walked Medium->Potato at unchanged fps under fixed draw load.
+    // It must clear its own trigger (>=95% of target) or gain
+    // materially below; fps-triggered steps keep the dead-band bar.
+    const fpsSuccess=!stutterTrigger&&(probe.baselineFps>=target*.82
+      ?trough>=target*.95:trough>=target*.82);
+    if(fpsSuccess||p95Resolved){
       this.chain=this.probe=null; return false; }
     // Conditions worsened under the step (heavier scene, not a
     // non-responsive preset): keep rescuing from here, fresh chain.
@@ -1192,7 +1668,7 @@ export class QualityManager {
         originTrim:this.scaleTrim,originFps:trough,steps:0,maxSteps:2,idleTime:0};
       this.probe=null; return false;
     }
-    if(chain.steps>=chain.maxSteps)return this.restoreChain(trough);
+    if(chain.steps>=chain.maxSteps)return this.restoreChain(trough,postP95);
     this.probe=null; // one more probe step allowed
     return false;
   }
@@ -1201,9 +1677,26 @@ export class QualityManager {
    * caller must re-apply them. `fps` should be a smoothed rate (Profiler),
    * `fpsCap` the active cap (0 = unlimited).
    */
-  update(dt:number,fps:number,visible=true,fpsCap=0,load:FrameLoad={}){
+  update(dt:number,fps:number,visible=true,fpsCap=0,load:FrameLoad=EMPTY_FRAME_LOAD){
     if(this.mode!=='auto')return false;
-    if(!visible||!Number.isFinite(fps)||fps<=0){
+    // A null/garbage load (JS caller, future wiring) threw on the
+    // first load.* read and killed the frame loop's quality step;
+    // no load evidence is the safe reading, same as omitted.
+    if(!load||typeof load!=='object')load=EMPTY_FRAME_LOAD;
+    // Discontinuity, not evidence: a single frame over 2.5s is a
+    // hidden tab / OS sleep / debugger pause (rAF simply did not run;
+    // Game resets its own timestamp on visibilitychange, but sleep
+    // and long stalls reach here raw). Counting it as .25s at the
+    // stale pre-gap fps downgraded on the return frame alone
+    // (lowTime .55 + gap = step + 90s ceiling fence; fps<24 in that
+    // one frame = critical two-level drop), and pre-gap highTime
+    // upgraded into a realloc hitch right after tab return. Evidence
+    // restarts with warmup, like a scene transition. Sustained
+    // sub-1fps gameplay (dt~1s/frame) still counts capped evidence
+    // below — only the multi-second absence is excluded.
+    if(Number.isFinite(dt)&&dt>2.5){ this.resetEvidence(); return false; }
+    if(!visible){ this.resetEvidence(); return false; }
+    if(!Number.isFinite(fps)||fps<=0){
       this.lowTime=this.severeTime=this.highTime=0; this.budgetTime=0; return false; }
     // One bad timestamp must not wipe accumulated evidence; a frame
     // over 1s (machine under 1fps in a heavy area) must still count
@@ -1224,7 +1717,23 @@ export class QualityManager {
     // is severe even at a healthy average (uneven pacing reads as lag).
     const stutter=load.p95FrameMs!==undefined&&Number.isFinite(load.p95FrameMs)
       &&load.p95FrameMs>(1000/target)*2.2;
-    if(fps<target*.58||stutter){ this.severeTime+=dt; this.lowTime+=dt; }
+    // Stutter-only evidence (avg fps already back in/above the dead
+    // band) accumulates at 1/5 rate (r46 burst trace): p95 reads a
+    // 150-frame window, so after a transient burst ends the slow
+    // frames stay in the window ~1.5s while fps has already
+    // recovered (25fps/3s burst: fps 53 and rising, p95 still the
+    // burst's 40ms) — full-rate severe fired a scale-trim on that
+    // stale window, and the trim then cost a 4s-evidence restore
+    // rung on the recovery ladder. Pacing-only rescue can afford
+    // ~1.75s of sustained stutter to prove it is current, not
+    // residue; fps below the dead band (avg suffering too) keeps
+    // the full-rate 0.35s severe, and lowTime is fps evidence only
+    // — stutter alone used to fill it and fire the 0.6s low step
+    // at fps 53, defeating any severe-rate distinction.
+    if(fps<target*.58){ this.severeTime+=dt; this.lowTime+=dt; }
+    else if(stutter){
+      this.severeTime+=dt*(fps>=target*.82?.2:1);
+      if(fps<target*.82)this.lowTime+=dt; else this.lowTime=0; }
     else if(fps<target*.82){ this.lowTime+=dt; this.severeTime=0; }
     else { this.lowTime=0; this.severeTime=0; }
     // Hard-budget load: draw/triangle ceilings are leading indicators —
@@ -1242,6 +1751,54 @@ export class QualityManager {
     // (NaN<=budget is false, which silently blocked every upgrade).
     const loadClear=(load.drawCalls===undefined||!Number.isFinite(load.drawCalls)||load.drawCalls<=b.drawCalls)
       &&(load.triangles===undefined||!Number.isFinite(load.triangles)||load.triangles<=b.triangles);
+    // Budget-floor escape (vòng8, see class doc). Eligibility is
+    // recomputed from the live load every frame; the chain flag only
+    // remembers that this climb started at Potato, so intermediate
+    // presets whose budget the fixed load still exceeds keep
+    // climbing on sustained fps instead of re-sticking at trim floor,
+    // while a Medium that was never Potato still settles trimmed.
+    // Load-clear hands recovery back to the normal trim restore and
+    // ends the chain, so a later over-budget scene at a higher preset
+    // cannot resume a stale escape. The ceiling fence still blocks
+    // stepping into a level that recently failed fps.
+    if(loadClear||this.budgetTrim>=1)this.budgetEscape=false;
+    const levelIdx=QUALITY_IDX[this.level]??-1; // garbage level = indexOf's -1
+    const ultraIdx=5;
+    const nextBudget=levelIdx<ultraIdx
+      ?PERFORMANCE_BUDGETS[QUALITY_ORDER[levelIdx+1]]:null;
+    const loadFitsNext=!!nextBudget
+      &&(load.drawCalls===undefined||!Number.isFinite(load.drawCalls)||load.drawCalls<=nextBudget.drawCalls)
+      &&(load.triangles===undefined||!Number.isFinite(load.triangles)||load.triangles<=nextBudget.triangles);
+    const escapeStep=!loadClear&&levelIdx<ultraIdx
+      &&levelIdx+1<this.ceilingIdx&&this.budgetTrim<=.56
+      &&(this.level==='potato'||this.budgetEscape);
+    // Potato load pinned in the 100-115% hysteresis band (trim never
+    // engaged, loadClear never true) could likewise never step up,
+    // although it fits the next preset's budget outright. Trim state
+    // no longer gates the band step (r46): a burst that already
+    // scale/budget-trimmed Potato (x0.9 / x0.85) was excluded, so
+    // recovery had to trim budget all the way to the .55 floor,
+    // escape, then restore every rung — 15 changes/~53s to Low
+    // after a 3s burst at a sustained 60fps. The step keeps both
+    // trims (levelFirst) and restores them at VeryLow, where the
+    // load is inside budget; the ceiling fence still blocks
+    // re-entering a level that recently failed fps, and a band
+    // probe that fails re-fences VeryLow for 90s, so a
+    // Potato-only machine probes at most once per fence window.
+    const bandStep=!loadClear&&loadFitsNext&&this.level==='potato'
+      &&levelIdx+1<this.ceilingIdx;
+    // While Potato holds target fps and the load fits the next
+    // preset's budget, budget-trimming Potato is pure churn (r46):
+    // it only manufactures the trim ladder the escape/band step
+    // then has to restore rung by rung. The Potato budget is
+    // simply the wrong scale for this scene; fps at target is the
+    // headroom proof, and if fps falls the trim evidence restarts
+    // from zero (budgetTime does not accumulate while suppressed,
+    // so a one-frame dip below 95% cannot fire a pre-loaded trim).
+    // Stutter keeps the trim armed: pacing is already suffering.
+    const bandHold=this.level==='potato'&&loadFitsNext
+      &&fps>target*.95&&!stutter;
+    if(bandHold)this.budgetTime=0;
     // Headroom proof for upgrades (qa8h-r10 sim): fps merely over 95%
     // of target spent smoothness the machine had not proven it could
     // spare — stable 70fps (cap 90/144/unlimited) and 100fps under
@@ -1258,18 +1815,42 @@ export class QualityManager {
     const headroom=capValid
       ?fpsCap>=60&&(fps>=fpsCap*.97||fps>=target*1.3)
       :fps<=target*1.05||fps>=target*1.3;
-    if(headroom&&!stutter&&loadClear&&fps>target*.95)this.highTime+=dt; else this.highTime=0;
+    // Trim restore at a low cap (r32): caps under 60 never step the
+    // PRESET up (battery/heat choice, cap-bound fps proves no
+    // headroom), but budget/scale trim shared that gate, so a cap
+    // 30/45 player who crossed one heavy district kept LOD/
+    // particles/vegetation trimmed x0.55 forever — 120s of light
+    // cap-bound frames restored nothing, where cap 60 recovered in
+    // ~11s. Restoring trim only returns to the preset the user is
+    // already running, and cap-bound fps (>95% of target; pacer
+    // quantization puts cap 30 on 144Hz at ~28.8fps) with load back
+    // inside budget is proof enough for that. The step-up branch
+    // below still refuses a preset step at a low cap.
+    const lowCap=capValid&&fpsCap<60;
+    const trimRestore=lowCap&&loadClear
+      &&(this.budgetTrim<1||this.scaleTrim<1);
+    if(!stutter&&fps>target*.95
+      &&(trimRestore||(headroom&&(loadClear||escapeStep||bandStep))))
+      this.highTime+=dt; else this.highTime=0;
     const p95=load.p95FrameMs!==undefined&&Number.isFinite(load.p95FrameMs)
       ?load.p95FrameMs:0;
     // CPU fence release (qa8h-r12): emergency fps, sustained recovery
     // (conditions changed), material worsening or 180s expiry (both
     // re-probe with a single step). While fenced, rescueStep refuses
     // fps downgrades; budget trim and headroom upgrades still run.
+    // Recovery is fps AND frame pacing (vòng10): fps>=95% of target
+    // with the same stutter p95 that fenced is not recovery — it
+    // released every 30s into another downgrade/restore cycle. A p95
+    // >25% worse than the fenced one is changed conditions, so the
+    // recovery clock runs and the new condition gets its own probe.
     if(this.cpuFence){
       const fence=this.cpuFence; fence.age+=dt;
-      if(fps<30){ this.cpuFence=this.chain=this.probe=null; this.reprobeOnce=false; }
+      if(fps<this.emergencyFps(target)){ this.cpuFence=this.chain=this.probe=null; this.reprobeOnce=false; }
       else{
-        fence.aboveTime=fps>=target*.95?fence.aboveTime+dt:0;
+        const pacingRecovered=!stutter
+          ||(fence.p95>0&&p95>fence.p95*1.25);
+        fence.aboveTime=fps>=target*.95&&pacingRecovered
+          ?fence.aboveTime+dt:0;
         fence.belowTime=fps<fence.fps-Math.max(6,fence.fps*.12)
           ?fence.belowTime+dt:0;
         if(fence.aboveTime>=30){ this.cpuFence=null; this.reprobeOnce=false; }
@@ -1289,7 +1870,7 @@ export class QualityManager {
     // timers above keep accumulating, so a responsive verdict steps
     // again immediately and a restore verdict fences instead.
     if(this.probe){
-      if(fps<30){ this.probe=this.chain=this.cpuFence=null; this.reprobeOnce=false; }
+      if(fps<this.emergencyFps(target)){ this.probe=this.chain=this.cpuFence=null; this.reprobeOnce=false; }
       else{
         const probe=this.probe;
         probe.sampleTime+=dt; probe.fpsSum+=fps*dt;
@@ -1313,19 +1894,28 @@ export class QualityManager {
       this.cooldown-=dt;
       // Cooldown prevents flapping, not rescue: critical fps still drops.
       if(fps<target*.4&&this.severeTime>=.25)
-        return this.rescueStep(`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.0,fps,p95,1.0);
+        return this.rescueStep(`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.0,fps,p95,1.0,target);
       return false;
     }
     if(fps<target*.4&&this.severeTime>=.25)
-      return this.rescueStep(`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.0,fps,p95,1.0);
+      return this.rescueStep(`fps ${Math.round(fps)} < ${Math.round(target*.4)} critical`,2,1.0,fps,p95,1.0,target);
     if(this.severeTime>=.35)return this.rescueStep(stutter&&fps>=target*.58
       ?`p95 ${load.p95FrameMs!.toFixed(0)}ms stutter at ${Math.round(fps)}fps severe`
-      :`fps ${Math.round(fps)} < ${Math.round(target*.58)} severe`,1,1.0,fps,p95,1.0);
-    if(this.lowTime>=.6)return this.rescueStep(`fps ${Math.round(fps)} < ${Math.round(target*.82)} for 0.6s`,1,1.4,fps,p95,2.4);
-    if(this.budgetTime>=.6&&this.budgetTrim>.56){
+      :`fps ${Math.round(fps)} < ${Math.round(target*.58)} severe`,1,1.0,fps,p95,1.0,target);
+    if(this.lowTime>=.6)return this.rescueStep(`fps ${Math.round(fps)} < ${Math.round(target*.82)} for 0.6s`,1,1.4,fps,p95,2.4,target);
+    // Potato + load-fits-next budget trim needs 1.8s, not 0.6s
+    // (r46): during a burst recovery ramp fps crosses the dead
+    // band at ~53fps with budgetTime already full from the burst
+    // itself, so one trim rung fired at fps 54 — seconds before
+    // bandHold (fps>95%) would have suppressed it — and that rung
+    // then cost a restore step on the ladder. Sustained low fps
+    // at Potato still trims, just on evidence that outlasts a
+    // recovery ramp; other presets keep the 0.6s leading trim.
+    if(this.budgetTime>=(this.level==='potato'&&loadFitsNext?1.8:.6)
+      &&this.budgetTrim>.56){
       if(this.pendingBudget&&this.clock-this.pendingBudget.at<20){
         this.budgetFence=this.pendingBudget.from; this.budgetFenceAge=0; }
-      this.pendingBudget=null;
+      this.pendingBudget=null; this.budgetEscape=false;
       this.budgetTrim=Math.max(.55,+(this.budgetTrim*.85).toFixed(3));
       this.cached=null; this.budgetTime=0; this.cooldown=1.0; this.changes++;
       this.warmup=Math.max(this.warmup,.45); // same post-apply hitch grace as step()
@@ -1334,8 +1924,8 @@ export class QualityManager {
     }
     if(this.budgetTime>=.6&&this.budgetTrim<=.56&&fps<target*.95)
       return this.rescueStep(`over budget at trim floor, fps ${Math.round(fps)}`,
-        1,1.4,fps,p95,fps<target*.58?1.0:2.4);
-    const idx=QUALITY_ORDER.indexOf(this.level);
+        1,1.4,fps,p95,fps<target*.58?1.0:2.4,target);
+    const idx=QUALITY_IDX[this.level]??-1;
     const blockedByCeiling=this.scaleTrim>=1&&this.budgetTrim>=1&&idx+1>=this.ceilingIdx;
     // Recovery hysteresis (qa8h-r4 sim): down-steps land in 0.6-1.4s
     // but every up-step cost 10s evidence + 10s cooldown, so leaving
@@ -1347,24 +1937,39 @@ export class QualityManager {
     // flap risk) keeps the full 10s. Down thresholds unchanged:
     // 49.2fps down / 57fps up dead band at 60 target.
     const upEvidence=this.scaleTrim<1?4:this.budgetTrim<1?7:10;
-    if(this.highTime>=upEvidence&&!blockedByCeiling&&(this.budgetTrim<1||this.scaleTrim<1||idx<QUALITY_ORDER.indexOf('ultra'))){
-      const moved=this.step(1,`fps ${Math.round(fps)} stable ${upEvidence}s (target ${target})`,1,this.scaleTrim<1?4:6);
+    // An escape/band step moves the preset itself, so it pays the
+    // full preset evidence (10s) and cooldown (6s), not the cheaper
+    // trim-restore rates — each level is a fresh fps probe.
+    const evidenceNeeded=(escapeStep||bandStep)?Math.max(upEvidence,10):upEvidence;
+    if(this.highTime>=evidenceNeeded&&!blockedByCeiling
+      &&(!lowCap||(loadClear&&(this.budgetTrim<1||this.scaleTrim<1)))
+      &&(this.budgetTrim<1||this.scaleTrim<1||idx<5)){
+      // levelFirst for band too (r46): with a trim engaged, the
+      // plain step would restore one trim rung at Potato instead
+      // of stepping to the preset whose budget fits the load.
+      const moved=this.step(1,`fps ${Math.round(fps)} stable ${evidenceNeeded}s (target ${target})${escapeStep&&!lowCap?' budget-floor escape':bandStep&&!lowCap?' budget-band recovery':''}`,1,(escapeStep||bandStep)&&!lowCap?6:this.scaleTrim<1?4:6,(escapeStep||bandStep)&&!lowCap);
       // Headroom proof changed the conditions the CPU fence measured.
-      if(moved){ this.cpuFence=this.chain=null; this.reprobeOnce=false; }
+      if(moved){ this.cpuFence=this.chain=null; this.reprobeOnce=false;
+        if(escapeStep)this.budgetEscape=true; }
       return moved;
     }
     return false;
   }
   state(){return {mode:this.mode,level:this.level,targetFps:this.targetFps,scaleTrim:this.scaleTrim,budgetTrim:this.budgetTrim,budget:{...this.budget},changes:this.changes,
-    lastChange:this.lastChange,cooldown:+Math.max(0,this.cooldown).toFixed(1),
-    lowTime:+this.lowTime.toFixed(1),highTime:+this.highTime.toFixed(1),
-    warmup:+Math.max(0,this.warmup).toFixed(1),
+    // Display rounding via Math.round (r57): state() runs on the
+    // 240ms UI tick and five +toFixed(1) string round-trips were
+    // ~1us of it; values differ from toFixed only on exact ties.
+    lastChange:this.lastChange,cooldown:Math.round(Math.max(0,this.cooldown)*10)/10,
+    lowTime:Math.round(this.lowTime*10)/10,highTime:Math.round(this.highTime*10)/10,
+    warmup:Math.round(Math.max(0,this.warmup)*10)/10,
     ceiling:this.ceilingIdx===Infinity?null:QUALITY_ORDER[this.ceilingIdx],
-    ceilingAgeSec:this.ceilingAge===Infinity?null:+this.ceilingAge.toFixed(1),
+    ceilingAgeSec:this.ceilingAge===Infinity?null:Math.round(this.ceilingAge*10)/10,
     budgetFence:this.budgetFence<1?this.budgetFence:null,
     scaleFence:this.scaleFence<1?this.scaleFence:null,
+    budgetEscape:this.budgetEscape,
     cpuBound:this.cpuFence?{fps:Math.round(this.cpuFence.fps),
-      ageSec:+this.cpuFence.age.toFixed(1)}:null,
+      p95Ms:this.cpuFence.p95?Math.round(this.cpuFence.p95):null,
+      ageSec:Math.round(this.cpuFence.age*10)/10}:null,
     probing:!!this.probe};}
 }
 /**
@@ -1372,8 +1977,8 @@ export class QualityManager {
  * Array.shift), EMA sim/render times, GPU resource counts fed by the
  * renderer, JS heap (Chromium performance.memory; null elsewhere) and
  * network throughput computed from cumulative counters over >=0.5s windows.
- * Percentiles sort a copy, but only inside snapshot() (HUD-rate, not
- * per-frame) and are cached for 200ms.
+ * Percentiles are a top-k selection over the ring (no allocation, no
+ * sort), cached for 200ms; p95 is read per frame by Auto quality.
  */
 export class Profiler {
   private static CAP=360;
@@ -1381,11 +1986,27 @@ export class Profiler {
   private recentSum=0; private recentCount=0; private spikeCount=0;
   drawCalls=0; triangles=0; private drawEma=0; private triEma=0;
   networkBytes=0; networkMessages=0; networkInBytes=0; networkOutBytes=0;
-  private netRateKBps=0; private netWindow={at:0,bytes:0};
+  private netRateKBps=0; private netWindow:{at:number|null,bytes:number}={at:null,bytes:0};
   simMs=0; renderMs=0; private simEma=0; private renderEma=0;
   geometries=0; textures=0; programs=0;
-  private pctCache:{at:number;low1:number;low01:number;p95:number;p99:number;worst:number}|null=null;
+  private pctCache:{low1:number;low01:number;p95:number;p99:number;worst:number}|null=null;
+  // Frame-age gate (r58): percentiles() is read per rendered frame
+  // (p95 for Auto) and its 200ms cache check paid a performance.now()
+  // (~60ns, the whole cache-hit cost) every frame. Accumulated
+  // capped frame time is the same 200ms cadence while rendering;
+  // paused reads return the cache, whose values a wall-clock
+  // recompute would reproduce identically from the unchanged ring.
+  private pctAge=0; private fpsCache=0;
+  private pctTop=new Float32Array(8); // top-k scratch, see percentiles()
   frame(dt:number){ if(!Number.isFinite(dt)||dt<=0)return;
+    // Multi-second gap = tab hidden / sleep / debugger, not a frame:
+    // recording it (capped 100ms) plus keeping the pre-gap ring made
+    // fps/p95 on tab return describe the scene BEFORE the absence,
+    // and Auto judged fresh frames against that stale window. Reset
+    // so the rate rebuilds from post-gap samples only (fps reads 0 =
+    // no evidence until then). Sustained slow frames (dt<=2.5s)
+    // still record capped, as before.
+    if(dt>2.5){ this.reset(); return; }
     // Cap the recorded frame at 100ms (the fixed-timestep clamp).
     // The old 500ms cap still poisoned the 90-frame fps window: ONE
     // 600ms hitch (GC/shader compile) held fps at ~45 for ~1.5s of
@@ -1406,42 +2027,84 @@ export class Profiler {
     // still smoothing single-frame noise; Game also resets the profiler
     // on every Auto step so stale slow frames cannot overshoot the drop.
     if(this.recentCount===90)
-      this.recentSum-=this.ring[(this.head-90+Profiler.CAP)%Profiler.CAP];
+      // Conditional wrap instead of %CAP (r46): frame() runs every
+      // rendered frame; head-90 is in [-90,CAP) so one add suffices.
+      this.recentSum-=this.ring[this.head>=90?this.head-90:this.head+Profiler.CAP-90];
     else this.recentCount++;
     this.ring[this.head]=dt; this.sum+=dt; this.recentSum+=dt;
+    this.pctAge+=dt;
+    // fps cached here (r58): the getter divided on every read
+    // (Auto + HUD + state tick); recentCount/recentSum only move in
+    // frame()/reset(), so the cached value is identical.
+    this.fpsCache=this.recentCount&&this.recentSum>0
+      ?this.recentCount/this.recentSum:0;
     this.head=(this.head+1)%Profiler.CAP; }
-  reset(){ this.head=0;this.count=0;this.sum=0;this.recentSum=0;this.recentCount=0;this.spikeCount=0;this.pctCache=null;
+  reset(){ this.head=0;this.count=0;this.sum=0;this.recentSum=0;this.recentCount=0;this.spikeCount=0;this.pctCache=null;this.pctAge=0;this.fpsCache=0;
     // Draw/tri/timing evidence from the previous scene/preset must
     // not feed Auto's budget check or the HUD after a reset.
     this.drawCalls=0;this.triangles=0;this.drawEma=0;this.triEma=0;
-    this.simMs=0;this.renderMs=0;this.simEma=0;this.renderEma=0; }
+    this.simMs=0;this.renderMs=0;this.simEma=0;this.renderEma=0;
+    // Same stale-evidence rule for the GPU counts the HUD/benchmark
+    // report read, and for the network rate window: a window left
+    // open across a pause/entry diluted the next rate over the whole
+    // paused span. Cumulative byte counters are session totals and
+    // stay; only the rate re-arms.
+    this.geometries=0;this.textures=0;this.programs=0;
+    this.netRateKBps=0;this.netWindow.at=null;this.netWindow.bytes=this.networkBytes; }
   /** Recent rate: last <=90 frames (~1.5s at 60fps). The full 360-frame ring
    *  still feeds the 1%/0.1% lows, but as an Auto/HUD rate it lagged a whole
    *  quality step behind reality (old slow frames held the average down
    *  through the post-downgrade cooldown, causing overshoot to Potato). */
-  get fps(){ return this.recentCount&&this.recentSum>0
-    ? this.recentCount/this.recentSum : 0; }
+  get fps(){ return this.fpsCache; }
   get frameMs(){ return this.fps?1000/this.fps:0; }
   private percentiles(){
-    const now=performance.now();
-    if(this.pctCache&&now-this.pctCache.at<200)return this.pctCache;
-    if(!this.count){ this.pctCache={at:now,low1:0,low01:0,p95:0,p99:0,worst:0}; return this.pctCache; }
-    const s=Array.from(this.ring.subarray(0,this.count)).sort((a,b)=>b-a); // slowest first
-    const lowFps=(frac:number)=>{ const n=Math.max(1,Math.floor(s.length*frac));
-      let t=0; for(let i=0;i<n;i++)t+=s[i]; return t>0?n/t:0; };
-    // p95/p99 are Auto stutter evidence, so they read the last ~150
-    // frames only: over the full 360 ring a finished transient burst
-    // kept p95 at 50ms for ~5s of clean frames and downgraded for
-    // old news. 1%/0.1% lows and worst keep the long window.
+    if(this.pctCache&&this.pctAge<.2)return this.pctCache;
+    const cache=this.pctCache??(this.pctCache=
+      {low1:0,low01:0,p95:0,p99:0,worst:0});
+    this.pctAge=0;
+    if(!this.count){ cache.low1=cache.low01=cache.p95=cache.p99=cache.worst=0;
+      return cache; }
+    // Top-k selection, not two full sorts: the only order statistics
+    // read are the slowest <=3 of 360 (1% low; 0.1% low and worst are
+    // the single slowest) and the slowest <=8 of the recent window
+    // (p95 index floor(150*.05)=7, p99 index 1). The old version
+    // allocated two arrays and sorted 510 numbers every 200ms inside
+    // the gameplay frame that reads p95 for Auto (~100-225us on this
+    // VM, several x that on a weak CPU — a periodic spike paid by the
+    // machine the profiler exists to protect). Values are identical
+    // to the sorted version; frame() only stores dt>0, so 0 is a safe
+    // sentinel for empty top slots. p95/p99 read the last ~150 frames
+    // only: over the full 360 ring a finished transient burst kept
+    // p95 at 50ms for ~5s of clean frames and downgraded for old
+    // news. 1%/0.1% lows and worst keep the long window.
+    let t0=0,t1=0,t2=0;
+    for(let i=0;i<this.count;i++){ const v=this.ring[i];
+      if(v>t0){t2=t1;t1=t0;t0=v;} else if(v>t1){t2=t1;t1=v;}
+      else if(v>t2)t2=v; }
+    const k1=Math.max(1,Math.floor(this.count*.01));
+    const sum1=t0+(k1>1?t1:0)+(k1>2?t2:0);
     const rn=Math.min(this.count,150);
-    const recent=new Array<number>(rn);
     const start=(this.head-rn+Profiler.CAP)%Profiler.CAP;
-    for(let i=0;i<rn;i++)recent[i]=this.ring[(start+i)%Profiler.CAP];
-    recent.sort((a,b)=>b-a);
-    this.pctCache={at:now,low1:lowFps(.01),low01:lowFps(.001),
-      p95:recent[Math.min(rn-1,Math.floor(rn*.05))]*1000,
-      p99:recent[Math.min(rn-1,Math.floor(rn*.01))]*1000,worst:s[0]*1000};
-    return this.pctCache;
+    const need=Math.min(rn,Math.floor(rn*.05)+1);
+    const top=this.pctTop; top.fill(0);
+    // Two physical segments instead of (start+i)%CAP per element
+    // (r43): the modulo ran 150x per recompute inside the frame that
+    // reads p95 for Auto; same elements, same order, same values
+    // (single-pass variant measured 0.79x the forced recompute).
+    const firstEnd=Math.min(Profiler.CAP,start+rn);
+    for(let seg=0;seg<2;seg++){
+      const from=seg===0?start:0;
+      const to=seg===0?firstEnd:start+rn-Profiler.CAP;
+      for(let i=from;i<to;i++){ const v=this.ring[i];
+        if(v>top[need-1]){ let j=need-1;
+          while(j>0&&top[j-1]<v){top[j]=top[j-1];j--;} top[j]=v; } }
+      if(firstEnd===start+rn)break;
+    }
+    cache.low1=sum1>0?k1/sum1:0; cache.low01=t0>0?1/t0:0;
+    cache.p95=top[Math.min(rn-1,Math.floor(rn*.05))]*1000;
+    cache.p99=top[Math.min(rn-1,Math.floor(rn*.01))]*1000;
+    cache.worst=t0*1000;
+    return cache;
   }
   /** p95/p99 frame ms for Auto stutter evidence (0 until 30 samples so
    *  startup/shader-compile frames cannot trigger a downgrade). Percentiles
@@ -1452,45 +2115,79 @@ export class Profiler {
   get low01(){ return this.count<20?this.fps:this.percentiles().low01; }
   /** Record one rendered frame's CPU/GPU split (EMA, alpha .08). */
   setTimings(simMs:number,renderMs:number){
-    if(!Number.isFinite(simMs))simMs=0;
-    if(!Number.isFinite(renderMs))renderMs=0;
+    if(!Number.isFinite(simMs)||simMs<0)simMs=0;
+    if(!Number.isFinite(renderMs)||renderMs<0)renderMs=0;
     this.simMs=simMs; this.renderMs=renderMs;
     // EMA with fast recovery: the first render includes shader compiles
     // (seconds), and a plain .08 EMA would report that for minutes.
-    const ema=(cur:number,v:number)=>!cur?v:cur+(v-cur)*(v<cur/4?.5:.08);
-    this.simEma=ema(this.simEma,simMs); this.renderEma=ema(this.renderEma,renderMs); }
+    // Inlined (r15): the ema closure allocated on every rendered frame.
+    this.simEma=!this.simEma?simMs:this.simEma+(simMs-this.simEma)*(simMs<this.simEma/4?.5:.08);
+    this.renderEma=!this.renderEma?renderMs:this.renderEma+(renderMs-this.renderEma)*(renderMs<this.renderEma/4?.5:.08); }
   setRenderStats(drawCalls:number,triangles:number,geometries=0,textures=0,programs=0){
-    if(!Number.isFinite(drawCalls))drawCalls=0;
-    if(!Number.isFinite(triangles))triangles=0;
+    if(!Number.isFinite(drawCalls)||drawCalls<0)drawCalls=0;
+    if(!Number.isFinite(triangles)||triangles<0)triangles=0;
+    if(!Number.isFinite(geometries)||geometries<0)geometries=0;
+    if(!Number.isFinite(textures)||textures<0)textures=0;
+    if(!Number.isFinite(programs)||programs<0)programs=0;
     this.drawCalls=drawCalls; this.triangles=triangles;
     this.geometries=geometries; this.textures=textures; this.programs=programs;
     this.drawEma=this.drawEma?this.drawEma+(drawCalls-this.drawEma)*.08:drawCalls;
     this.triEma=this.triEma?this.triEma+(triangles-this.triEma)*.08:triangles; }
   /** Cumulative network counters in; throughput (KB/s) out. */
   setNetwork(inBytes:number,outBytes:number,messages:number,now=performance.now()){
-    this.networkInBytes=inBytes; this.networkOutBytes=outBytes;
-    this.networkBytes=inBytes+outBytes; this.networkMessages=messages;
-    if(!this.netWindow.at){ this.netWindow={at:now,bytes:this.networkBytes}; return; }
+    // One NaN counter poisoned every later rate/snapshot (the window
+    // math never recovers from NaN bytes); ignore a garbage sample
+    // and keep the last good counters.
+    if(!Number.isFinite(inBytes)||!Number.isFinite(outBytes)
+      ||!Number.isFinite(messages)||!Number.isFinite(now))return;
+    this.networkInBytes=Math.max(0,inBytes); this.networkOutBytes=Math.max(0,outBytes);
+    messages=Math.max(0,messages);
+    // Total from the CLAMPED counters: raw sum let a negative counter
+    // drive networkBytes/snapshot KB negative while in/out read 0.
+    this.networkBytes=this.networkInBytes+this.networkOutBytes;
+    this.networkMessages=messages;
+    // at=null is the unarmed sentinel: at=0 doubled as a real timestamp,
+    // so a first sample at t=0 re-armed on the next sample and the first
+    // window's rate read 0. A backwards clock (now<at) likewise re-arms
+    // instead of freezing the rate until time catches up.
+    // Mutate the window in place: setNetwork runs per rendered frame
+    // and the re-arm/rollover object literals were steady GC churn.
+    if(this.netWindow.at===null||now<this.netWindow.at){
+      this.netWindow.at=now;this.netWindow.bytes=this.networkBytes; return; }
     const dt=(now-this.netWindow.at)/1000;
     if(dt>=.5){ this.netRateKBps=Math.max(0,(this.networkBytes-this.netWindow.bytes)/1024/dt);
-      this.netWindow={at:now,bytes:this.networkBytes}; } }
+      this.netWindow.at=now;this.netWindow.bytes=this.networkBytes; } }
   net(bytes:number){ this.setNetwork(this.networkInBytes+bytes,this.networkOutBytes,this.networkMessages+1); }
   snapshot(){ const pct=this.percentiles(); const mem=(performance as any).memory;
-    return {fps:Math.round(this.fps),frameMs:+this.frameMs.toFixed(2),frameSamples:this.count,
-      low1:Math.round(this.low1),low01:Math.round(this.low01),
-      p95FrameMs:+pct.p95.toFixed(2),p99FrameMs:+pct.p99.toFixed(2),worstFrameMs:+pct.worst.toFixed(2),
+    // One percentiles() + Math.round display rounding (r57):
+    // snapshot runs inside Game.state() on the 240ms UI tick; the
+    // old shape re-entered percentiles() twice more via low1/low01
+    // (a performance.now() each) and paid eight +toFixed string
+    // round-trips (~0.74us of the ~1.2-3us snapshot A/B). low1/low01
+    // inline their getters' exact rule; rounding differs from
+    // toFixed only on exact ties (<=.01 display units).
+    const fps=this.fps;
+    const r2=(v:number)=>Math.round(v*100)/100;
+    return {fps:Math.round(fps),frameMs:r2(fps?1000/fps:0),frameSamples:this.count,
+      low1:Math.round(this.count<20?fps:pct.low1),
+      low01:Math.round(this.count<20?fps:pct.low01),
+      p95FrameMs:r2(pct.p95),p99FrameMs:r2(pct.p99),worstFrameMs:r2(pct.worst),
       spikes33:this.spikeCount,
       drawCalls:this.drawCalls,avgDrawCalls:Math.round(this.drawEma),
       triangles:this.triangles,avgTriangles:Math.round(this.triEma),
-      simMs:+this.simEma.toFixed(2),renderMs:+this.renderEma.toFixed(2),
-      lastSimMs:+this.simMs.toFixed(2),lastRenderMs:+this.renderMs.toFixed(2),
+      simMs:r2(this.simEma),renderMs:r2(this.renderEma),
+      lastSimMs:r2(this.simMs),lastRenderMs:r2(this.renderMs),
       geometries:this.geometries,textures:this.textures,programs:this.programs,
-      networkKB:+(this.networkBytes/1024).toFixed(1),
-      networkInKB:+(this.networkInBytes/1024).toFixed(1),
-      networkOutKB:+(this.networkOutBytes/1024).toFixed(1),
-      networkKBps:+this.netRateKBps.toFixed(2),networkMessages:this.networkMessages,
-      memoryMB:mem?Math.round(mem.usedJSHeapSize/1048576):null,
-      heapLimitMB:mem?Math.round(mem.jsHeapSizeLimit/1048576):null}; }
+      networkKB:Math.round(this.networkBytes/1024*10)/10,
+      networkInKB:Math.round(this.networkInBytes/1024*10)/10,
+      networkOutKB:Math.round(this.networkOutBytes/1024*10)/10,
+      networkKBps:r2(this.netRateKBps),networkMessages:this.networkMessages,
+      // Non-finite heap counters (partial performance.memory shim)
+      // read as null, not NaN in the HUD/benchmark history.
+      memoryMB:mem&&Number.isFinite(mem.usedJSHeapSize)
+        ?Math.round(mem.usedJSHeapSize/1048576):null,
+      heapLimitMB:mem&&Number.isFinite(mem.jsHeapSizeLimit)
+        ?Math.round(mem.jsHeapSizeLimit/1048576):null}; }
 }
 export class AnimationStateMachine {
   state='idle'; time=0; private blend=0; previous='idle';
